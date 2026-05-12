@@ -45,7 +45,9 @@ impl PyEngine {
     }
 
     pub fn get_trace(&self, symbol_id: String, max_depth: u32) -> PyResult<Vec<String>> {
-        Ok(self.inner.get_trace(symbol_id, max_depth))
+        let mut budget = crate::query::query_budget::QueryBudget::default();
+        budget.max_depth = max_depth;
+        Ok(self.inner.get_trace(symbol_id, &budget))
     }
 
     pub fn node_count(&self) -> usize {

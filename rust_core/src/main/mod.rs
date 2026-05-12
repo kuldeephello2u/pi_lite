@@ -68,10 +68,56 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp/pi_lite"));
 
-    let engine_raw = GraphEngine::new(PathBuf::from(&root_path), runtime_root);
+    let mut engine_raw = GraphEngine::new(PathBuf::from(&root_path), runtime_root);
+    
+    // Attempt to load checkpoint first
+    if let Err(e) = engine_raw.load_checkpoint() {
+        tracing::info!("[BOOT] No snapshot found or load failed ({}). Indexing repository at {}...", e, root_path);
+        if let Err(e) = engine_raw.index_directory(&root_path) {
+            tracing::error!("[BOOT] Failed to index repository: {}", e);
+        } else {
+            tracing::info!("[BOOT] Repository indexed successfully. Nodes: {}, Edges: {}", engine_raw.node_count(), engine_raw.get_edge_count());
+            let _ = engine_raw.save_checkpoint();
+        }
+    } else {
+        tracing::info!("[BOOT] Snapshot loaded. Nodes: {}, Edges: {}", engine_raw.node_count(), engine_raw.get_edge_count());
+    }
+
     let initial_snapshot = Arc::new(engine_raw.create_default_snapshot(None));
     let initial_snapshot_swap = Arc::new(ArcSwap::from(initial_snapshot));
     let engine = Arc::new(RwLock::new(engine_raw));
+
+    // Setup File Watcher
+    let (watcher_tx, mut watcher_rx) = tokio::sync::mpsc::channel(100);
+    let root_path_c = root_path.clone();
+    
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        if let Ok(event) = res {
+            for path in event.paths {
+                if path.is_file() {
+                    let _ = watcher_tx.blocking_send(path);
+                }
+            }
+        }
+    })?;
+    
+    use notify::Watcher;
+    watcher.watch(std::path::Path::new(&root_path_c), notify::RecursiveMode::Recursive)?;
+
+    let engine_c = engine.clone();
+    tokio::spawn(async move {
+        while let Some(path) = watcher_rx.recv().await {
+            if let Some(path_str) = path.to_str() {
+                let mut eng = engine_c.write().await;
+                if let Err(e) = eng.index_file(path_str) {
+                    tracing::error!("[WATCHER] Failed to re-index {}: {}", path_str, e);
+                } else {
+                    tracing::info!("[WATCHER] Re-indexed {}", path_str);
+                    let _ = eng.save_checkpoint();
+                }
+            }
+        }
+    });
 
     let engine_id = format!("CORE-{}", uuid::Uuid::new_v4().to_string().split('-').next().unwrap());
     let (trace_tx, _) = broadcast::channel::<Bytes>(1024);
@@ -109,6 +155,9 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
 
     println!(r#"{{"event":"ready","timestamp":{}}}"#, Duration::from_secs(0).as_millis());
     std::io::stdout().flush().ok();
+
+    // Keep watcher alive
+    let _watcher = watcher;
 
     while !*shutdown_rx.borrow() { shutdown_rx.changed().await.ok(); }
     Ok(())

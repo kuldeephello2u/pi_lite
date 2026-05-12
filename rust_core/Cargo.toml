@@ -39,6 +39,8 @@ parking_lot = "=0.12.3"
 thiserror = "=1.0.63"
 hex = "=0.4.3"
 libc = "=0.2.155"
+notify = "=6.1.1"
+bincode = "=1.3.3"
 
 # Force older versions for transitive dependencies
 indexmap = "=2.2.6"

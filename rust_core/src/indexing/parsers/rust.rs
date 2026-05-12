@@ -136,9 +136,38 @@ impl LanguageAdapter for RustAdapter {
                     };
                 }
 
+                let mut caller_name = String::new();
+                if let Some(mut current) = call_node {
+                    while let Some(parent) = current.parent() {
+                        if parent.kind() == "function_item" || parent.kind() == "impl_item" {
+                            // Find the name node or type node
+                            let mut tc = parent.walk();
+                            for child in parent.children(&mut tc) {
+                                if child.kind() == "identifier" || child.kind() == "type_identifier" {
+                                    caller_name = get_node_text(child, src).to_string();
+                                    break;
+                                }
+                            }
+                            break;
+                        }
+                        current = parent;
+                    }
+                }
+                
+                let mut module_path = file.replace("/", "::").replace(".rs", "");
+                if module_path.starts_with("::") {
+                    module_path = module_path[2..].to_string();
+                }
+
+                let caller_id = if !caller_name.is_empty() {
+                    format!("{}::{}", module_path, caller_name)
+                } else {
+                    module_path // Module level call
+                };
+
                 if !fn_name.is_empty() {
                     calls.push(Call {
-                        caller: "".to_string(),
+                        caller: caller_id,
                         caller_file: file.to_string(),
                         callee: CalleeRef::new(None, Some(fn_name), None, None, None),
                         range,

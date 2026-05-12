@@ -136,7 +136,7 @@ impl LanguageAdapter for GoAdapter {
 
                 if !fn_name.is_empty() {
                     calls.push(Call {
-                        caller: "".to_string(),
+                        caller: format!("{}.unknown", file.replace("/", ".").replace(".js", "").replace(".ts", "").replace(".go", "")),
                         caller_file: file.to_string(),
                         callee: CalleeRef::new(None, Some(fn_name), None, None, None),
                         range,

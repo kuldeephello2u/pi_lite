@@ -28,17 +28,26 @@ impl GraphEngine {
             .collect()
     }
 
-    pub fn get_trace(&self, symbol_id: String, max_depth: u32) -> Vec<String> {
+    pub fn get_trace(&self, symbol_id: String, budget: &crate::query::query_budget::QueryBudget) -> Vec<String> {
         let mut trace = Vec::new();
         let mut queue = VecDeque::new();
         queue.push_back((symbol_id, 0));
         let mut visited = HashSet::new();
+        let start_time = std::time::Instant::now();
+        let mut expansions = 0;
 
         while let Some((curr, depth)) = queue.pop_front() {
-            if depth >= max_depth || !visited.insert(curr.clone()) {
+            if start_time.elapsed().as_millis() as u64 > budget.timeout_ms {
+                break;
+            }
+            if trace.len() >= budget.max_nodes as usize {
+                break;
+            }
+            if depth >= budget.max_depth || !visited.insert(curr.clone()) {
                 continue;
             }
             trace.push(curr.clone());
+            expansions += 1;
             let neighbors = self.get_neighbors(&curr, EdgeKind::Call, Direction::Outgoing);
             for n in neighbors {
                 queue.push_back((n, depth + 1));

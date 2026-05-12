@@ -21,7 +21,7 @@ jobs:
 
       - name: Install Python dependencies
         run: |
-          pip install msgpack rmp-serde pyflakes
+          pip install msgpack rmp-serde pyflakes pytest pytest-asyncio
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -31,12 +31,17 @@ jobs:
           cd rust_core
           cargo build --release
 
+      - name: Test Rust core
+        run: |
+          cd rust_core
+          cargo test
+
       - name: Start Rust substrate (Background)
         run: |
           ./rust_core/target/release/pi_server > /tmp/pi_server.log 2>&1 &
           # Deterministic Wait for Socket
           for i in {1..40}; do
-            if [ -S /tmp/pi_rpc.sock ]; then
+            if [ -S /tmp/pi_lite_xray.sock ]; then
               echo "✅ Substrate socket bound"
               break
             fi
@@ -44,8 +49,6 @@ jobs:
             sleep 0.5
           done
 
-      - name: Run Isolated Verification
+      - name: Run Python Tests
         run: |
-          # Use PI_LITE_RELAXED_CONTRACT=1 if we want to skip graph checks on empty repo
-          export PI_LITE_RELAXED_CONTRACT=1
-          python verify_all.py
+          python -m pytest tests/

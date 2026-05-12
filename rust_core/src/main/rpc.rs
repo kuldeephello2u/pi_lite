@@ -76,9 +76,11 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
         ),
         "query_symbol_graph" => {
             let symbol = req.params["symbol"].as_str().unwrap_or("");
-            let depth = req.params["depth"].as_u64().unwrap_or(1) as u32;
+            let depth = req.params["depth"].as_u64().unwrap_or(3) as u32;
+            let mut budget = pi_core_lite::query::query_budget::QueryBudget::default();
+            budget.max_depth = depth;
             let engine = state.engine.read().await;
-            let nodes = engine.get_trace(symbol.to_string(), depth);
+            let nodes = engine.get_trace(symbol.to_string(), &budget);
             (Some(serde_json::json!({"graph": nodes, "symbol": symbol})), None)
         }
         "analyze_impact" => {
@@ -95,6 +97,26 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
                 "indexing_status": "Idle",
                 "resident_set_mb": 0,
             })), None)
+        }
+        "index_directory" => {
+            let path = req.params["path"].as_str().unwrap_or(&state.root);
+            let mut engine = state.engine.write().await;
+            if let Err(e) = engine.index_directory(path) {
+                (None, Some(format!("Indexing failed: {}", e)))
+            } else {
+                (Some(serde_json::json!({
+                    "status": "indexed",
+                    "path": path,
+                    "node_count": engine.node_count(),
+                    "edge_count": engine.get_edge_count()
+                })), None)
+            }
+        }
+        "inspect_file" => {
+            let path = req.params["path"].as_str().unwrap_or("");
+            let engine = state.engine.read().await;
+            let inspection = engine.inspect_file(path);
+            (Some(serde_json::to_value(inspection).unwrap_or(serde_json::Value::Null)), None)
         }
         _ => (None, Some(format!("Unknown method: {}", req.method))),
     };
