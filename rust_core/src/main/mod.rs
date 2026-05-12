@@ -106,25 +106,48 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
 
     let engine_c = engine.clone();
     tokio::spawn(async move {
-        let mut last_path: Option<PathBuf> = None;
-        let mut last_time = tokio::time::Instant::now();
-        
-        while let Some(path) = watcher_rx.recv().await {
-            // Basic debounce: ignore same path if it came within 500ms
-            if Some(path.clone()) == last_path && last_time.elapsed() < tokio::time::Duration::from_millis(500) {
-                continue;
-            }
-            last_path = Some(path.clone());
-            last_time = tokio::time::Instant::now();
+        let mut changed_paths = std::collections::HashSet::new();
+        let debounce_duration = tokio::time::Duration::from_millis(500);
+        let mut timer = Box::pin(tokio::time::sleep(tokio::time::Duration::from_secs(86400)));
+        let mut active = false;
 
-            if let Some(path_str) = path.to_str() {
-                let mut eng = engine_c.write().await;
-                tracing::info!("[WATCHER] Change detected: {}", path_str);
-                if let Err(e) = eng.index_file(path_str) {
-                    tracing::error!("[WATCHER] Failed to re-index {}: {}", path_str, e);
-                } else {
-                    tracing::info!("[WATCHER] Successfully re-indexed {}", path_str);
-                    let _ = eng.save_checkpoint();
+        loop {
+            tokio::select! {
+                res = watcher_rx.recv() => {
+                    if let Some(path) = res {
+                        changed_paths.insert(path);
+                        timer = Box::pin(tokio::time::sleep(debounce_duration));
+                        active = true;
+                    } else {
+                        break;
+                    }
+                }
+                _ = &mut timer, if active => {
+                    active = false;
+                    let paths: Vec<_> = changed_paths.drain().collect();
+                    
+                    if !paths.is_empty() {
+                        let mut eng = engine_c.write().await;
+                        tracing::info!("[WATCHER] Processing batch of {} changes", paths.len());
+                        
+                        let mut any_success = false;
+                        for path in paths {
+                            if let Some(path_str) = path.to_str() {
+                                if let Err(e) = eng.index_file(path_str) {
+                                    tracing::error!("[WATCHER] Failed to re-index {}: {}", path_str, e);
+                                } else {
+                                    tracing::info!("[WATCHER] Successfully re-indexed {}", path_str);
+                                    any_success = true;
+                                }
+                            }
+                        }
+                        
+                        if any_success {
+                            if let Err(e) = eng.save_checkpoint() {
+                                tracing::error!("[WATCHER] Failed to save checkpoint: {}", e);
+                            }
+                        }
+                    }
                 }
             }
         }

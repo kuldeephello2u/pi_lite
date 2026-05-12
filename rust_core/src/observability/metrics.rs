@@ -36,9 +36,16 @@ pub struct MetricsSnapshot {
 pub fn get_snapshot() -> MetricsSnapshot {
     let mut rss_mb = 0;
     if let Ok(stat) = std::fs::read_to_string("/proc/self/statm") {
-        if let Some(rss_pages) = stat.split_whitespace().nth(1) {
-            if let Ok(pages) = rss_pages.parse::<u64>() {
-                rss_mb = (pages * 4096) / 1024 / 1024;
+        if let Some(rss_pages_str) = stat.split_whitespace().nth(1) {
+            if let Ok(pages) = rss_pages_str.parse::<u64>() {
+                let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+                let page_size = if page_size == 0 { 4096 } else { page_size };
+                rss_mb = (pages * page_size) / 1024 / 1024;
+                
+                // If we have some pages but it rounds to 0, at least report 1 if it's not actually 0
+                if rss_mb == 0 && pages > 0 {
+                    rss_mb = 1;
+                }
             }
         }
     }

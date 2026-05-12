@@ -10,7 +10,12 @@ impl GraphEngine {
         kind: EdgeKind,
         direction: Direction,
     ) -> Vec<String> {
-        let idx = match self.index.get(symbol_id) {
+        let u_id = match self.reverse_index.get(symbol_id) {
+            Some(&id) => id,
+            None => return Vec::new(),
+        };
+        
+        let idx = match self.index.get(&u_id) {
             Some(i) => *i,
             None => return Vec::new(),
         };
@@ -23,7 +28,8 @@ impl GraphEngine {
                     Direction::Outgoing => e.target(),
                     Direction::Incoming => e.source(),
                 };
-                self.graph.node_weight(neighbor_idx).cloned()
+                let neighbor_u_id = self.graph.node_weight(neighbor_idx)?;
+                self.id_map.get(*neighbor_u_id as usize).cloned()
             })
             .collect()
     }

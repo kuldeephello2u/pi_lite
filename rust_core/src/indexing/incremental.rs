@@ -22,29 +22,17 @@ impl GraphEngine {
     }
 
     pub fn remove_file_nodes(&mut self, file_path: &str) {
-        // Convert file_path to module prefix to find associated nodes
-        let module_base = file_path.replace("/", "::").replace(".rs", "").replace(".py", "").replace(".js", "").replace(".ts", "").replace(".go", "");
-        let module_prefix = if module_base.starts_with("::") {
-            module_base[2..].to_string()
-        } else {
-            module_base.clone()
-        };
-
-        let nodes_to_remove: Vec<_> = self.graph.node_indices()
-            .filter(|&idx| {
-                if let Some(weight) = self.graph.node_weight(idx) {
-                    weight.contains(&module_prefix)
-                } else {
-                    false
+        if let Some(nodes) = self.file_symbols.remove(file_path) {
+            for idx in nodes {
+                if let Some(weight_id) = self.graph.node_weight(idx) {
+                    let w_id = *weight_id;
+                    if let Some(symbol_id) = self.id_map.get(w_id as usize) {
+                        self.reverse_index.remove(symbol_id);
+                    }
+                    self.index.remove(&w_id);
                 }
-            })
-            .collect();
-
-        for idx in nodes_to_remove {
-            if let Some(weight) = self.graph.node_weight(idx) {
-                self.index.remove(weight);
+                self.graph.remove_node(idx);
             }
-            self.graph.remove_node(idx);
         }
     }
 
@@ -69,9 +57,12 @@ impl GraphEngine {
         let symbols = adapter.extract_symbols(&tree, source, file_path);
         let calls = adapter.extract_calls(&tree, source, file_path);
 
+        let mut file_nodes = Vec::new();
         for sym in symbols {
-            let _node_idx = self.get_or_create_node(&sym.id);
+            let node_idx = self.get_or_create_node(&sym.id);
+            file_nodes.push(node_idx);
         }
+        self.file_symbols.insert(file_path.to_string(), file_nodes);
 
         for call in calls {
             if let Some(callee_name) = call.callee.local_name {

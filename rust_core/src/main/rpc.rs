@@ -91,11 +91,14 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
         }
         "get_operational_stats" => {
             let engine = state.engine.read().await;
+            let metrics = pi_core_lite::observability::metrics::get_snapshot();
             (Some(serde_json::json!({
                 "node_count": engine.node_count(),
                 "edge_count": engine.get_edge_count(),
                 "indexing_status": "Idle",
-                "resident_set_mb": 0,
+                "resident_set_mb": metrics.resident_set_mb,
+                "symbols_processed": metrics.symbols_processed,
+                "query_count": metrics.query_count,
             })), None)
         }
         "index_directory" => {

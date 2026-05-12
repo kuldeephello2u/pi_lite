@@ -38,13 +38,16 @@ pub struct SemanticChunk {
 }
 
 pub struct GraphSnapshot {
-    pub graph: StableGraph<String, EdgeMetadata>,
-    pub index: HashMap<String, NodeIndex>,
+    pub graph: StableGraph<u32, EdgeMetadata>,
+    pub index: HashMap<u32, NodeIndex>,
 }
 
 pub struct GraphEngine {
-    pub graph: StableGraph<String, EdgeMetadata>,
-    pub index: HashMap<String, NodeIndex>,
+    pub graph: StableGraph<u32, EdgeMetadata>,
+    pub index: HashMap<u32, NodeIndex>,
+    pub id_map: Vec<String>,
+    pub reverse_index: HashMap<String, u32>,
+    pub file_symbols: HashMap<String, Vec<NodeIndex>>,
     pub root: PathBuf,
     pub data_dir: PathBuf,
 }
@@ -74,6 +77,9 @@ impl GraphEngine {
         Self {
             graph: StableGraph::new(),
             index: HashMap::new(),
+            id_map: Vec::new(),
+            reverse_index: HashMap::new(),
+            file_symbols: HashMap::new(),
             root,
             data_dir,
         }
@@ -87,11 +93,19 @@ impl GraphEngine {
     }
 
     pub fn get_or_create_node(&mut self, id: &str) -> NodeIndex {
-        if let Some(&idx) = self.index.get(id) {
+        if let Some(&u_id) = self.reverse_index.get(id) {
+            if let Some(&idx) = self.index.get(&u_id) {
+                return idx;
+            }
+            let idx = self.graph.add_node(u_id);
+            self.index.insert(u_id, idx);
             idx
         } else {
-            let idx = self.graph.add_node(id.to_string());
-            self.index.insert(id.to_string(), idx);
+            let next_id = self.id_map.len() as u32;
+            self.id_map.push(id.to_string());
+            self.reverse_index.insert(id.to_string(), next_id);
+            let idx = self.graph.add_node(next_id);
+            self.index.insert(next_id, idx);
             idx
         }
     }
@@ -108,28 +122,23 @@ impl GraphEngine {
         let mut symbols = Vec::new();
         let mut outgoing_calls = Vec::new();
 
-        // Convert file_path to the base module path format used in IDs
-        let module_base = file_path.replace("/", "::").replace(".rs", "").replace(".py", "").replace(".js", "").replace(".ts", "").replace(".go", "");
-        let module_prefix = if module_base.starts_with("::") {
-            module_base[2..].to_string()
-        } else {
-            module_base.clone()
-        };
-
-        for node_idx in self.graph.node_indices() {
-            if let Some(node_weight) = self.graph.node_weight(node_idx) {
-                // If the node ID contains the module prefix, it belongs to this file
-                if node_weight.contains(&module_prefix) {
-                    symbols.push(node_weight.clone());
-                    
-                    // Get outgoing calls
-                    for edge in self.graph.edges_directed(node_idx, petgraph::Direction::Outgoing) {
-                        if edge.weight().kind == EdgeKind::Call {
-                            if let Some(target_weight) = self.graph.node_weight(edge.target()) {
-                                outgoing_calls.push(serde_json::json!({
-                                    "caller": node_weight,
-                                    "callee": target_weight
-                                }));
+        if let Some(nodes) = self.file_symbols.get(file_path) {
+            for &node_idx in nodes {
+                if let Some(&id_num) = self.graph.node_weight(node_idx) {
+                    if let Some(symbol_id) = self.id_map.get(id_num as usize) {
+                        symbols.push(symbol_id.clone());
+                        
+                        // Get outgoing calls
+                        for edge in self.graph.edges_directed(node_idx, petgraph::Direction::Outgoing) {
+                            if edge.weight().kind == EdgeKind::Call {
+                                if let Some(&target_id_num) = self.graph.node_weight(edge.target()) {
+                                    if let Some(target_symbol) = self.id_map.get(target_id_num as usize) {
+                                        outgoing_calls.push(serde_json::json!({
+                                            "caller": symbol_id,
+                                            "callee": target_symbol
+                                        }));
+                                    }
+                                }
                             }
                         }
                     }
