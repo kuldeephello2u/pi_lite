@@ -1,0 +1,27 @@
+graph TD
+  subgraph Core
+    governance[Governance Engine]
+    policy[Policy VM]
+  end
+  subgraph Signals
+    reputation[Reputation Domain]
+    economics[Economics Domain]
+    substrates[Substrates Domain]
+  end
+  subgraph Foundation
+    stability[Stability/Persistence]
+    infra[Infra/Telemetry]
+    topology[Topology Domain]
+  end
+  governance --> policy
+  governance --> substrates
+  governance --> reputation
+  governance --> economics
+  governance --> stability
+  reputation --> infra
+  economics --> infra
+  substrates --> infra
+  stability --> infra
+  topology --> infra
+  style governance fill:#f9f,stroke:#333,stroke-width:4px
+  style policy fill:#bbf,stroke:#333,stroke-width:2px

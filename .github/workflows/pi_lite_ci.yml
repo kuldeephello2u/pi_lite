@@ -1,0 +1,51 @@
+name: Pi Lite Isolated CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: |
+          pip install msgpack rmp-serde pyflakes
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust core
+        run: |
+          cd rust_core
+          cargo build --release
+
+      - name: Start Rust substrate (Background)
+        run: |
+          ./rust_core/target/release/pi_server > /tmp/pi_server.log 2>&1 &
+          # Deterministic Wait for Socket
+          for i in {1..40}; do
+            if [ -S /tmp/pi_rpc.sock ]; then
+              echo "✅ Substrate socket bound"
+              break
+            fi
+            echo "⏳ Waiting for substrate... (attempt $i)"
+            sleep 0.5
+          done
+
+      - name: Run Isolated Verification
+        run: |
+          # Use PI_LITE_RELAXED_CONTRACT=1 if we want to skip graph checks on empty repo
+          export PI_LITE_RELAXED_CONTRACT=1
+          python verify_all.py

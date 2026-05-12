@@ -1,0 +1,192 @@
+{
+  "caps": {
+    "complexity_threshold": 0.800000011920929,
+    "max_fan_in": 150.0,
+    "max_fan_out": 50.0
+  },
+  "layers": [
+    {
+      "id": "src",
+      "name": "Core Engine Layer",
+      "pattern": ".*/rust_core/src/.*"
+    },
+    {
+      "id": "scripts",
+      "name": "Scripts Layer",
+      "pattern": ".*/scripts/.*"
+    },
+    {
+      "id": "mock_polyglot",
+      "name": "Mock_polyglot Layer",
+      "pattern": ".*/mock_polyglot/.*"
+    },
+    {
+      "id": "rust_core",
+      "name": "Rust_core Layer",
+      "pattern": ".*/rust_core/.*"
+    },
+    {
+      "id": "vscode_extension",
+      "name": "Vscode_extension Layer",
+      "pattern": ".*/vscode_extension/.*"
+    }
+  ],
+  "rules": {
+    "mcp_server": [
+      {
+        "severity": "allow",
+        "target": "src",
+        "weight": 0.0
+      },
+      {
+        "severity": "allow",
+        "target": "scripts",
+        "weight": 0.0
+      },
+      {
+        "severity": "allow",
+        "target": "mock_polyglot",
+        "weight": 0.0
+      },
+      {
+        "severity": "allow",
+        "target": "vscode_extension",
+        "weight": 0.0
+      },
+      {
+        "severity": "allow",
+        "target": "pi_shared",
+        "weight": 0.0
+      }
+    ],
+    "mock_polyglot": [
+      {
+        "severity": "allow",
+        "target": "src",
+        "weight": 0.0
+      },
+      {
+        "severity": "allow",
+        "target": "scripts",
+        "weight": 0.0
+      }
+    ],
+    "pi_shared": [
+      {
+        "severity": "allow",
+        "target": "src",
+        "weight": 0.0
+      },
+      {
+        "severity": "allow",
+        "target": "scripts",
+        "weight": 0.0
+      },
+      {
+        "severity": "allow",
+        "target": "mock_polyglot",
+        "weight": 0.0
+      },
+      {
+        "severity": "allow",
+        "target": "vscode_extension",
+        "weight": 0.0
+      }
+    ],
+    "rust_core": [
+      {
+        "severity": "allow",
+        "target": "src",
+        "weight": 0.0
+      },
+      {
+        "severity": "allow",
+        "target": "scripts",
+        "weight": 0.0
+      },
+      {
+        "severity": "allow",
+        "target": "mock_polyglot",
+        "weight": 0.0
+      },
+      {
+        "severity": "allow",
+        "target": "vscode_extension",
+        "weight": 0.0
+      },
+      {
+        "severity": "allow",
+        "target": "pi_shared",
+        "weight": 0.0
+      },
+      {
+        "severity": "allow",
+        "target": "mcp_server",
+        "weight": 0.0
+      }
+    ],
+    "scripts": [
+      {
+        "severity": "allow",
+        "target": "src",
+        "weight": 0.0
+      }
+    ],
+    "src": [],
+    "test": [
+      {
+        "severity": "warn",
+        "target": "src",
+        "weight": 0.5
+      },
+      {
+        "severity": "warn",
+        "target": "scripts",
+        "weight": 0.5
+      },
+      {
+        "severity": "warn",
+        "target": "mock_polyglot",
+        "weight": 0.5
+      },
+      {
+        "severity": "warn",
+        "target": "vscode_extension",
+        "weight": 0.5
+      },
+      {
+        "severity": "warn",
+        "target": "pi_shared",
+        "weight": 0.5
+      },
+      {
+        "severity": "warn",
+        "target": "mcp_server",
+        "weight": 0.5
+      },
+      {
+        "severity": "warn",
+        "target": "rust_core",
+        "weight": 0.5
+      }
+    ],
+    "vscode_extension": [
+      {
+        "severity": "allow",
+        "target": "src",
+        "weight": 0.0
+      },
+      {
+        "severity": "allow",
+        "target": "scripts",
+        "weight": 0.0
+      },
+      {
+        "severity": "allow",
+        "target": "mock_polyglot",
+        "weight": 0.0
+      }
+    ]
+  },
+  "schema_version": 1
+}

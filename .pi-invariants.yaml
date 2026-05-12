@@ -1,0 +1,69 @@
+version: 1
+
+zones:
+  - id: admission_control
+    description: "Entry-point validation, gating, and plan evaluation"
+  - id: execution_engine
+    description: "Write orchestration, batching, scheduling"
+  - id: forensic_truth
+    description: "WAL, integrity, replay, audit trail"
+  - id: identity_guard
+    description: "Inode/device tracking, anti-tampering"
+  - id: observation_layer
+    description: "Watchdog, event ingestion, fallback scan"
+  - id: causal_graph
+    description: "Graph engine, dependency modeling"
+  - id: coordination_layer
+    description: "Multi-agent coordination, revision control"
+  - id: simulation_layer
+    description: "Speculative execution, drift scoring"
+  - id: infrastructure
+    description: "FS abstraction, clock, runtime primitives"
+
+contracts:
+  - id: wal_authority
+    rule: "filesystem_state MUST match wal_truth"
+    enforced_by: [forensic_truth, observation_layer]
+  - id: intent_before_write
+    rule: "all writes MUST be pre-registered"
+    enforced_by: [execution_engine]
+  - id: identity_continuity
+    rule: "inode/device MUST remain consistent unless governed"
+    enforced_by: [identity_guard]
+  - id: causal_validity
+    rule: "writes MUST be based on current or validated revision"
+    enforced_by: [coordination_layer]
+
+invariants:
+  - key: "AuthIsolation"
+    description: "Auth modules must not have incoming edges from untrusted utility modules."
+    non_negotiable: true
+  - key: "NoDirectDBAccess"
+    description: "Business logic must use the Repository layer, not direct SQL/DB client calls."
+    non_negotiable: true
+  - key: "NoCircularServiceCalls"
+    description: "Service-to-service calls must form a Directed Acyclic Graph (DAG)."
+    non_negotiable: true
+  - key: "FfiBoundarySafety"
+    description: "Changes crossing the Python/Rust boundary must undergo mandatory governance review and cannot use FastPath admission."
+    non_negotiable: true
+  - key: "GovernedFileSystemBoundary"
+    description: "All filesystem scanning or indexing operations must honor .piignore via the centralized IgnoreFilter. Hardcoded exclusion lists are strictly forbidden."
+    non_negotiable: true
+
+files:
+  "mcp_server/server.py":
+    zone: execution_engine
+    contracts: [intent_before_write, causal_validity]
+  "mcp_server/transaction_wal.py":
+    zone: forensic_truth
+    contracts: [wal_authority]
+  "mcp_server/lifecycle.py":
+    zone: observation_layer
+    contracts: [wal_authority, identity_continuity]
+  "mcp_server/logic.py":
+    zone: admission_control
+    contracts: []
+  "rust_core/src/engine/topology/graph_engine.rs":
+    zone: causal_graph
+    contracts: []

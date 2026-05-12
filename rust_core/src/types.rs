@@ -1,0 +1,96 @@
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use tokio::sync::{broadcast, Mutex, RwLock, Semaphore};
+use arc_swap::ArcSwap;
+use bytes::Bytes;
+
+// Simplified Request/Response for the X-ray Engine
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Request {
+    pub id: u64,
+    #[serde(default)]
+    pub trace_id: Option<String>,
+    pub method: String,
+    #[serde(default)]
+    pub params: serde_json::Value,
+    #[serde(default)]
+    pub budget_ms: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Response {
+    pub id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
+    pub status: String,
+    #[serde(skip_serializing_if = "serde_json::Value::is_null")]
+    pub result: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<RpcError>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta: Option<ResponseMeta>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct RpcError {
+    pub code: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<serde_json::Value>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ResponseMeta {
+    pub instance_id: String,
+    pub graph_version: u64,
+    pub execution_time_ms: u64,
+    pub generation_id: String,
+    pub deterministic: bool,
+}
+
+// Bounded state for the deterministic core
+pub struct ServerState {
+    pub engine: Arc<RwLock<crate::graph::GraphEngine>>,
+    pub snapshot: Arc<ArcSwap<crate::graph::GraphSnapshot>>,
+    pub engine_id: String,
+    pub generation_id: String,
+    pub root: String,
+    pub shutting_down: Arc<AtomicBool>,
+    pub indexer_active: Arc<AtomicBool>,
+    pub rpc_path: String,
+    pub query_semaphore: Arc<Semaphore>,
+    // Telemetry and observability
+    pub event_ring: Arc<EventRing>,
+    pub trace_tx: broadcast::Sender<Bytes>,
+}
+
+pub struct EventRing {
+    pub buffer: Mutex<std::collections::VecDeque<(u64, Bytes)>>,
+    pub capacity: usize,
+}
+
+impl EventRing {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            buffer: Mutex::new(std::collections::VecDeque::with_capacity(capacity)),
+            capacity,
+        }
+    }
+
+    pub async fn push(&self, seq: u64, data: Bytes) {
+        let mut b = self.buffer.lock().await;
+        if b.len() >= self.capacity {
+            b.pop_front();
+        }
+        b.push_back((seq, data));
+    }
+
+    pub async fn since(&self, cursor: u64) -> Vec<Bytes> {
+        let b = self.buffer.lock().await;
+        b.iter()
+            .filter(|(seq, _)| *seq > cursor)
+            .map(|(_, data)| data.clone())
+            .collect()
+    }
+}

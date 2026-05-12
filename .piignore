@@ -1,0 +1,15 @@
+# [Pi Lite] Exclusions for X-Ray Graph
+node_modules
+venv
+.venv
+**/target
+**/__pycache__
+.git
+.xray
+__pycache__
+dist
+build
+*.log
+*.wal
+*.sock
+/tmp

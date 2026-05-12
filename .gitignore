@@ -1,0 +1,90 @@
+# Rust
+target/
+**/*.rs.bk
+Cargo.lock
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+.env
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# PI Lite specific
+mcp_debug.log
+server.log
+test_out.log
+bench_log.txt
+benchmark_output.log
+temp_scan/
+poc_state_evolution.py
+test_causal.py
+test_live_indexing.py
+test_logic.py
+test_repo_test.py
+test_v6_upgrades.py
+
+# PI Lite Substrate Artifacts
+*.log
+*.jsonl
+*.db
+*.shadow
+tx_wal.jsonl
+indexer.wal
+mutations.json
+forensics_raw.jsonl
+soak_results.log
+soak_pid.txt
+snapshot_pid.txt
+file_*.txt
+hot_file.txt
+test_interference.txt
+crash.log
+attack_report*.json
+audit_openalgo*.json
+strace_*.log
+forensics*.jsonl
+chaos_temp_*.rs
+build_errors*.txt
+check_errors*.txt
+compile_errors*.txt
+
+# Workspace Metadata
+.gemini/
+
+# Compiled Binaries & Build Artifacts
+**/target/
+**/*.exe
+**/*.so
+**/*.dll
+**/*.dylib
+**/*.o
+**/*.a
+pi_server
+pi_lite_core
+
+# VS Code & Node
+node_modules/
+out/
+dist/
+*.vsix
+
+# Pi Lite runtime/cache artifacts
+.pi_lite/
+*.wal
+*.lease
+*.lock
+nohup.out
+tail.txt
+tail_debug.txt
+probe_results.txt
+bug_report.txt
+pi_lite_data/
+rust_core/pi_lite_data/

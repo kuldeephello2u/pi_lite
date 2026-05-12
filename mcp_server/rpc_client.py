@@ -1,0 +1,111 @@
+import asyncio
+import json
+import logging
+import os
+import struct
+import time
+from typing import Optional, Any, Dict
+
+logger = logging.getLogger('pi_lite_rpc')
+
+class RpcClient:
+    def __init__(self, socket_path: str = "/tmp/pi_lite_xray.sock"):
+        self.socket_path = socket_path
+        self.reader: Optional[asyncio.StreamReader] = None
+        self.writer: Optional[asyncio.StreamWriter] = None
+        self._lock = asyncio.Lock()
+        self._connected = False
+        self._req_counter = 0
+        self._futures: Dict[int, asyncio.Future] = {}
+        self._reader_task: Optional[asyncio.Task] = None
+
+    async def _read_loop(self):
+        try:
+            while self._connected:
+                raw_len = await self.reader.readexactly(4)
+                msg_len = int.from_bytes(raw_len, "big")
+                data = await self.reader.readexactly(msg_len)
+                
+                response = json.loads(data)
+                resp_id = response.get("id")
+                
+                if resp_id is not None and resp_id in self._futures:
+                    fut = self._futures.pop(resp_id)
+                    if not fut.done():
+                        fut.set_result(response)
+        except asyncio.IncompleteReadError:
+            logger.warning("Substrate EOF. RPC connection lost.")
+        except Exception as e:
+            logger.error(f"RPC Reader Loop crashed: {e}")
+        finally:
+            self._connected = False
+            for fut in self._futures.values():
+                if not fut.done():
+                    fut.set_exception(RuntimeError("Connection lost"))
+            self._futures.clear()
+
+    async def connect(self):
+        async with self._lock:
+            if self._connected:
+                return
+            
+            logger.info(f"Connecting to substrate at {self.socket_path}...")
+            try:
+                self.reader, self.writer = await asyncio.wait_for(
+                    asyncio.open_unix_connection(self.socket_path),
+                    timeout=2.0
+                )
+                self._connected = True
+                self._reader_task = asyncio.create_task(self._read_loop())
+                logger.info(f"Connected to substrate at {self.socket_path}")
+            except Exception as e:
+                logger.error(f"Failed to connect to RPC: {e}")
+                raise
+
+    async def call(self, method: str, params: dict = None, timeout: float = 10.0) -> Any:
+        if not self._connected:
+            await self.connect()
+            
+        async with self._lock:
+            if not self._connected or not self.writer:
+                raise RuntimeError("RPC connection lost")
+
+            self._req_counter += 1
+            req_id = self._req_counter
+            
+            fut = asyncio.get_running_loop().create_future()
+            self._futures[req_id] = fut
+            
+            payload = json.dumps({
+                "id": req_id,
+                "method": method,
+                "params": params or {}
+            }).encode("utf-8")
+
+            try:
+                self.writer.write(struct.pack(">I", len(payload)) + payload)
+                await self.writer.drain()
+            except Exception:
+                self._futures.pop(req_id, None)
+                self._connected = False
+                raise
+        
+        try:
+            response = await asyncio.wait_for(fut, timeout=timeout)
+            if response.get("status") == "error":
+                err = response.get("error", {})
+                raise RuntimeError(f"Substrate error: {err.get('message')}")
+            return response.get("result")
+        except Exception:
+            self._futures.pop(req_id, None)
+            raise
+
+    async def close(self):
+        async with self._lock:
+            self._connected = False
+            if self.writer:
+                self.writer.close()
+                await self.writer.wait_closed()
+            if self._reader_task:
+                self._reader_task.cancel()
+            self._futures.clear()

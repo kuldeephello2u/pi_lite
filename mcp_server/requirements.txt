@@ -1,0 +1,6 @@
+fastmcp
+pydantic
+watchdog
+# pi_core_lite will be installed from the built wheel
+python-dotenv
+msgpack

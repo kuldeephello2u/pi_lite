@@ -1,0 +1,27 @@
+# Default hard limits for Pi Lite's fast X-ray mode.
+# These values are intentionally conservative; tune with benchmarks.
+query:
+  local:
+    max_nodes: 500
+    max_depth: 2
+    max_time_ms: 20
+    max_expansions: 1500
+  impact:
+    max_nodes: 2000
+    max_depth: 4
+    max_time_ms: 80
+    max_expansions: 8000
+  xray:
+    max_nodes: 10000
+    max_depth: 5
+    max_time_ms: 120
+    max_expansions: 25000
+memory:
+  max_hot_files: 500
+  max_ast_cache_mb: 512
+  max_graph_nodes: 2000000
+  hot_ttl_seconds: 1800
+storage:
+  mode: recoverable_cache
+  snapshot_interval_seconds: 300
+  wal_mode: bounded_append_only

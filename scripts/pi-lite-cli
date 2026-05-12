@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+import socket
+import struct
+import json
+import sys
+import os
+import argparse
+import subprocess
+
+def query(method, params=None, socket_path=None):
+    if not socket_path:
+        socket_path = os.path.expanduser("~/.pi_lite/active.sock")
+    
+    if not os.path.exists(socket_path):
+        print(f"Error: Substrate not found at {socket_path}")
+        print("Is Pi Lite running?")
+        sys.exit(1)
+
+    payload = json.dumps({
+        "id": 1,
+        "method": method,
+        "params": params or {}
+    }).encode("utf-8")
+
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(10.0)
+            s.connect(socket_path)
+            
+            # Write with length prefix
+            s.sendall(struct.pack(">I", len(payload)) + payload)
+            
+            # Read length prefix
+            raw_len = s.recv(4)
+            if not raw_len:
+                return {"error": "Empty response from substrate"}
+            msg_len = struct.unpack(">I", raw_len)[0]
+            
+            # Read body
+            chunks = []
+            bytes_received = 0
+            while bytes_received < msg_len:
+                chunk = s.recv(min(msg_len - bytes_received, 4096))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                bytes_received += len(chunk)
+            
+            data = b"".join(chunks)
+            return json.loads(data)
+    except Exception as e:
+        return {"error": str(e)}
+
+def main():
+    parser = argparse.ArgumentParser(description="Pi Lite CLI - Unified Substrate Interface")
+    parser.add_argument("method", help="RPC method to call (e.g., get_status, analyze_context)")
+    parser.add_argument("params", nargs="?", help="JSON parameters for the call", default="{}")
+    parser.add_argument("--socket", help="Override default socket path")
+    try:
+        from mcp_server.config import DEFAULT_CI_THRESHOLD
+    except:
+        DEFAULT_CI_THRESHOLD = 0.85
+        
+    parser.add_argument("--threshold", type=float, help="Integrity threshold for ci_report (0.0-1.0)", default=DEFAULT_CI_THRESHOLD)
+    parser.add_argument("--momentum-gate", action="store_true", help="Fail ci_report if forecast shows HIGH risk momentum")
+    parser.add_argument("--diff", help="Git diff range for check mode, e.g. HEAD~1..HEAD", default="HEAD~1..HEAD")
+    parser.add_argument("--format", choices=["json", "text", "github-annotations"], default="text")
+    parser.add_argument("--max-risk", choices=["low", "medium", "high", "critical"], default="critical")
+    
+    args = parser.parse_args()
+    
+    # Smart JSON and Aliases
+    params = {}
+    method = args.method
+    
+    if method == "help":
+        method_to_help = args.params if args.params != "{}" else None
+        manifest = query("get_rpc_manifest", {}, args.socket)
+        if "result" in manifest:
+            methods = manifest["result"]["methods"]
+            if method_to_help and method_to_help in methods:
+                m = methods[method_to_help]
+                print(f"## 📖 Method: {method_to_help}")
+                print(f"{m['description']}\n")
+                print(f"**Params Schema:** {json.dumps(m['params'], indent=2)}")
+                print(f"**Example Call:** pi-lite-cli {method_to_help} '{json.dumps(m['example'])}'")
+            else:
+                print("## 📖 Pi Lite - Available Substrate Methods")
+                for m_name in sorted(methods.keys()):
+                    print(f"- **{m_name}**: {methods[m_name]['description']}")
+                print("\nUse 'pi-lite-cli help <method>' for details.")
+        else:
+            print(f"Error: Could not fetch manifest: {json.dumps(manifest)}")
+        sys.exit(0)
+
+    # Smart Param Wrapping
+    if not args.params.startswith("{"):
+        if method in ["index", "index_directory"]:
+            method = "index_directory"
+            params = {"path": args.params}
+        elif method in ["perceive", "analyze_impact"]:
+            method = "analyze_impact"
+            params = {"symbol_id": args.params}
+        else:
+            print(f"Error: Non-JSON params provided but '{method}' does not support smart wrapping.")
+            sys.exit(1)
+    else:
+        try:
+            params = json.loads(args.params)
+        except:
+            print(f"Error: Invalid JSON parameters: {args.params}")
+            sys.exit(1)
+            
+    if method == "bootstrap":
+        result = query("infer_architecture", params, args.socket)
+        if "result" in result:
+            with open("architecture.json", "w") as f:
+                json.dump(result["result"], f, indent=2)
+            print("[SUCCESS] architecture.json bootstrapped from codebase inference.")
+            sys.exit(0)
+        else:
+            print(f"[ERROR] Inference failed: {json.dumps(result)}")
+            sys.exit(1)
+
+    if args.method == "check":
+        try:
+            changed = subprocess.check_output(
+                ["git", "diff", "--name-only", args.diff],
+                text=True,
+                stderr=subprocess.STDOUT,
+            ).splitlines()
+        except subprocess.CalledProcessError as e:
+            print(f"Error: git diff failed: {e.output.strip()}")
+            sys.exit(1)
+
+        risk_order = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+        max_allowed = risk_order[args.max_risk]
+        reports = []
+        exit_code = 0
+
+        for path in changed:
+            if not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    content = f.read()
+            except UnicodeDecodeError:
+                continue
+
+            res = query("simulate_change", {"files": {path: content}}, args.socket)
+            decision = res.get("result", res)
+            signals = decision.get("signals", []) if isinstance(decision, dict) else []
+            severities = [
+                str(sig.get("severity", "low")).lower()
+                for sig in signals
+                if isinstance(sig, dict)
+            ]
+            highest = max(severities, key=lambda s: risk_order.get(s, 0), default="low")
+            failed = risk_order.get(highest, 0) >= max_allowed
+            if failed:
+                exit_code = 1
+
+            reports.append({
+                "file": path,
+                "risk": highest,
+                "failed": failed,
+                "summary": decision.get("explanation", "") if isinstance(decision, dict) else "",
+                "signals": signals,
+            })
+
+        if args.format == "json":
+            print(json.dumps({"reports": reports, "ok": exit_code == 0}, indent=2))
+        elif args.format == "github-annotations":
+            for report in reports:
+                if report["failed"]:
+                    msg = report["summary"] or f"Pi Lite predicted {report['risk']} risk."
+                    print(f"::warning file={report['file']},line=1,title=Pi Lite X-Ray::{msg}")
+        else:
+            print("## Pi Lite Diff Check")
+            for report in reports:
+                marker = "FAIL" if report["failed"] else "OK"
+                print(f"[{marker}] {report['file']} risk={report['risk']} {report['summary']}")
+
+        sys.exit(exit_code)
+            
+    if args.method == "ci_report":
+        # 1. Run Audit
+        audit_res = query("audit_architecture", params, args.socket)
+        if "result" not in audit_res:
+            print(f"Error: Audit failed: {json.dumps(audit_res)}")
+            sys.exit(1)
+            
+        res = audit_res["result"]
+        score = res["score"]
+        
+        # 2. Run Forecast if momentum gate is on
+        momentum_fail = False
+        forecast_items = []
+        if args.momentum_gate:
+            forecast_res = query("forecast_architecture", {}, args.socket)
+            if "result" in forecast_res:
+                forecast_items = forecast_res["result"]
+                if any(item["risk_level"] == "HIGH" for item in forecast_items):
+                    momentum_fail = True
+
+        print(f"## 🏛 Pi Lite Architectural Audit Report")
+        print(f"**Structural Integrity Score:** `{score:.2f}` (Threshold: `{args.threshold}`)")
+        if args.momentum_gate:
+            status = "🔴 BLOCKED" if momentum_fail else "🟢 PASSED"
+            print(f"**Momentum Gate:** {status}")
+        
+        print(f"\n> {res['summary']}")
+        
+        if res["violations"]:
+            print(f"\n### ⚠️ Violations")
+            print("| Kind | Source | Target | Severity | Weight |")
+            print("| :--- | :--- | :--- | :--- | :--- |")
+            for v in res["violations"][:15]:
+                print(f"| {v['kind']} | `{v['source']}` | `{v['target']}` | **{v['severity']}** | {v['weight']} |")
+        
+        # CI Enforcement Logic
+        exit_code = 0
+        if score < args.threshold:
+            print(f"\n❌ **FAILURE**: Integrity score `{score:.2f}` is below threshold `{args.threshold}`.")
+            exit_code = 1
+        
+        if momentum_fail:
+            print(f"\n❌ **FAILURE**: High-risk architectural momentum detected in forecast.")
+            exit_code = 1
+            
+        if exit_code == 0:
+            print(f"\n✅ **GOVERNANCE PASSED**")
+            
+        print(f"\n---\n*Report generated by Pi Lite v1.0 • {audit_res['meta']['execution_time_ms']}ms*")
+        sys.exit(exit_code)
+
+    if args.method == "replay_drift":
+        symbol_id = params.get("symbol_id")
+        if not symbol_id:
+            print("Error: Missing symbol_id in params")
+            sys.exit(1)
+            
+        result = query("get_temporal_history", {"symbol_id": symbol_id}, args.socket)
+        if "result" in result:
+            history = result["result"]
+            print(f"## 🕰 Replay Drift: {symbol_id}")
+            if not history:
+                print("\n*No historical data found for this symbol.*")
+            else:
+                print("| Version | Fan-in | Fan-out | Debt | Pressure |")
+                print("| :--- | :--- | :--- | :--- | :--- |")
+                for p in history:
+                    print(f"| {p['version']} | {p['fan_in']} | {p['fan_out']} | {p['debt']} | {p['pressure']:.2f} |")
+            sys.exit(0)
+        else:
+            print(f"Error: History query failed: {json.dumps(result)}")
+            sys.exit(1)
+
+    if args.method == "get_status":
+        result = query("get_status", params, args.socket)
+        if "result" in result:
+            res = result["result"]
+            meta = result["meta"]
+            cog = res["cognitive"]
+            
+            # Color coding
+            status_color = "🟢" if cog["status"] == "Stable" else "🟡"
+            conf = cog["confidence"] * 100
+            # ANSI Colors
+            C_GREEN = "\033[92m"
+            C_YELLOW = "\033[93m"
+            C_RED = "\033[91m"
+            C_RESET = "\033[0m"
+            
+            conf_color = C_GREEN if conf >= 85 else C_YELLOW if conf >= 60 else C_RED
+            
+            sov_status = meta["sovereign_status"]
+            sov_icon = "🟢" if sov_status == "Healthy" else "🟡" if sov_status in ["Recovering", "Contested"] else "🔴"
+            
+            print(f"## 🏛 Pi Lite Substrate Status")
+            print(f"**Sovereign State** : {sov_icon} {sov_status}")
+            print(f"**Generation**      : `{meta['generation_id']}`")
+            print(f"**Lease Epoch**     : `{meta['lease_epoch']}`")
+            if res.get("previous_generation"):
+                 print(f"**Lineage**         : `{res['previous_generation']}`")
+            print(f"**Cognitive Status**: {status_color} {cog['status']}")
+            print(f"**Confidence**      : {C_GREEN if cog['confidence'] * 100 >= 85 else C_YELLOW if cog['confidence'] * 100 >= 60 else C_RED}{int(cog['confidence'] * 100)}%{C_RESET}")
+            
+            if cog.get("provenance"):
+                print(f"   *Provenance:*")
+                for key, val in cog["provenance"].items():
+                    p_color = "\033[92m" if val >= 0 else "\033[91m"
+                    prefix = "+" if val >= 0 else ""
+                    print(f"     - {key:<18}: {p_color}{prefix}{val:+.2f}\033[0m")
+            
+            print(f"**Progress**        : {cog['indexing_progress']*100:.1f}%")
+            
+            print(f"\n### 📊 Topology")
+            print(f"- **Nodes** : {res['node_count']}")
+            print(f"- **Edges** : {res.get('edge_count', 0)}")
+            print(f"- **Epoch** : {res['version']}")
+            
+            sys.exit(0)
+        else:
+            print(f"Error: Status query failed: {json.dumps(result)}")
+            sys.exit(1)
+
+    result = query(method, params, args.socket)
+    print(json.dumps(result, indent=2))
+
+if __name__ == "__main__":
+    main()
