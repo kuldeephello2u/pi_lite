@@ -94,7 +94,7 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(event) = res {
             for path in event.paths {
-                if path.is_file() {
+                if path.is_file() && GraphEngine::should_index(&path) {
                     let _ = watcher_tx.blocking_send(path);
                 }
             }
@@ -106,13 +106,24 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
 
     let engine_c = engine.clone();
     tokio::spawn(async move {
+        let mut last_path: Option<PathBuf> = None;
+        let mut last_time = tokio::time::Instant::now();
+        
         while let Some(path) = watcher_rx.recv().await {
+            // Basic debounce: ignore same path if it came within 500ms
+            if Some(path.clone()) == last_path && last_time.elapsed() < tokio::time::Duration::from_millis(500) {
+                continue;
+            }
+            last_path = Some(path.clone());
+            last_time = tokio::time::Instant::now();
+
             if let Some(path_str) = path.to_str() {
                 let mut eng = engine_c.write().await;
+                tracing::info!("[WATCHER] Change detected: {}", path_str);
                 if let Err(e) = eng.index_file(path_str) {
                     tracing::error!("[WATCHER] Failed to re-index {}: {}", path_str, e);
                 } else {
-                    tracing::info!("[WATCHER] Re-indexed {}", path_str);
+                    tracing::info!("[WATCHER] Successfully re-indexed {}", path_str);
                     let _ = eng.save_checkpoint();
                 }
             }

@@ -10,7 +10,7 @@ impl GraphEngine {
 
         for entry in WalkDir::new(path).into_iter().filter_map(|e| e.ok()) {
             let p = entry.path();
-            if p.is_file() {
+            if p.is_file() && GraphEngine::should_index(p) {
                 if let Some(adapter) = manager.get_adapter(p.to_str().unwrap_or("")) {
                     if let Ok(source) = std::fs::read_to_string(p) {
                         self.index_source(&source, p.to_str().unwrap_or(""), adapter, &mut parser)?;

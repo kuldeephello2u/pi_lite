@@ -50,6 +50,26 @@ pub struct GraphEngine {
 }
 
 impl GraphEngine {
+    pub fn should_index(path: &std::path::Path) -> bool {
+        let s = path.to_string_lossy();
+        
+        // Ignore noise directories
+        if s.contains("/.git/") || s.contains("/target/") || 
+           s.contains("/node_modules/") || s.contains("/.pi_lite/") ||
+           s.contains("/venv/") || s.contains("/.venv/") ||
+           s.contains("/__pycache__/") || s.contains("/dist/") ||
+           s.contains("/build/") || s.contains("/.pytest_cache/") ||
+           s.contains("/tmp/") || s.contains("/logs/") {
+            return false;
+        }
+
+        // Supported extensions
+        matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "go")
+        )
+    }
+
     pub fn new(root: PathBuf, data_dir: PathBuf) -> Self {
         Self {
             graph: StableGraph::new(),

@@ -40,7 +40,7 @@ impl GraphEngine {
             if start_time.elapsed().as_millis() as u64 > budget.timeout_ms {
                 break;
             }
-            if trace.len() >= budget.max_nodes as usize {
+            if trace.len() >= budget.max_nodes as usize || expansions >= budget.max_expansions {
                 break;
             }
             if depth >= budget.max_depth || !visited.insert(curr.clone()) {

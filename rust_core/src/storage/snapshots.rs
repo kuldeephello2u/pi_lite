@@ -5,12 +5,21 @@ use std::io::{BufReader, BufWriter};
 impl GraphEngine {
     pub fn save_checkpoint(&self) -> Result<(), String> {
         let path = self.data_dir.join("snapshot.bin");
-        let file = File::create(&path).map_err(|e| e.to_string())?;
-        let writer = BufWriter::new(file);
+        let tmp_path = self.data_dir.join("snapshot.bin.tmp");
         
-        // Serialize both the graph and the index
-        bincode::serialize_into(writer, &(&self.graph, &self.index))
-            .map_err(|e| e.to_string())?;
+        {
+            let file = File::create(&tmp_path).map_err(|e| e.to_string())?;
+            let mut writer = BufWriter::new(file);
+            
+            // Serialize both the graph and the index
+            bincode::serialize_into(&mut writer, &(&self.graph, &self.index))
+                .map_err(|e| e.to_string())?;
+                
+            writer.get_mut().sync_all().map_err(|e| e.to_string())?;
+        }
+        
+        // Atomic rename
+        std::fs::rename(tmp_path, path).map_err(|e| e.to_string())?;
             
         Ok(())
     }
