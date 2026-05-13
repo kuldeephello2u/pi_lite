@@ -125,7 +125,7 @@ impl GraphEngine {
            s.contains("/venv/") || s.contains("/.venv/") ||
            s.contains("/__pycache__/") || s.contains("/dist/") ||
            s.contains("/build/") || s.contains("/.pytest_cache/") ||
-           s.contains("/tmp/") || s.contains("/logs/") {
+           s.contains("/logs/") {
             return false;
         }
         matches!(path.extension().and_then(|e| e.to_str()), Some("rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "go"))
