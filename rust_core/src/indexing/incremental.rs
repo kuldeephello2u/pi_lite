@@ -13,25 +13,33 @@ impl GraphEngine {
         let manager = AdapterManager::new();
         let mut parser = Parser::new();
 
-        for entry in WalkDir::new(path).into_iter().filter_map(|e| e.ok()) {
+        // 1. Collect and sort entries for deterministic processing
+        let mut entries: Vec<_> = WalkDir::new(path)
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_file() && GraphEngine::should_index(e.path()))
+            .collect();
+
+        entries.sort_by_key(|e| e.path().to_path_buf());
+
+        // 2. Process sorted entries
+        for entry in entries {
             let p = entry.path();
-            if p.is_file() && GraphEngine::should_index(p) {
-                if let Some(adapter) = manager.get_adapter(p.to_str().unwrap_or("")) {
-                    if let Ok(source) = std::fs::read_to_string(p) {
-                        let freshness = GraphEngine::compute_file_freshness(p, &source)?;
-                        let file_key = GraphEngine::canonical_file_key(p);
+            if let Some(adapter) = manager.get_adapter(p.to_str().unwrap_or("")) {
+                if let Ok(source) = std::fs::read_to_string(p) {
+                    let freshness = GraphEngine::compute_file_freshness(p, &source)?;
+                    let file_key = GraphEngine::canonical_file_key(p);
 
-                        if self.file_freshness.get(&file_key) == Some(&freshness) {
-                            continue;
-                        }
-
-                        self.index_source(
-                            &source,
-                            p.to_str().unwrap_or(""),
-                            adapter,
-                            &mut parser,
-                        )?;
+                    if self.file_freshness.get(&file_key) == Some(&freshness) {
+                        continue;
                     }
+
+                    self.index_source(
+                        &source,
+                        p.to_str().unwrap_or(""),
+                        adapter,
+                        &mut parser,
+                    )?;
                 }
             }
         }
@@ -43,12 +51,9 @@ impl GraphEngine {
 
         if let Some(symbols) = self.file_symbols.remove(&file_key) {
             for symbol_id in symbols {
-                if let Some(&u_id) = self.reverse_index.get(&symbol_id) {
-                    if let Some(node_idx) = self.index.remove(&u_id) {
-                        self.graph.remove_node(node_idx);
-                    }
+                if let Some(node_idx) = self.index.remove(&symbol_id) {
+                    self.graph.remove_node(node_idx);
                 }
-                self.reverse_index.remove(&symbol_id);
             }
         }
 

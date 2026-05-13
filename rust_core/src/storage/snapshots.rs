@@ -1,4 +1,4 @@
-use crate::graph::GraphEngine;
+use crate::graph::{GraphEngine, GraphSnapshotEnvelope};
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
 
@@ -12,18 +12,14 @@ impl GraphEngine {
             let mut writer = BufWriter::new(file);
             
             let envelope = self.snapshot_envelope();
-            bincode::serialize_into(&mut writer, &envelope).map_err(|e| e.to_string())?;
+            bincode::serialize_into(&mut writer, &envelope)
+                .map_err(|e| e.to_string())?;
                 
             writer.get_mut().sync_all().map_err(|e| e.to_string())?;
         }
         
         // Atomic rename
-        std::fs::rename(&tmp_path, &path).map_err(|e| e.to_string())?;
-        
-        // Fsync parent directory for durability
-        if let Ok(dir) = File::open(&self.data_dir) {
-            let _ = dir.sync_all();
-        }
+        std::fs::rename(tmp_path, path).map_err(|e| e.to_string())?;
             
         Ok(())
     }
@@ -37,7 +33,9 @@ impl GraphEngine {
         let file = File::open(&path).map_err(|e| e.to_string())?;
         let reader = BufReader::new(file);
         
-        let envelope = bincode::deserialize_from(reader).map_err(|e| e.to_string())?;
+        let envelope: GraphSnapshotEnvelope = 
+            bincode::deserialize_from(reader).map_err(|e| e.to_string())?;
+            
         self.restore_from_envelope(envelope)?;
         
         Ok(())
