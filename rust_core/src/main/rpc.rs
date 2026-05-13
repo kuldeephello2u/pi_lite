@@ -148,24 +148,56 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
 
     // Export status to file for dashboard
     let _ = export_status(&state).await;
+    
+    // Log MCP call to JSONL
+    let _ = log_mcp_call(&state, &req, &response, elapsed_ms).await;
 
     response
+}
+
+async fn log_mcp_call(state: &Arc<ServerState>, req: &Request, res: &Response, latency_ms: u64) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let logs_dir = std::path::Path::new(&state.data_dir).join("logs").join("current");
+    let _ = std::fs::create_dir_all(&logs_dir);
+    let log_path = logs_dir.join("mcp_tools.jsonl");
+
+    let log_entry = serde_json::json!({
+        "timestamp": chrono::Utc::now().to_rfc3339(),
+        "tool": req.method,
+        "latency_ms": latency_ms,
+        "success": res.status == "ok",
+        "result_size_bytes": serde_json::to_vec(&res.result).unwrap_or_default().len(),
+        "abandoned": false, // Placeholder for future use
+        "followed_by_edit": false, // Placeholder for future use
+        "used_by_agent": true
+    });
+
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)?;
+    
+    writeln!(file, "{}", serde_json::to_string(&log_entry)?)?;
+    Ok(())
 }
 
 async fn export_status(state: &Arc<ServerState>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut engine = state.engine.write().await;
     let tele = engine.get_telemetry_snapshot();
     
+    let snapshot_path = std::path::Path::new(&state.data_dir).join("snapshot.bin");
+    let snapshot_size_kb = std::fs::metadata(snapshot_path).map(|m| m.len() / 1024).unwrap_or(0);
+    
     let status_report = serde_json::json!({
         "pid": std::process::id(),
-        "uptime_seconds": 0, // Placeholder
+        "uptime_seconds": state.start_time.elapsed().as_secs(),
         "node_count": engine.node_count(),
         "edge_count": engine.get_edge_count(),
         "graph_nodes": engine.node_count(),
         "graph_edges": engine.get_edge_count(),
         "graph_version": engine.graph_version,
         "rss_mb": tele.rss_mb,
-        "snapshot_size_kb": 0, // Placeholder
+        "snapshot_size_kb": snapshot_size_kb,
         "impact_cache": tele.impact_cache,
         "watcher": tele.watcher,
         "invalidation": engine.invalidation,
@@ -173,7 +205,7 @@ async fn export_status(state: &Arc<ServerState>) -> Result<(), Box<dyn std::erro
             "source_count": engine.security.nodes.values().filter(|n| n.kind == pi_core_lite::graph::security_topology::SecurityNodeKind::Source).count(),
             "sink_count": engine.security.nodes.values().filter(|n| n.kind == pi_core_lite::graph::security_topology::SecurityNodeKind::Sink).count(),
             "flow_count": engine.security.edges.len(),
-            "boundary_violation_count": engine.security.boundaries.len(),
+            "boundary_violation_count": engine.security.detect_boundary_violations().len(),
             "nodes": engine.security.nodes.len(),
             "edges": engine.security.edges.len(),
         },

@@ -57,6 +57,7 @@ pub struct ServerState {
     pub generation_id: String,
     pub root: String,
     pub data_dir: String,
+    pub start_time: std::time::Instant,
     pub shutting_down: Arc<AtomicBool>,
     pub indexer_active: Arc<AtomicBool>,
     pub rpc_path: String,

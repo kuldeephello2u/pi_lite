@@ -163,6 +163,7 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
         generation_id: "GEN-1".into(),
         root: root_path,
         data_dir: runtime_root.to_string_lossy().to_string(),
+        start_time: std::time::Instant::now(),
         shutting_down: shutting_down_arc.clone(),
         indexer_active: Arc::new(AtomicBool::new(false)),
         rpc_path: rpc_path.to_string(),
