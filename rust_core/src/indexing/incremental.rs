@@ -235,4 +235,49 @@ def compute_greeks_for_buffer(buffer):
             impact.impacted_nodes
         );
     }
+    #[test]
+    fn python_alias_aware_linker_resolves_aliased_import() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        let caller = root.join("quant_actor.py");
+        let callee = root.join("greeks_v.py");
+
+        fs::write(
+            &caller,
+            r#"
+from greeks_v import compute_greeks_for_buffer as greeks
+
+def process_payload(buffer):
+    return greeks(buffer)
+"#,
+        ).expect("write caller");
+
+        fs::write(
+            &callee,
+            r#"
+def compute_greeks_for_buffer(buffer):
+    return buffer
+"#,
+        ).expect("write callee");
+
+        let mut engine = GraphEngine::new(root.to_path_buf(), root.join(".pi_lite"));
+        engine.index_directory(root.to_str().unwrap()).expect("index directory");
+
+        let caller_id = find_symbol_id(&engine, "quant_actor.process_payload");
+        let callee_id = find_symbol_id(&engine, "greeks_v.compute_greeks_for_buffer");
+
+        let outgoing = engine.get_neighbors(&caller_id, EdgeKind::Call, Direction::Outgoing);
+        assert!(
+            outgoing.contains(&callee_id),
+            "expected resolved aliased call edge from {caller_id} to {callee_id}, got {outgoing:?}"
+        );
+
+        let impact = engine.analyze_impact_deterministic(&callee_id, 5);
+        assert!(impact.risk_score > 0.0, "impact should be non-zero for aliased callee");
+        assert!(
+            impact.impacted_nodes.iter().any(|node| node.symbol == caller_id),
+            "expected impact on caller {caller_id} via alias, got {:?}",
+            impact.impacted_nodes
+        );
+    }
 }
