@@ -36,12 +36,12 @@ fn parse_function_aliases(src: &str) -> HashMap<String, String> {
                 let original = original.trim();
                 let alias = alias.trim();
                 if !original.is_empty() && !alias.is_empty() {
-                    aliases.insert(alias.to_string(), original.to_string());
+    aliases.insert(alias.to_string(), original.to_string());
                 }
             } else {
                 let name = part.trim();
                 if !name.is_empty() {
-                    aliases.insert(name.to_string(), name.to_string());
+    aliases.insert(name.to_string(), name.to_string());
                 }
             }
         }
@@ -70,13 +70,13 @@ fn parse_module_aliases(src: &str) -> HashMap<String, String> {
                 let module = module.trim();
                 let alias = alias.trim();
                 if !module.is_empty() && !alias.is_empty() {
-                    aliases.insert(alias.to_string(), module.to_string());
+    aliases.insert(alias.to_string(), module.to_string());
                 }
             } else {
                 let module = part.trim();
                 if !module.is_empty() {
                     let short = module.rsplit('.').next().unwrap_or(module);
-                    aliases.insert(short.to_string(), module.to_string());
+    aliases.insert(short.to_string(), module.to_string());
                 }
             }
         }
