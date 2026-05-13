@@ -1,7 +1,7 @@
 use std::collections::{HashSet, VecDeque};
 use petgraph::visit::EdgeRef;
 use petgraph::Direction;
-use crate::graph::{GraphEngine, EdgeKind};
+use crate::graph::{GraphEngine, EdgeKind, Stopwatch};
 
 impl GraphEngine {
     pub fn get_neighbors(
@@ -28,16 +28,18 @@ impl GraphEngine {
             .collect()
     }
 
-    pub fn get_trace(&self, symbol_id: String, budget: &crate::query::query_budget::QueryBudget) -> Vec<String> {
+    pub fn get_trace(&mut self, symbol_id: String, budget: &crate::query::query_budget::QueryBudget) -> Vec<String> {
+        let sw = Stopwatch::start();
+        self.telemetry.query.trace_dependencies_calls += 1;
+
         let mut trace = Vec::new();
         let mut queue = VecDeque::new();
         queue.push_back((symbol_id, 0));
         let mut visited = HashSet::new();
-        let start_time = std::time::Instant::now();
         let mut expansions = 0;
 
         while let Some((curr, depth)) = queue.pop_front() {
-            if start_time.elapsed().as_millis() as u64 > budget.timeout_ms {
+            if sw.elapsed_ms() as u64 > budget.timeout_ms {
                 break;
             }
             if trace.len() >= budget.max_nodes as usize || expansions >= budget.max_expansions {
@@ -53,6 +55,8 @@ impl GraphEngine {
                 queue.push_back((n, depth + 1));
             }
         }
+
+        self.telemetry.query.trace_dependencies_total_ms += sw.elapsed_ms();
         trace
     }
 

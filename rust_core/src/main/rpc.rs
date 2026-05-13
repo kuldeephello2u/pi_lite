@@ -69,6 +69,7 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
         };
     }
 
+    let mut graph_version = 0;
     let (res_val, err_val) = match req.method.as_str() {
         "heartbeat" | "health_check" => (
             Some(serde_json::json!({"status": "ok", "substrate": "deterministic_xray"})),
@@ -79,27 +80,23 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
             let depth = req.params["depth"].as_u64().unwrap_or(3) as u32;
             let mut budget = pi_core_lite::query::query_budget::QueryBudget::default();
             budget.max_depth = depth;
-            let engine = state.engine.read().await;
+            let mut engine = state.engine.write().await;
             let nodes = engine.get_trace(symbol.to_string(), &budget);
+            graph_version = engine.graph_version;
             (Some(serde_json::json!({"graph": nodes, "symbol": symbol})), None)
         }
         "analyze_impact" => {
             let symbol = req.params["symbol"].as_str().unwrap_or("");
-            let engine = state.engine.read().await;
+            let mut engine = state.engine.write().await;
             let res = engine.analyze_impact_deterministic(symbol, 5);
+            graph_version = engine.graph_version;
             (Some(serde_json::to_value(res).unwrap_or(serde_json::Value::Null)), None)
         }
         "get_operational_stats" => {
-            let engine = state.engine.read().await;
-            let metrics = pi_core_lite::observability::metrics::get_snapshot();
-            (Some(serde_json::json!({
-                "node_count": engine.node_count(),
-                "edge_count": engine.get_edge_count(),
-                "indexing_status": "Idle",
-                "resident_set_mb": metrics.resident_set_mb,
-                "symbols_processed": metrics.symbols_processed,
-                "query_count": metrics.query_count,
-            })), None)
+            let mut engine = state.engine.write().await;
+            let tele = engine.get_telemetry_snapshot();
+            graph_version = engine.graph_version;
+            (Some(serde_json::to_value(tele).unwrap_or(serde_json::Value::Null)), None)
         }
         "index_directory" => {
             let path = req.params["path"].as_str().unwrap_or(&state.root);
@@ -107,6 +104,7 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
             if let Err(e) = engine.index_directory(path) {
                 (None, Some(format!("Indexing failed: {}", e)))
             } else {
+                graph_version = engine.graph_version;
                 (Some(serde_json::json!({
                     "status": "indexed",
                     "path": path,
@@ -117,8 +115,9 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
         }
         "inspect_file" => {
             let path = req.params["path"].as_str().unwrap_or("");
-            let engine = state.engine.read().await;
+            let mut engine = state.engine.write().await;
             let inspection = engine.inspect_file(path);
+            graph_version = engine.graph_version;
             (Some(serde_json::to_value(inspection).unwrap_or(serde_json::Value::Null)), None)
         }
         _ => (None, Some(format!("Unknown method: {}", req.method))),
@@ -139,7 +138,7 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
         error: rpc_error,
         meta: Some(ResponseMeta {
             instance_id: state.engine_id.clone(),
-            graph_version: 0,
+            graph_version,
             execution_time_ms: elapsed_ms,
             generation_id: state.generation_id.clone(),
             deterministic: true,

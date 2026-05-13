@@ -51,7 +51,7 @@ fi
 # 5. Metrics Observability Check
 echo "📊 Verifying Resident Set Size (RSS) Metrics..."
 sleep 2
-RSS_VAL=$(PYTHONPATH=. python3 -c 'import asyncio; from mcp_server.rpc_client import RpcClient; r = RpcClient(); print(asyncio.run(r.call("get_operational_stats", {})).get("resident_set_mb", 0))')
+RSS_VAL=$(PYTHONPATH=. python3 -c 'import asyncio; from mcp_server.rpc_client import RpcClient; r = RpcClient(); print(asyncio.run(r.call("get_operational_stats", {})).get("rss_mb", 0))')
 echo "   Reported RSS: ${RSS_VAL}MB"
 if [ "$RSS_VAL" -gt 0 ]; then
     echo "✅ RSS Metrics reporting valid data"

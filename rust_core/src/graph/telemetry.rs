@@ -49,7 +49,7 @@ pub struct TelemetrySnapshot {
     pub impact_cache: ImpactCacheMetrics,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Stopwatch {
     started: Instant,
 }
@@ -67,5 +67,11 @@ impl Stopwatch {
 
     pub fn elapsed_ms(&self) -> u128 {
         self.elapsed().as_millis()
+    }
+}
+
+impl Default for Stopwatch {
+    fn default() -> Self {
+        Self::start()
     }
 }

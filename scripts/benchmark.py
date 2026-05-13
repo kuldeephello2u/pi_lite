@@ -13,8 +13,8 @@ async def run_benchmark():
     start = time.perf_counter()
     status = await rpc.call("get_operational_stats", {})
     elapsed = (time.perf_counter() - start) * 1000
-    print(f"Nodes: {status.get('node_count')}")
-    print(f"Edges: {status.get('edge_count')}")
+    print(f"Nodes: {status.get('graph_nodes')}")
+    print(f"Edges: {status.get('graph_edges')}")
     print(f"Latency: {elapsed:.2f}ms\n")
 
     # 2. Inspect File
@@ -34,7 +34,7 @@ async def run_benchmark():
     symbol_id = "home::kuldeep::Desktop::code::pi_lite::rust_core::src::graph::topology::inspect_file"
     impact = await rpc.call("analyze_impact", {"symbol": symbol_id})
     elapsed = (time.perf_counter() - start) * 1000
-    print(f"Impacted nodes: {len(impact) if isinstance(impact, list) else 'N/A'}")
+    print(f"Impacted nodes: {len(impact.get('impacted_nodes', [])) if isinstance(impact, dict) else 'N/A'}")
     print(f"Latency: {elapsed:.2f}ms\n")
 
     # 4. Query Budget Enforcement (Deep Trace)
