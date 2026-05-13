@@ -1,0 +1,15 @@
+{
+  "milestone": "v0.3.0-xray-core",
+  "repo_name": "pi_lite",
+  "repo_size": "7.5MB",
+  "file_count": 84,
+  "node_count": 1263,
+  "edge_count": 1441,
+  "rss_mb": 6,
+  "snapshot_size_kb": 261,
+  "boot_latency_ms": 79.37,
+  "inspect_latency_ms": 1.83,
+  "trace_latency_ms": 0.54,
+  "impact_latency_ms": 0.61,
+  "timestamp": "2026-05-13T14:19:00Z"
+}
