@@ -50,6 +50,60 @@ fn parse_function_aliases(src: &str) -> HashMap<String, String> {
     aliases
 }
 
+fn parse_module_aliases(src: &str) -> HashMap<String, String> {
+    let mut aliases = HashMap::new();
+
+    for raw_line in src.lines() {
+        let line = raw_line.trim();
+        if !line.starts_with("import ") || line.contains(" import ") {
+            continue;
+        }
+
+        let imported = line.trim_start_matches("import ").trim();
+        for part in imported.split(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+
+            if let Some((module, alias)) = part.split_once(" as ") {
+                let module = module.trim();
+                let alias = alias.trim();
+                if !module.is_empty() && !alias.is_empty() {
+                    aliases.insert(alias.to_string(), module.to_string());
+                }
+            } else {
+                let module = part.trim();
+                if !module.is_empty() {
+                    let short = module.rsplit('.').next().unwrap_or(module);
+                    aliases.insert(short.to_string(), module.to_string());
+                }
+            }
+        }
+    }
+
+    aliases
+}
+
+fn resolve_called_name(full_fn_path: &str, function_aliases: &HashMap<String, String>, module_aliases: &HashMap<String, String>) -> String {
+    if let Some(mapped) = function_aliases.get(full_fn_path) {
+        return mapped.clone();
+    }
+
+    let short_name = full_fn_path.split('.').last().unwrap_or(full_fn_path).to_string();
+    if let Some(mapped) = function_aliases.get(&short_name) {
+        return mapped.clone();
+    }
+
+    if let Some((head, tail)) = full_fn_path.split_once('.') {
+        if let Some(module) = module_aliases.get(head) {
+            return format!("{}.{}", module, tail);
+        }
+    }
+
+    short_name
+}
+
 impl LanguageAdapter for PythonAdapter {
     fn language(&self) -> &'static str {
         "Python"
@@ -137,18 +191,14 @@ impl LanguageAdapter for PythonAdapter {
         symbols
     }
 
-    fn extract_chunks(
-        &self,
-        _tree: &Tree,
-        _src: &str,
-        _file: &str,
-    ) -> Vec<crate::graph::SemanticChunk> {
+    fn extract_chunks(&self, _tree: &Tree, _src: &str, _file: &str) -> Vec<crate::graph::SemanticChunk> {
         vec![]
     }
 
     fn extract_calls(&self, tree: &Tree, src: &str, file: &str) -> Vec<Call> {
         let mut calls = Vec::new();
-        let aliases = parse_function_aliases(src);
+        let function_aliases = parse_function_aliases(src);
+        let module_aliases = parse_module_aliases(src);
         let query_str = r#"
             (call function: (_) @fn_node) @call
         "#;
@@ -166,8 +216,7 @@ impl LanguageAdapter for PythonAdapter {
 
                 if let (Some(f), Some(c)) = (fn_node, call_node) {
                     let full_fn_path = get_node_text(f, src).to_string();
-                    let short_name = full_fn_path.split('.').last().unwrap_or(&full_fn_path).to_string();
-                    fn_name = aliases.get(&full_fn_path).or_else(|| aliases.get(&short_name)).cloned().unwrap_or(short_name);
+                    fn_name = resolve_called_name(&full_fn_path, &function_aliases, &module_aliases);
                     range = Range {
                         start: c.start_byte(),
                         end: c.end_byte(),
