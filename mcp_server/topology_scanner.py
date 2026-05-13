@@ -56,6 +56,37 @@ class DeploymentUnit:
 
 
 @dataclass(frozen=True)
+class RedisIngress:
+    file: str
+    operation: str
+    key_or_channel: str
+    role: str
+
+
+@dataclass(frozen=True)
+class ZmqFlow:
+    file: str
+    socket_kind: str
+    endpoint: str
+    role: str
+
+
+@dataclass(frozen=True)
+class WebSocketEndpoint:
+    file: str
+    path: str
+    framework: str
+
+
+@dataclass(frozen=True)
+class BackgroundWorker:
+    file: str
+    name: str
+    framework: str
+    schedule: str | None = None
+
+
+@dataclass(frozen=True)
 class ServiceTopology:
     root: str
     services: list[str]
@@ -63,6 +94,10 @@ class ServiceTopology:
     proto_rpcs: list[ProtoRpc]
     topics: list[MessageTopic]
     deployments: list[DeploymentUnit]
+    redis_ingress: list[RedisIngress]
+    zmq_flows: list[ZmqFlow]
+    websocket_endpoints: list[WebSocketEndpoint]
+    background_workers: list[BackgroundWorker]
     files_scanned: int
     truncated: bool
 
@@ -74,6 +109,10 @@ class ServiceTopology:
             "proto_rpcs": [asdict(x) for x in self.proto_rpcs],
             "topics": [asdict(x) for x in self.topics],
             "deployments": [asdict(x) for x in self.deployments],
+            "redis_ingress": [asdict(x) for x in self.redis_ingress],
+            "zmq_flows": [asdict(x) for x in self.zmq_flows],
+            "websocket_endpoints": [asdict(x) for x in self.websocket_endpoints],
+            "background_workers": [asdict(x) for x in self.background_workers],
             "files_scanned": self.files_scanned,
             "truncated": self.truncated,
         }
@@ -114,7 +153,7 @@ def _rel(root: Path, path: Path) -> str:
 
 def _infer_service_from_path(path: Path) -> str:
     parts = [p for p in path.parts if p not in {"src", "app", "lib", "server", "api"}]
-    for marker in ("services", "apps", "packages"):
+    for marker in ("services", "apps", "packages", "planes", "backend", "workers"):
         if marker in parts:
             idx = parts.index(marker)
             if idx + 1 < len(parts):
@@ -146,6 +185,71 @@ def _scan_http_routes(root: Path, path: Path, text: str) -> list[HttpRoute]:
             else:
                 routes.append(HttpRoute(rel, match.group(1).upper(), match.group(2), framework))
     return routes
+
+
+def _scan_websockets(root: Path, path: Path, text: str) -> list[WebSocketEndpoint]:
+    rel = _rel(root, path)
+    endpoints: list[WebSocketEndpoint] = []
+    patterns = [
+        ("FastAPI", re.compile(r"@\w+\.websocket\(\s*[\"']([^\"']+)[\"']", re.I)),
+        ("Starlette", re.compile(r"WebSocketRoute\(\s*[\"']([^\"']+)[\"']", re.I)),
+        ("SocketIO", re.compile(r"@\w+\.on\(\s*[\"']([^\"']+)[\"']", re.I)),
+    ]
+    for framework, regex in patterns:
+        for match in regex.finditer(text):
+            endpoints.append(WebSocketEndpoint(rel, match.group(1), framework))
+    return endpoints
+
+
+def _scan_redis(root: Path, path: Path, text: str) -> list[RedisIngress]:
+    rel = _rel(root, path)
+    items: list[RedisIngress] = []
+    op_roles = {
+        "get": "read", "mget": "read", "hget": "read", "set": "write", "hset": "write",
+        "publish": "publish", "subscribe": "consume", "psubscribe": "consume",
+        "xadd": "stream_publish", "xread": "stream_consume", "xreadgroup": "stream_consume",
+        "lpush": "queue_write", "rpush": "queue_write", "blpop": "queue_consume", "brpop": "queue_consume",
+    }
+    regex = re.compile(r"\.({})\(\s*([\"'])([^\"']+)\2".format("|".join(op_roles)), re.I)
+    for match in regex.finditer(text):
+        op = match.group(1).lower()
+        items.append(RedisIngress(rel, op, match.group(3), op_roles[op]))
+    if "redis" in text.lower() and not items:
+        items.append(RedisIngress(rel, "client", "unknown", "unknown"))
+    return items
+
+
+def _scan_zmq(root: Path, path: Path, text: str) -> list[ZmqFlow]:
+    rel = _rel(root, path)
+    flows: list[ZmqFlow] = []
+    socket_kinds: dict[str, str] = {}
+    for match in re.finditer(r"(\w+)\s*=\s*[^\n]*\.socket\(\s*(?:zmq\.)?(\w+)\s*\)", text, re.I):
+        socket_kinds[match.group(1)] = match.group(2).upper()
+    for match in re.finditer(r"(\w+)\.(bind|connect)\(\s*[\"']([^\"']+)[\"']", text, re.I):
+        var, action, endpoint = match.group(1), match.group(2).lower(), match.group(3)
+        kind = socket_kinds.get(var, "UNKNOWN")
+        role = "bind" if action == "bind" else "connect"
+        flows.append(ZmqFlow(rel, kind, endpoint, role))
+    if re.search(r"\bzmq\b|pyzmq|ZeroMQ", text, re.I) and not flows:
+        flows.append(ZmqFlow(rel, "UNKNOWN", "unknown", "unknown"))
+    return flows
+
+
+def _scan_background_workers(root: Path, path: Path, text: str) -> list[BackgroundWorker]:
+    rel = _rel(root, path)
+    workers: list[BackgroundWorker] = []
+    patterns = [
+        ("Celery", re.compile(r"@\w+\.task(?:\([^\)]*\))?\s*\ndef\s+(\w+)", re.I)),
+        ("FastAPIBackgroundTasks", re.compile(r"\.add_task\(\s*(\w+)", re.I)),
+        ("Asyncio", re.compile(r"asyncio\.create_task\(\s*(\w+)", re.I)),
+        ("APScheduler", re.compile(r"\.add_job\(\s*(\w+)", re.I)),
+    ]
+    for framework, regex in patterns:
+        for match in regex.finditer(text):
+            workers.append(BackgroundWorker(rel, match.group(1), framework))
+    if re.search(r"while\s+True\s*:", text) and re.search(r"sleep\(|asyncio\.sleep\(", text):
+        workers.append(BackgroundWorker(rel, Path(rel).stem, "LoopWorker"))
+    return workers
 
 
 def _scan_proto(root: Path, path: Path, text: str) -> list[ProtoRpc]:
@@ -204,16 +308,28 @@ def scan_service_topology(root_path: str = ".") -> dict[str, Any]:
     rpcs: list[ProtoRpc] = []
     topics: list[MessageTopic] = []
     deployments: list[DeploymentUnit] = []
+    redis_ingress: list[RedisIngress] = []
+    zmq_flows: list[ZmqFlow] = []
+    websocket_endpoints: list[WebSocketEndpoint] = []
+    background_workers: list[BackgroundWorker] = []
     files = 0
 
     for path in _iter_candidate_files(root):
         files += 1
-        services.add(_infer_service_from_path(path.relative_to(root) if path.is_relative_to(root) else path))
+        try:
+            rel_path = path.relative_to(root)
+        except ValueError:
+            rel_path = path
+        services.add(_infer_service_from_path(rel_path))
         text = _read_text(path)
         if not text:
             continue
         if path.suffix in SOURCE_EXTS:
             routes.extend(_scan_http_routes(root, path, text))
+            websocket_endpoints.extend(_scan_websockets(root, path, text))
+            redis_ingress.extend(_scan_redis(root, path, text))
+            zmq_flows.extend(_scan_zmq(root, path, text))
+            background_workers.extend(_scan_background_workers(root, path, text))
             topics.extend(_scan_topics(root, path, text))
         if path.suffix == ".proto":
             rpcs.extend(_scan_proto(root, path, text))
@@ -227,6 +343,10 @@ def scan_service_topology(root_path: str = ".") -> dict[str, Any]:
         proto_rpcs=sorted(rpcs, key=lambda x: (x.file, x.service, x.rpc)),
         topics=sorted(topics, key=lambda x: (x.file, x.topic, x.role)),
         deployments=sorted(deployments, key=lambda x: (x.file, x.kind, x.name)),
+        redis_ingress=sorted(redis_ingress, key=lambda x: (x.file, x.operation, x.key_or_channel)),
+        zmq_flows=sorted(zmq_flows, key=lambda x: (x.file, x.socket_kind, x.endpoint, x.role)),
+        websocket_endpoints=sorted(websocket_endpoints, key=lambda x: (x.file, x.path, x.framework)),
+        background_workers=sorted(background_workers, key=lambda x: (x.file, x.framework, x.name)),
         files_scanned=files,
         truncated=files >= MAX_FILES,
     )
@@ -238,8 +358,12 @@ def query_api_contracts(root_path: str = ".") -> dict[str, Any]:
     return {
         "root": topo["root"],
         "http_routes": topo["http_routes"],
+        "websocket_endpoints": topo["websocket_endpoints"],
         "proto_rpcs": topo["proto_rpcs"],
         "topics": topo["topics"],
+        "redis_ingress": topo["redis_ingress"],
+        "zmq_flows": topo["zmq_flows"],
+        "background_workers": topo["background_workers"],
         "files_scanned": topo["files_scanned"],
         "truncated": topo["truncated"],
     }
@@ -257,8 +381,12 @@ def trace_service_dependencies(root_path: str = ".", service: str | None = None)
         "service": service,
         "deployments": [d for d in topo["deployments"] if related(d)],
         "http_routes": [r for r in topo["http_routes"] if related(r)],
+        "websocket_endpoints": [w for w in topo["websocket_endpoints"] if related(w)],
         "proto_rpcs": [r for r in topo["proto_rpcs"] if related(r)],
         "topics": [t for t in topo["topics"] if related(t)],
+        "redis_ingress": [r for r in topo["redis_ingress"] if related(r)],
+        "zmq_flows": [z for z in topo["zmq_flows"] if related(z)],
+        "background_workers": [w for w in topo["background_workers"] if related(w)],
     }
 
 
