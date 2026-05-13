@@ -13,6 +13,21 @@ STATIC = HERE / "static"
 
 class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/api/export":
+            from export_bundle import create_bundle
+            zip_path = create_bundle()
+            
+            with open(zip_path, "rb") as f:
+                payload = f.read()
+                
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="{zip_path.name}"')
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+
         if self.path.startswith("/api/summary"):
             payload = json.dumps(build_summary(), indent=2, sort_keys=True).encode("utf-8")
             self.send_response(200)

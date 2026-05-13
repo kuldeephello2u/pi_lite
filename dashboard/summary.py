@@ -80,6 +80,13 @@ def parse_ts(value):
         return None
     try:
         text = str(value).replace("Z", "+00:00")
+        # Handle nanoseconds by truncating to microseconds if needed
+        if "+" in text:
+            base, tz = text.split("+", 1)
+            if "." in base:
+                root, deco = base.split(".", 1)
+                base = f"{root}.{deco[:6]}"
+            text = f"{base}+{tz}"
         return datetime.fromisoformat(text).astimezone(timezone.utc)
     except Exception:
         return None
