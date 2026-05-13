@@ -8,6 +8,8 @@ use crate::graph::{
     InvalidationReason,
     Stopwatch,
 };
+use petgraph::visit::IntoEdgeReferences;
+use petgraph::visit::EdgeRef;
 
 impl GraphEngine {
     pub fn index_directory(&mut self, path: &str) -> Result<(), String> {
