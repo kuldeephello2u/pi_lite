@@ -167,8 +167,8 @@ def _scan_http_routes(root: Path, path: Path, text: str) -> list[HttpRoute]:
     patterns = [
         ("FastAPI", re.compile(r"@\w+\.(get|post|put|patch|delete|options|head)\(\s*[\"']([^\"']+)[\"']", re.I)),
         ("Flask", re.compile(r"@\w+\.route\(\s*[\"']([^\"']+)[\"'](?:.*?methods\s*=\s*\[([^\]]+)\])?", re.I | re.S)),
-        ("Express", re.compile(r"(?:app|router)\.(get|post|put|patch|delete|options|head)\(\s*[\"']([^\"']+)[\"']", re.I)),
-        ("Go", re.compile(r"(?:HandleFunc|Handle)\(\s*[\"']([^\"']+)[\"']", re.I)),
+        ("Express", re.compile(r"(?<!@)(?:\bapp|\brouter)\.(get|post|put|patch|delete|options|head)\(\s*[\"']([^\"']+)[\"']", re.I)),
+        ("Go", re.compile(r"(?:\bHandleFunc|Handle)\(\s*[\"']([^\"']+)[\"']", re.I)),
         ("Rust", re.compile(r"\.route\(\s*[\"']([^\"']+)[\"']\s*,\s*(get|post|put|patch|delete)", re.I)),
     ]
     for framework, regex in patterns:
@@ -210,10 +210,12 @@ def _scan_redis(root: Path, path: Path, text: str) -> list[RedisIngress]:
         "xadd": "stream_publish", "xread": "stream_consume", "xreadgroup": "stream_consume",
         "lpush": "queue_write", "rpush": "queue_write", "blpop": "queue_consume", "brpop": "queue_consume",
     }
-    regex = re.compile(r"\.({})\(\s*([\"'])([^\"']+)\2".format("|".join(op_roles)), re.I)
+    # Require redis/r/client prefix to avoid false positives with HTTP .get()
+    regex = re.compile(r"(?:\bredis|\br|\bclient)\.({})\(\s*(?:f?[\"']([^\"']+)[\"']|([^,)]+))".format("|".join(op_roles)), re.I)
     for match in regex.finditer(text):
         op = match.group(1).lower()
-        items.append(RedisIngress(rel, op, match.group(3), op_roles[op]))
+        key = match.group(2) or match.group(3) or "unknown"
+        items.append(RedisIngress(rel, op, key.strip(), op_roles[op]))
     if "redis" in text.lower() and not items:
         items.append(RedisIngress(rel, "client", "unknown", "unknown"))
     return items
@@ -223,13 +225,13 @@ def _scan_zmq(root: Path, path: Path, text: str) -> list[ZmqFlow]:
     rel = _rel(root, path)
     flows: list[ZmqFlow] = []
     socket_kinds: dict[str, str] = {}
-    for match in re.finditer(r"(\w+)\s*=\s*[^\n]*\.socket\(\s*(?:zmq\.)?(\w+)\s*\)", text, re.I):
+    for match in re.finditer(r"([\w.]+)\s*=\s*[^\n]*\.socket\(\s*(?:zmq\.)?(\w+)\s*\)", text, re.I):
         socket_kinds[match.group(1)] = match.group(2).upper()
-    for match in re.finditer(r"(\w+)\.(bind|connect)\(\s*[\"']([^\"']+)[\"']", text, re.I):
-        var, action, endpoint = match.group(1), match.group(2).lower(), match.group(3)
-        kind = socket_kinds.get(var, "UNKNOWN")
+    for match in re.finditer(r"([\w.]+)\.(bind|connect)\(\s*(?:f?[\"']([^\"']+)[\"']|([^)]+))", text, re.I):
+        var, action, endpoint = match.group(1), match.group(2).lower(), match.group(3) or match.group(4)
+        kind = socket_kinds.get(var, socket_kinds.get(var.split('.')[-1], "UNKNOWN"))
         role = "bind" if action == "bind" else "connect"
-        flows.append(ZmqFlow(rel, kind, endpoint, role))
+        flows.append(ZmqFlow(rel, kind, endpoint.strip(), role))
     if re.search(r"\bzmq\b|pyzmq|ZeroMQ", text, re.I) and not flows:
         flows.append(ZmqFlow(rel, "UNKNOWN", "unknown", "unknown"))
     return flows
