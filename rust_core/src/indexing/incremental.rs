@@ -94,11 +94,16 @@ impl GraphEngine {
         parser.set_language(&adapter.tree_sitter_language()).map_err(|e| e.to_string())?;
         let tree = parser.parse(source, None).ok_or("Failed to parse")?;
 
-        let file_key = GraphEngine::canonical_file_key(Path::new(file_path));
-        let freshness = GraphEngine::compute_file_freshness(Path::new(file_path), source)?;
+        let abs_path = Path::new(file_path);
+        let file_key = GraphEngine::canonical_file_key(abs_path);
+        let freshness = GraphEngine::compute_file_freshness(abs_path, source)?;
 
-        let symbols = adapter.extract_symbols(&tree, source, file_path);
-        let calls = adapter.extract_calls(&tree, source, file_path);
+        // Relativize for symbol IDs
+        let rel_path = abs_path.strip_prefix(&self.root).unwrap_or(abs_path);
+        let rel_path_str = rel_path.to_str().unwrap_or(file_path);
+
+        let symbols = adapter.extract_symbols(&tree, source, rel_path_str);
+        let calls = adapter.extract_calls(&tree, source, rel_path_str);
 
         let mut owned_symbols = Vec::new();
 
