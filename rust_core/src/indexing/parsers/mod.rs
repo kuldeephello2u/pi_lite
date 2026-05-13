@@ -53,4 +53,12 @@ impl AdapterManager {
     pub fn get_adapter_by_name(&self, name: &str) -> Option<&dyn LanguageAdapter> {
         self.adapters.iter().find(|a| a.language().to_lowercase() == name.to_lowercase()).map(|a| a.as_ref())
     }
+
+    pub fn get_adapters_with_capability<F>(&self, filter: F) -> Vec<&dyn LanguageAdapter> 
+    where F: Fn(&AdapterCapabilities) -> bool {
+        self.adapters.iter()
+            .filter(|a| filter(&a.capabilities()))
+            .map(|a| a.as_ref())
+            .collect()
+    }
 }

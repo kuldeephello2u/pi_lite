@@ -1,8 +1,6 @@
 use crate::indexing::parsers::{AdapterCapabilities, LanguageAdapter};
 use crate::ast_utils::get_node_text;
 use pi_shared::{
-    Call, CalleeRef, Contract, InternalIRNode, Range, Symbol, SymbolKind, VerificationState,
-};
 use tree_sitter::{Language, Query, QueryCursor, Tree};
 
 pub struct RustAdapter;
@@ -86,7 +84,7 @@ impl LanguageAdapter for RustAdapter {
                         kind,
                         file.to_string(),
                         range,
-                        pi_shared::AuthorityState::Unverified,
+                        AuthorityState::Unverified,
                     );
 
                     if let Some(br) = body_range {
@@ -193,11 +191,74 @@ impl LanguageAdapter for RustAdapter {
         vec![]
     }
 
-    fn extract_contracts(&self, _tree: &Tree, _src: &str, _file: &str) -> Vec<Contract> {
-        vec![]
+    fn extract_contracts(&self, tree: &Tree, src: &str, file: &str) -> Vec<Contract> {
+        let mut contracts = Vec::new();
+        // Extract trait-based contracts
+        let query_str = r#"
+            (trait_item name: (identifier) @name) @trait
+        "#;
+
+        if let Ok(query) = Query::new(&self.tree_sitter_language(), query_str) {
+            let mut cursor = QueryCursor::new();
+            let matches = cursor.matches(&query, tree.root_node(), src.as_bytes());
+
+            for m in matches {
+                for capture in m.captures {
+                    if query.capture_names()[capture.index as usize] == "name" {
+                        let name = get_node_text(capture.node, src).to_string();
+                        contracts.push(Contract {
+                            id: ContractId {
+                                repo_id: "local".to_string(),
+                                symbol_id: format!("{}::{}", file, name),
+                            },
+                            protocol: Protocol::Internal,
+                            direction: Direction::Producer,
+                            cardinality: Cardinality::Unknown,
+                            scope: ContractScope::Internal,
+                            channel: Channel::Internal(),
+                            schema: None,
+                            schema_source: SchemaSource::Inferred,
+                            extraction_confidence: 1.0,
+                            match_confidence: 1.0,
+                            version: None,
+                        });
+                    }
+                }
+            }
+        }
+        contracts
     }
 
-    fn extract_trait_implementations(&self, _tree: &Tree, _src: &str, _file: &str) -> Vec<(String, String)> {
-        vec![]
+    fn extract_trait_implementations(&self, tree: &Tree, src: &str, _file: &str) -> Vec<(String, String)> {
+        let mut impls = Vec::new();
+        let query_str = r#"
+            (impl_item 
+                trait: (type_identifier) @trait_name
+                type: (type_identifier) @type_name)
+        "#;
+
+        if let Ok(query) = Query::new(&self.tree_sitter_language(), query_str) {
+            let mut cursor = QueryCursor::new();
+            let matches = cursor.matches(&query, tree.root_node(), src.as_bytes());
+
+            for m in matches {
+                let mut trait_name = String::new();
+                let mut type_name = String::new();
+
+                for capture in m.captures {
+                    let c_name = query.capture_names()[capture.index as usize];
+                    if c_name == "trait_name" {
+                        trait_name = get_node_text(capture.node, src).to_string();
+                    } else if c_name == "type_name" {
+                        type_name = get_node_text(capture.node, src).to_string();
+                    }
+                }
+
+                if !trait_name.is_empty() && !type_name.is_empty() {
+                    impls.push((trait_name, type_name));
+                }
+            }
+        }
+        impls
     }
 }

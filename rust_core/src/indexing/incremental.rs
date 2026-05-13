@@ -6,12 +6,11 @@ use crate::graph::{
     EdgeKind,
     EdgeMetadata,
 };
-use crate::indexing::parsers::AdapterManager;
 
 impl GraphEngine {
     pub fn index_directory(&mut self, path: &str) -> Result<(), String> {
-        let manager = AdapterManager::new();
         let mut parser = Parser::new();
+        let adapters = self.adapters.clone();
 
         // 1. Collect and sort entries for deterministic processing
         let mut entries: Vec<_> = WalkDir::new(path)
@@ -25,7 +24,7 @@ impl GraphEngine {
         // 2. Process sorted entries
         for entry in entries {
             let p = entry.path();
-            if let Some(adapter) = manager.get_adapter(p.to_str().unwrap_or("")) {
+            if let Some(adapter) = adapters.get_adapter(p.to_str().unwrap_or("")) {
                 if let Ok(source) = std::fs::read_to_string(p) {
                     let freshness = GraphEngine::compute_file_freshness(p, &source)?;
                     let file_key = GraphEngine::canonical_file_key(p);
@@ -46,25 +45,11 @@ impl GraphEngine {
         Ok(())
     }
 
-    pub fn remove_file_nodes(&mut self, file_path: &str) {
-        let file_key = GraphEngine::canonical_file_key(Path::new(file_path));
-
-        if let Some(symbols) = self.file_symbols.remove(&file_key) {
-            for symbol_id in symbols {
-                if let Some(node_idx) = self.index.remove(&symbol_id) {
-                    self.graph.remove_node(node_idx);
-                }
-            }
-        }
-
-        self.file_freshness.remove(&file_key);
-    }
-
     pub fn index_file(&mut self, file_path: &str) -> Result<(), String> {
-        let manager = AdapterManager::new();
         let mut parser = Parser::new();
+        let adapters = self.adapters.clone();
         
-        if let Some(adapter) = manager.get_adapter(file_path) {
+        if let Some(adapter) = adapters.get_adapter(file_path) {
             if let Ok(source) = std::fs::read_to_string(file_path) {
                 let freshness = GraphEngine::compute_file_freshness(Path::new(file_path), &source)?;
                 let file_key = GraphEngine::canonical_file_key(Path::new(file_path));
@@ -74,7 +59,7 @@ impl GraphEngine {
                 }
 
                 // Remove old exact owned state first
-                self.remove_file_nodes(file_path);
+                self.invalidate_file(file_path);
 
                 self.index_source(
                     &source,

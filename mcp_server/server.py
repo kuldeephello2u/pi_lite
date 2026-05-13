@@ -48,6 +48,12 @@ async def status() -> str:
     return format_json(res)
 
 @mcp.tool()
+async def check_architecture() -> str:
+    """Analyze the high-level architecture and node counts."""
+    res = await rpc.call("get_operational_stats", {})
+    return format_json(res)
+
+@mcp.tool()
 async def scan_topology() -> str:
     """Extract microservice topology: HTTP routes, RPCs, topics, and deployments."""
     root = os.environ.get("PI_LITE_ROOT", os.getcwd())

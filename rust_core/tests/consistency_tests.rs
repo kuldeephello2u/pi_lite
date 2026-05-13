@@ -72,13 +72,13 @@ fn test_incremental_invalidation_cleanliness() {
     let file_key = GraphEngine::canonical_file_key(&root.path().join(file_path));
     
     // Simulate ownership
-    let n1 = engine.get_or_create_node("symbol_a");
+    let _n1 = engine.get_or_create_node("symbol_a");
     engine.file_symbols.insert(file_key.clone(), vec!["symbol_a".to_string()]);
     
     assert_eq!(engine.node_count(), 1);
     
     // Invalidate
-    engine.remove_file_nodes(root.path().join(file_path).to_str().unwrap());
+    engine.invalidate_file(root.path().join(file_path).to_str().unwrap());
     
     assert_eq!(engine.node_count(), 0, "Node should be removed when file is invalidated");
     assert!(engine.file_symbols.get(&file_key).is_none(), "Ownership record should be cleared");

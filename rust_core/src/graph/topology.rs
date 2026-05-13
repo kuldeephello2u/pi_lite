@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use petgraph::stable_graph::{StableGraph, NodeIndex};
 use petgraph::visit::EdgeRef;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use crate::graph::{SymbolId, SymbolTable};
 
 pub const GRAPH_SCHEMA_VERSION: u32 = 3;
@@ -74,6 +75,7 @@ pub struct GraphEngine {
     pub data_dir: PathBuf,
     pub file_symbols: HashMap<String, Vec<String>>,
     pub file_freshness: HashMap<String, FileFreshness>,
+    pub adapters: Arc<crate::indexing::parsers::AdapterManager>,
 }
 
 impl GraphEngine {
@@ -124,6 +126,7 @@ impl GraphEngine {
             data_dir,
             file_symbols: HashMap::new(),
             file_freshness: HashMap::new(),
+            adapters: Arc::new(crate::indexing::parsers::AdapterManager::new()),
         }
     }
 
