@@ -290,7 +290,7 @@
 
       let html = `<div style="margin-bottom:16px"><span class="kpi-label">Confidence:</span><span style="font-family:var(--font-mono);font-weight:bold;color:${color};margin-left:8px">${conf.toUpperCase()}</span></div>`;
       html += row('Sources', p.outcome_sources?.length || 0);
-      html += row('Telemetry Rows', p.telemetry_rows || 0);
+      html += row('Telemetry Rows', p.tool_log_rows || 0);
       html += row('Outcomes', p.outcome_rows || 0);
       
       if (p.mock_or_seeded_signals?.length) {
