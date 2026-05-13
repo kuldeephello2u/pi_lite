@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tokio::net::UnixStream;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::io::Write;
 use pi_core_lite::types::*;
 
 pub async fn handle_rpc_conn(stream: UnixStream, state: Arc<ServerState>) {
@@ -130,7 +131,7 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
         None => ("ok".to_string(), None),
     };
 
-    Response {
+    let response = Response {
         id: req.id,
         trace_id: Some(trace_id),
         status,
@@ -143,5 +144,46 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
             generation_id: state.generation_id.clone(),
             deterministic: true,
         }),
-    }
+    };
+
+    // Export status to file for dashboard
+    let _ = export_status(&state).await;
+
+    response
+}
+
+async fn export_status(state: &Arc<ServerState>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut engine = state.engine.write().await;
+    let tele = engine.get_telemetry_snapshot();
+    
+    let status_report = serde_json::json!({
+        "pid": std::process::id(),
+        "uptime_seconds": 0, // Placeholder
+        "node_count": engine.node_count(),
+        "edge_count": engine.get_edge_count(),
+        "graph_nodes": engine.node_count(),
+        "graph_edges": engine.get_edge_count(),
+        "graph_version": engine.graph_version,
+        "rss_mb": tele.rss_mb,
+        "snapshot_size_kb": 0, // Placeholder
+        "impact_cache": tele.impact_cache,
+        "watcher": tele.watcher,
+        "invalidation": engine.invalidation,
+        "security_topology": {
+            "source_count": engine.security.nodes.values().filter(|n| n.kind == pi_core_lite::graph::security_topology::SecurityNodeKind::Source).count(),
+            "sink_count": engine.security.nodes.values().filter(|n| n.kind == pi_core_lite::graph::security_topology::SecurityNodeKind::Sink).count(),
+            "flow_count": engine.security.edges.len(),
+            "boundary_violation_count": engine.security.boundaries.len(),
+            "nodes": engine.security.nodes.len(),
+            "edges": engine.security.edges.len(),
+        },
+    });
+
+    let reports_dir = std::path::Path::new(&state.data_dir).join("reports");
+    let _ = std::fs::create_dir_all(&reports_dir);
+    let report_path = reports_dir.join("latest_status.json");
+    
+    let mut file = std::fs::File::create(report_path)?;
+    file.write_all(serde_json::to_string_pretty(&status_report)?.as_bytes())?;
+    Ok(())
 }

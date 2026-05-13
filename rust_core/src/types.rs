@@ -56,6 +56,7 @@ pub struct ServerState {
     pub engine_id: String,
     pub generation_id: String,
     pub root: String,
+    pub data_dir: String,
     pub shutting_down: Arc<AtomicBool>,
     pub indexer_active: Arc<AtomicBool>,
     pub rpc_path: String,
