@@ -1,52 +1,46 @@
-async function updateDashboard() {
-    try {
-        const response = await fetch('/api/summary');
-        const data = await response.json();
+async function load() {
+  const res = await fetch("/api/summary");
+  const data = await res.json();
 
-        // System Status
-        document.getElementById('nodes').textContent = data.system.nodes;
-        document.getElementById('edges').textContent = data.system.edges;
-        document.getElementById('rss').textContent = data.system.rss_mb;
-        document.getElementById('snapshot').textContent = data.system.snapshot_size_kb;
-        document.getElementById('uptime').textContent = data.system.uptime_seconds;
+  const warnings = document.getElementById("warnings");
+  warnings.innerHTML = "";
 
-        // Tool Effectiveness
-        const tbody = document.querySelector('#tools-table tbody');
-        tbody.innerHTML = '';
-        for (const [name, stats] of Object.entries(data.tools)) {
-            const row = document.createElement('tr');
-            row.innerHTML = `
-                <td>${name}</td>
-                <td>${stats.calls}</td>
-                <td>${stats.avg_latency_ms}ms</td>
-                <td>${stats.failure_rate}%</td>
-                <td>${stats.abandon_rate}%</td>
-                <td><span class="signal signal-${stats.usefulness_signal}">${stats.usefulness_signal}</span></td>
-            `;
-            tbody.appendChild(row);
-        }
-
-        // Cache
-        document.getElementById('cache-hits').textContent = data.cache.hits || 0;
-        document.getElementById('cache-misses').textContent = data.cache.misses || 0;
-        const total = (data.cache.hits || 0) + (data.cache.misses || 0);
-        const rate = total > 0 ? (data.cache.hits / total * 100).toFixed(1) : 0;
-        document.getElementById('cache-rate').textContent = rate;
-
-        // Invalidation
-        document.getElementById('inval-events').textContent = data.invalidation.filesystem_events || 0;
-        document.getElementById('inval-symbols').textContent = data.invalidation.files_reindexed || 0;
-
-        // Security
-        document.getElementById('sec-flows').textContent = (data.security.flows || []).length;
-        document.getElementById('sec-violations').textContent = (data.security.boundary_violations || []).length;
-
-        document.getElementById('last-update').textContent = `Last updated: ${new Date().toLocaleTimeString()}`;
-    } catch (error) {
-        console.error('Failed to update dashboard:', error);
+  if (!data.warnings || data.warnings.length === 0) {
+    warnings.innerHTML = '<div class="ok">No warnings</div>';
+  } else {
+    for (const warning of data.warnings) {
+      const div = document.createElement("div");
+      div.className = "warning";
+      div.textContent = warning;
+      warnings.appendChild(div);
     }
+  }
+
+  document.getElementById("status").textContent = JSON.stringify(data.reports, null, 2);
+
+  const tbody = document.getElementById("tools");
+  tbody.innerHTML = "";
+
+  for (const tool of data.tool_usage.tools) {
+    const tr = document.createElement("tr");
+    const bad = String(tool.effectiveness_signal || "").startsWith("needs attention");
+    if (bad) tr.className = "bad";
+
+    tr.innerHTML = `
+      <td>${tool.tool}</td>
+      <td>${tool.calls}</td>
+      <td>${tool.failures}</td>
+      <td>${tool.retry_rate}</td>
+      <td>${tool.avg_latency_ms}ms</td>
+      <td>${tool.p95_latency_ms}ms</td>
+      <td>${tool.edit_followups}</td>
+      <td>${tool.effectiveness_signal}</td>
+    `;
+    tbody.appendChild(tr);
+  }
+
+  document.getElementById("recent").textContent = JSON.stringify(data.recent, null, 2);
 }
 
-// Update every 5 seconds
-setInterval(updateDashboard, 5000);
-updateDashboard();
+load();
+setInterval(load, 3000);

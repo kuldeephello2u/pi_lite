@@ -1,36 +1,38 @@
-import http.server
-import socketserver
+#!/usr/bin/env python3
+from __future__ import annotations
+
 import json
-import os
-from summary import DashboardSummary
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
-PORT = 8765
-DIRECTORY = os.path.join(os.path.dirname(__file__), "static")
+from summary import build_summary
 
-class DashboardHandler(http.server.SimpleHTTPRequestHandler):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=DIRECTORY, **kwargs)
+HERE = Path(__file__).resolve().parent
+STATIC = HERE / "static"
 
+
+class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
-        if self.path == "/api/summary":
+        if self.path.startswith("/api/summary"):
+            payload = json.dumps(build_summary(), indent=2, sort_keys=True).encode("utf-8")
             self.send_response(200)
-            self.send_header("Content-type", "application/json")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
-            
-            summary = DashboardSummary()
-            self.wfile.write(json.dumps(summary.get_summary()).encode())
-        else:
-            return super().do_GET()
+            self.wfile.write(payload)
+            return
 
-def run_server():
-    print(f"🚀 Starting Pi Lite Observability Dashboard on http://127.0.0.1:{PORT}")
-    with socketserver.TCPServer(("", PORT), DashboardHandler) as httpd:
-        try:
-            httpd.serve_forever()
-        except KeyboardInterrupt:
-            print("\n🛑 Dashboard server stopped.")
-            httpd.shutdown()
+        if self.path == "/":
+            self.path = "/index.html"
+
+        return super().do_GET()
+
+    def translate_path(self, path):
+        return str(STATIC / path.lstrip("/"))
+
 
 if __name__ == "__main__":
-    run_server()
+    host = "127.0.0.1"
+    port = 8765
+    print(f"Pi Lite dashboard running at http://{host}:{port}")
+    ThreadingHTTPServer((host, port), Handler).serve_forever()

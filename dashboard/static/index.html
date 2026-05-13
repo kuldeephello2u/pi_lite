@@ -1,70 +1,52 @@
-<!DOCTYPE html>
-<html lang="en">
+<!doctype html>
+<html>
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Pi Lite Agent Observability</title>
-    <link rel="stylesheet" href="style.css">
+  <meta charset="utf-8" />
+  <title>Pi Lite Dashboard</title>
+  <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
-    <header>
-        <h1>Pi Lite Agent Observability</h1>
-        <div id="last-update">Last updated: --</div>
-    </header>
+  <header>
+    <h1>Pi Lite Agent Observability</h1>
+    <p>Local dashboard for MCP usage, performance, and tool usefulness.</p>
+  </header>
 
-    <main>
-        <section id="system-status" class="card">
-            <h2>1. System Status</h2>
-            <div class="grid">
-                <div class="stat"><label>Nodes:</label> <span id="nodes">--</span></div>
-                <div class="stat"><label>Edges:</label> <span id="edges">--</span></div>
-                <div class="stat"><label>RSS:</label> <span id="rss">--</span> MB</div>
-                <div class="stat"><label>Snapshot:</label> <span id="snapshot">--</span> KB</div>
-                <div class="stat"><label>Uptime:</label> <span id="uptime">--</span>s</div>
-            </div>
-        </section>
+  <main>
+    <section>
+      <h2>Warnings</h2>
+      <div id="warnings"></div>
+    </section>
 
-        <section id="tool-effectiveness" class="card">
-            <h2>2. Tool Effectiveness & Usefulness</h2>
-            <table id="tools-table">
-                <thead>
-                    <tr>
-                        <th>Tool</th>
-                        <th>Calls</th>
-                        <th>Avg Latency</th>
-                        <th>Failure Rate</th>
-                        <th>Abandon Rate</th>
-                        <th>Signal</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <!-- Populated by JS -->
-                </tbody>
-            </table>
-        </section>
+    <section>
+      <h2>System Status</h2>
+      <pre id="status"></pre>
+    </section>
 
-        <div class="grid-layout">
-            <section id="cache-metrics" class="card">
-                <h2>3. Cache</h2>
-                <div class="stat"><label>Hits:</label> <span id="cache-hits">--</span></div>
-                <div class="stat"><label>Misses:</label> <span id="cache-misses">--</span></div>
-                <div class="stat"><label>Hit Rate:</label> <span id="cache-rate">--</span>%</div>
-            </section>
+    <section>
+      <h2>Tool Effectiveness</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Tool</th>
+            <th>Calls</th>
+            <th>Failures</th>
+            <th>Retry Rate</th>
+            <th>Avg Latency</th>
+            <th>P95</th>
+            <th>Edits</th>
+            <th>Signal</th>
+          </tr>
+        </thead>
+        <tbody id="tools"></tbody>
+      </table>
+    </section>
 
-            <section id="invalidation-metrics" class="card">
-                <h2>4. Invalidation</h2>
-                <div class="stat"><label>Events:</label> <span id="inval-events">--</span></div>
-                <div class="stat"><label>Dirty Symbols:</label> <span id="inval-symbols">--</span></div>
-            </section>
+    <section>
+      <h2>Recent Tool Calls</h2>
+      <pre id="recent"></pre>
+    </section>
+  </main>
 
-            <section id="security-metrics" class="card">
-                <h2>5. Security</h2>
-                <div class="stat"><label>Flows:</label> <span id="sec-flows">--</span></div>
-                <div class="stat"><label>Violations:</label> <span id="sec-violations">--</span></div>
-            </section>
-        </div>
-    </main>
-
-    <script src="app.js"></script>
+  <script src="/app.js"></script>
 </body>
 </html>
