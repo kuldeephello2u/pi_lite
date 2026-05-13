@@ -1,5 +1,4 @@
-use pi_core_lite::graph::{GraphEngine, EdgeKind, EdgeMetadata};
-use std::path::PathBuf;
+use pi_core_lite::graph::{GraphEngine, EdgeKind, EdgeMetadata, InvalidationReason};
 use tempfile::tempdir;
 
 #[test]
@@ -78,7 +77,7 @@ fn test_incremental_invalidation_cleanliness() {
     assert_eq!(engine.node_count(), 1);
     
     // Invalidate
-    engine.invalidate_file(root.path().join(file_path).to_str().unwrap());
+    engine.invalidate_file_exact(root.path().join(file_path).to_str().unwrap(), InvalidationReason::FileChanged);
     
     assert_eq!(engine.node_count(), 0, "Node should be removed when file is invalidated");
     assert!(engine.file_symbols.get(&file_key).is_none(), "Ownership record should be cleared");

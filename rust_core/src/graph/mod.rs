@@ -1,5 +1,9 @@
 pub mod topology;
 pub mod symbol_ids;
+pub mod invalidation;
+pub mod impact_cache;
+pub mod telemetry;
+pub mod security_topology;
 
 // Re-export core graph types for convenience
 pub use topology::{
@@ -7,3 +11,7 @@ pub use topology::{
     NodeKind, EdgeKind, EdgeMetadata, SemanticChunk,
 };
 pub use symbol_ids::{SymbolId, SymbolTable};
+pub use invalidation::{InvalidationReason, InvalidationState, InvalidationReport};
+pub use impact_cache::{ImpactCache, ImpactCacheKey, ImpactCacheMetrics};
+pub use telemetry::{TelemetrySnapshot, Stopwatch};
+pub use security_topology::{SecurityTopology, SecurityNode, SecurityFlow, SecurityNodeKind, SecurityReport};

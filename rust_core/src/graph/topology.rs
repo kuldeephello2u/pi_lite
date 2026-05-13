@@ -5,6 +5,11 @@ use petgraph::visit::EdgeRef;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use crate::graph::{SymbolId, SymbolTable};
+use crate::graph::invalidation::InvalidationState;
+use crate::graph::impact_cache::ImpactCache;
+use crate::traversal::impact::ImpactResult;
+use crate::graph::telemetry::TelemetrySnapshot;
+use crate::graph::security_topology::SecurityTopology;
 
 pub const GRAPH_SCHEMA_VERSION: u32 = 3;
 pub const PARSER_ADAPTER_VERSION: u32 = 1;
@@ -60,6 +65,10 @@ pub struct GraphSnapshotEnvelope {
     pub symbol_table: SymbolTable,
     pub file_symbols: HashMap<String, Vec<String>>,
     pub file_freshness: HashMap<String, FileFreshness>,
+    pub invalidation: InvalidationState,
+    pub impact_cache: ImpactCache<ImpactResult>,
+    pub telemetry: TelemetrySnapshot,
+    pub security: SecurityTopology,
 }
 
 pub struct GraphSnapshot {
@@ -76,6 +85,11 @@ pub struct GraphEngine {
     pub file_symbols: HashMap<String, Vec<String>>,
     pub file_freshness: HashMap<String, FileFreshness>,
     pub adapters: Arc<crate::indexing::parsers::AdapterManager>,
+    pub invalidation: InvalidationState,
+    pub impact_cache: ImpactCache<ImpactResult>,
+    pub graph_version: u64,
+    pub telemetry: TelemetrySnapshot,
+    pub security: SecurityTopology,
 }
 
 impl GraphEngine {
@@ -127,6 +141,11 @@ impl GraphEngine {
             file_symbols: HashMap::new(),
             file_freshness: HashMap::new(),
             adapters: Arc::new(crate::indexing::parsers::AdapterManager::new()),
+            invalidation: InvalidationState::default(),
+            impact_cache: ImpactCache::default(),
+            graph_version: 0,
+            telemetry: TelemetrySnapshot::default(),
+            security: SecurityTopology::default(),
         }
     }
 
@@ -138,6 +157,12 @@ impl GraphEngine {
     }
 
     pub fn snapshot_envelope(&self) -> GraphSnapshotEnvelope {
+        let mut tele = self.telemetry.clone();
+        tele.graph_nodes = self.node_count();
+        tele.graph_edges = self.get_edge_count();
+        tele.symbol_table_size = self.symbol_table_len();
+        tele.impact_cache = self.impact_cache.metrics();
+
         GraphSnapshotEnvelope {
             graph_schema_version: GRAPH_SCHEMA_VERSION,
             parser_adapter_version: PARSER_ADAPTER_VERSION,
@@ -146,6 +171,10 @@ impl GraphEngine {
             symbol_table: self.symbol_table.clone(),
             file_symbols: self.file_symbols.clone(),
             file_freshness: self.file_freshness.clone(),
+            invalidation: self.invalidation.clone(),
+            impact_cache: self.impact_cache.clone(),
+            telemetry: tele,
+            security: self.security.clone(),
         }
     }
 
@@ -161,6 +190,10 @@ impl GraphEngine {
         self.symbol_table = envelope.symbol_table;
         self.file_symbols = envelope.file_symbols;
         self.file_freshness = envelope.file_freshness;
+        self.invalidation = envelope.invalidation;
+        self.impact_cache = envelope.impact_cache;
+        self.telemetry = envelope.telemetry;
+        self.security = envelope.security;
         Ok(())
     }
 
@@ -171,6 +204,7 @@ impl GraphEngine {
             let symbol_id = self.symbol_table.get_or_insert(id);
             let idx = self.graph.add_node(symbol_id);
             self.index.insert(id.to_string(), idx);
+            self.telemetry.indexing.indexed_symbols += 1;
             idx
         }
     }
@@ -187,7 +221,16 @@ impl GraphEngine {
             .edges_connecting(from, to)
             .any(|edge| edge.weight().kind == metadata.kind);
         if !exists {
-            self.graph.add_edge(from, to, metadata);
+            self.graph.add_edge(from, to, metadata.clone());
+            self.graph_version += 1;
+            self.telemetry.indexing.indexed_edges += 1;
+            
+            // Sync with security topology if it's a Call edge
+            if metadata.kind == EdgeKind::Call {
+                if let (Some(f), Some(t)) = (self.resolve_node(from), self.resolve_node(to)) {
+                    self.security.register_flow_edge(f, t);
+                }
+            }
         }
     }
 
@@ -195,7 +238,10 @@ impl GraphEngine {
     pub fn get_edge_count(&self) -> usize { self.graph.edge_count() }
     pub fn symbol_table_len(&self) -> usize { self.symbol_table.len() }
 
-    pub fn inspect_file(&self, file_path: &str) -> serde_json::Value {
+    pub fn inspect_file(&mut self, file_path: &str) -> serde_json::Value {
+        let sw = crate::graph::telemetry::Stopwatch::start();
+        self.telemetry.query.inspect_file_calls += 1;
+
         let file_key = Self::canonical_file_key(Path::new(file_path));
         let symbol_ids = self.file_symbols.get(&file_key).cloned().unwrap_or_default();
         let mut outgoing_calls = Vec::new();
@@ -215,12 +261,62 @@ impl GraphEngine {
             }
         }
 
-        serde_json::json!({
+        let res = serde_json::json!({
             "file": file_path,
             "file_key": file_key,
             "symbols": symbol_ids,
             "outgoing_calls": outgoing_calls,
             "freshness": self.file_freshness.get(&file_key)
-        })
+        });
+
+        self.telemetry.query.inspect_file_total_ms += sw.elapsed_ms();
+        res
+    }
+
+    pub fn remove_file_nodes(&mut self, file_path: &str) {
+        let file_key = Self::canonical_file_key(Path::new(file_path));
+
+        // 1. Remove owned nodes
+        if let Some(symbols) = self.file_symbols.remove(&file_key) {
+            for symbol_id in symbols {
+                if let Some(node_idx) = self.index.remove(&symbol_id) {
+                    self.graph.remove_node(node_idx);
+                }
+                // Mark symbol for cache invalidation (clone for security cleanup)
+                self.impact_cache.invalidate_symbols(&[symbol_id.clone()]);
+                
+                // Cleanup security topology
+                self.security.nodes.remove(&symbol_id);
+                self.security.edges.remove(&symbol_id);
+                for edges in self.security.edges.values_mut() {
+                    edges.remove(&symbol_id);
+                }
+            }
+        }
+
+        // 2. Clear freshness state
+        self.file_freshness.remove(&file_key);
+
+        // 3. Trigger transitive invalidation hook
+        self.invalidate_dependent_caches(&file_key);
+        self.graph_version += 1;
+    }
+
+    fn invalidate_dependent_caches(&mut self, _file_key: &str) {
+        // Impact Cache already handled by remove_file_nodes or manual invalidation
+    }
+
+    pub fn get_telemetry_snapshot(&mut self) -> TelemetrySnapshot {
+        let mut tele = self.telemetry.clone();
+        tele.graph_nodes = self.node_count();
+        tele.graph_edges = self.get_edge_count();
+        tele.symbol_table_size = self.symbol_table_len();
+        tele.impact_cache = self.impact_cache.metrics();
+        
+        // RSS reporting
+        let metrics = crate::observability::metrics::get_snapshot();
+        tele.rss_mb = metrics.resident_set_mb as u64;
+        
+        tele
     }
 }

@@ -5,10 +5,13 @@ use crate::graph::{
     GraphEngine,
     EdgeKind,
     EdgeMetadata,
+    InvalidationReason,
+    Stopwatch,
 };
 
 impl GraphEngine {
     pub fn index_directory(&mut self, path: &str) -> Result<(), String> {
+        let sw = Stopwatch::start();
         let mut parser = Parser::new();
         let adapters = self.adapters.clone();
 
@@ -33,6 +36,9 @@ impl GraphEngine {
                         continue;
                     }
 
+                    // Remove old exact owned state first
+                    self.invalidate_file_exact(p.to_str().unwrap_or(""), InvalidationReason::FileChanged);
+
                     self.index_source(
                         &source,
                         p.to_str().unwrap_or(""),
@@ -42,10 +48,13 @@ impl GraphEngine {
                 }
             }
         }
+        
+        self.telemetry.indexing.indexing_total_ms += sw.elapsed_ms();
         Ok(())
     }
 
     pub fn index_file(&mut self, file_path: &str) -> Result<(), String> {
+        let sw = Stopwatch::start();
         let mut parser = Parser::new();
         let adapters = self.adapters.clone();
         
@@ -59,7 +68,7 @@ impl GraphEngine {
                 }
 
                 // Remove old exact owned state first
-                self.invalidate_file(file_path);
+                self.invalidate_file_exact(file_path, InvalidationReason::FileChanged);
 
                 self.index_source(
                     &source,
@@ -69,6 +78,8 @@ impl GraphEngine {
                 )?;
             }
         }
+        
+        self.telemetry.indexing.indexing_total_ms += sw.elapsed_ms();
         Ok(())
     }
 
@@ -109,6 +120,8 @@ impl GraphEngine {
 
         self.file_symbols.insert(file_key.clone(), owned_symbols);
         self.file_freshness.insert(file_key, freshness);
+        
+        self.telemetry.indexing.indexed_files += 1;
 
         Ok(())
     }

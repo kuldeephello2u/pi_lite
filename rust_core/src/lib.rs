@@ -39,12 +39,12 @@ impl PyEngine {
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e))
     }
 
-    pub fn analyze_impact(&self, symbol_id: String) -> PyResult<String> {
+    pub fn analyze_impact(&mut self, symbol_id: String) -> PyResult<String> {
         let res = self.inner.analyze_impact_deterministic(&symbol_id, 5);
         serde_json::to_string(&res).map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
     }
 
-    pub fn get_trace(&self, symbol_id: String, max_depth: u32) -> PyResult<Vec<String>> {
+    pub fn get_trace(&mut self, symbol_id: String, max_depth: u32) -> PyResult<Vec<String>> {
         let mut budget = crate::query::query_budget::QueryBudget::default();
         budget.max_depth = max_depth;
         Ok(self.inner.get_trace(symbol_id, &budget))
