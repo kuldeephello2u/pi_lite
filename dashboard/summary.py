@@ -7,7 +7,8 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT = Path.cwd()
+import os
+ROOT = Path(os.environ.get("PI_LITE_ROOT", Path.cwd()))
 BASE = ROOT / ".pi_lite"
 
 LOGS = [
@@ -21,6 +22,21 @@ OUTCOMES = [
     BASE / "logs" / "agent_outcomes.jsonl",
     BASE / "reports" / "agent_outcomes.jsonl",
 ]
+
+def get_telemetry_logs():
+    paths = list(LOGS)
+    telemetry_root = BASE / "telemetry"
+    if telemetry_root.exists():
+        # New structure: .pi_lite/telemetry/<project>/<date>/<session>/mcp_tools.jsonl
+        paths.extend(telemetry_root.glob("*/*/*/mcp_tools.jsonl"))
+    return sorted(paths, key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+
+def get_outcome_logs():
+    paths = list(OUTCOMES)
+    telemetry_root = BASE / "telemetry"
+    if telemetry_root.exists():
+        paths.extend(telemetry_root.glob("*/*/*/agent_outcomes.jsonl"))
+    return sorted(paths, key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
 
 REPORTS = {
     "status": [BASE / "reports" / "latest_status.json"],
@@ -122,7 +138,7 @@ def effectiveness(calls, failures, retries, avg_latency, abandoned, used, edits)
 def load_outcomes():
     rows = []
     sources = []
-    for path in OUTCOMES:
+    for path in get_outcome_logs():
         data = read_jsonl(path)
         if data:
             rows.extend(data)
@@ -285,7 +301,7 @@ def build_summary():
     rows = []
     sources = []
 
-    for path in LOGS:
+    for path in get_telemetry_logs():
         data = read_jsonl(path)
         if data:
             rows.extend(data)
@@ -315,8 +331,22 @@ def build_summary():
         if tool["effectiveness_signal"].startswith("needs attention"):
             warnings.append(f"{tool['tool']}: {tool['effectiveness_signal']}")
 
+    # Extract context from latest status or logs
+    status_report = reports.get("status")
+    context = None
+    if isinstance(status_report, dict):
+        context = status_report.get("context")
+        
+    if not context and rows:
+        # Try to find context in recent rows
+        for r in reversed(rows):
+            if "context" in r:
+                context = r["context"]
+                break
+
     return {
         "root": str(ROOT),
+        "context": context,
         "sources": sources,
         "outcome_sources": outcome_sources,
         "provenance": provenance,

@@ -63,6 +63,7 @@ pub struct ServerState {
     pub rpc_path: String,
     pub query_semaphore: Arc<Semaphore>,
     // Telemetry and observability
+    pub telemetry: crate::observability::telemetry_context::TelemetryContext,
     pub event_ring: Arc<EventRing>,
     pub trace_tx: broadcast::Sender<Bytes>,
 }

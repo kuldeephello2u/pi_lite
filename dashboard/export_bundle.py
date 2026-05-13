@@ -5,33 +5,45 @@ import os
 from pathlib import Path
 from datetime import datetime
 
-def create_bundle(base_dir=".pi_lite", output_dir=None):
-    base = Path(base_dir)
+from summary import build_summary, get_telemetry_logs, get_outcome_logs, BASE, ROOT
+
+def create_bundle(output_dir=None):
+    base = BASE
     if output_dir is None:
         output_dir = base / "exports"
     
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     
+    summary_data = build_summary()
+    
+    project = "unknown"
+    if summary_data.get("context"):
+        project = summary_data["context"].get("project_name", "unknown")
+    
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    zip_path = output_dir / f"pi_lite_bundle_{timestamp}.zip"
+    zip_path = output_dir / f"pi_lite_{project}_{timestamp}.zip"
     
     files_to_include = [
         base / "reports" / "latest_status.json",
         base / "reports" / "latest_benchmark.json",
         base / "reports" / "verification_report.json",
-        base / "logs" / "current" / "mcp_tools.jsonl",
-        base / "logs" / "current" / "agent_outcomes.jsonl",
     ]
     
-    # Also include the dynamic summary
-    from summary import build_summary
-    summary_data = build_summary()
+    # Add telemetry logs discovered by summary
+    files_to_include.extend(get_telemetry_logs())
+    files_to_include.extend(get_outcome_logs())
     
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        project_root = base.resolve().parent
         for p in files_to_include:
+            p = Path(p).resolve()
             if p.exists():
-                zf.write(p, arcname=p.relative_to(base.parent if base.parent != base else base))
+                try:
+                    arcname = p.relative_to(project_root)
+                except ValueError:
+                    arcname = p.name
+                zf.write(p, arcname=arcname)
         
         zf.writestr("dashboard_summary.json", json.dumps(summary_data, indent=2))
         

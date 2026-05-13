@@ -156,18 +156,19 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
 }
 
 async fn log_mcp_call(state: &Arc<ServerState>, req: &Request, res: &Response, latency_ms: f64) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let logs_dir = std::path::Path::new(&state.data_dir).join("logs").join("current");
-    let _ = std::fs::create_dir_all(&logs_dir);
-    let log_path = logs_dir.join("mcp_tools.jsonl");
+    let telemetry_dir = state.telemetry.get_telemetry_path(&state.data_dir);
+    let _ = std::fs::create_dir_all(&telemetry_dir);
+    let log_path = telemetry_dir.join("mcp_tools.jsonl");
 
     let log_entry = serde_json::json!({
         "timestamp": chrono::Utc::now().to_rfc3339(),
+        "context": state.telemetry,
         "tool": req.method,
         "latency_ms": latency_ms,
         "success": res.status == "ok",
         "result_size_bytes": serde_json::to_vec(&res.result).unwrap_or_default().len(),
-        "abandoned": false, // Placeholder for future use
-        "followed_by_edit": false, // Placeholder for future use
+        "abandoned": false,
+        "followed_by_edit": false,
         "used_by_agent": true
     });
 
@@ -191,6 +192,7 @@ async fn export_status(state: &Arc<ServerState>) -> Result<(), Box<dyn std::erro
     let status_report = serde_json::json!({
         "pid": std::process::id(),
         "uptime_seconds": state.start_time.elapsed().as_secs(),
+        "context": state.telemetry,
         "node_count": engine.node_count(),
         "edge_count": engine.get_edge_count(),
         "graph_nodes": engine.node_count(),

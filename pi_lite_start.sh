@@ -3,10 +3,31 @@
 # --- Pi Lite: Isolated Boot Sequence (V10 - Stable) ---
 set -e
 
-SUBSTRATE_BIN="./rust_core/target/release/pi_server"
-DASHBOARD_APP="rust_core/dashboard/app.py"
-MCP_SERVER="mcp_server/server.py"
-LOG_DIR="./logs"
+PI_LITE_HOME=$(pwd)
+PROJECT_ROOT=$(pwd)
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --root)
+            PROJECT_ROOT="$2"
+            shift 2
+            ;;
+        *)
+            shift
+            ;;
+    esac
+done
+
+# Convert to absolute path
+PROJECT_ROOT=$(readlink -f "$PROJECT_ROOT")
+
+SUBSTRATE_BIN="$PI_LITE_HOME/rust_core/target/debug/pi_server"
+if [ "$PI_LITE_HOME/rust_core/target/release/pi_server" -nt "$SUBSTRATE_BIN" ]; then
+    SUBSTRATE_BIN="$PI_LITE_HOME/rust_core/target/release/pi_server"
+fi
+
+MCP_SERVER="$PI_LITE_HOME/mcp_server/server.py"
+LOG_DIR="$PI_LITE_HOME/logs"
 SOCKET_PATH="/tmp/pi_lite_xray.sock"
 CANONICAL_LINK="$HOME/.pi_lite/active_rpc.sock"
 
@@ -17,13 +38,14 @@ mkdir -p "$HOME/.pi_lite"
 echo "🧹 [Phase 1] Cleaning up existing Pi Lite processes..."
 pkill -f "pi_server" 2>/dev/null || true
 pkill -f "mcp_server/server.py" 2>/dev/null || true
-fuser -k 8080/tcp 8081/tcp 8501/tcp 2>/dev/null || true
+pkill -f "dashboard/server.py" 2>/dev/null || true
+fuser -k 8080/tcp 8081/tcp 8501/tcp 8765/tcp 2>/dev/null || true
 rm -f "$SOCKET_PATH"
 sleep 1
 
 # ─── Phase 2: Substrate Boot ──────────────────────────────────────────────
-echo "🧠 [Phase 2] Starting Rust Substrate..."
-$SUBSTRATE_BIN --project-root . --data-dir .pi_lite --telemetry-port 8081 > "$LOG_DIR/substrate.log" 2>&1 &
+echo "🧠 [Phase 2] Starting Rust Substrate for root: $PROJECT_ROOT"
+$SUBSTRATE_BIN --root "$PROJECT_ROOT" --data-dir "$PROJECT_ROOT/.pi_lite" > "$LOG_DIR/substrate.log" 2>&1 &
 SUBSTRATE_PID=$!
 echo "   PID: $SUBSTRATE_PID — waiting for socket..."
 
@@ -45,23 +67,28 @@ ln -sf "$SOCKET_PATH" "$CANONICAL_LINK"
 echo "🔗 Isolated link: $CANONICAL_LINK -> $SOCKET_PATH"
 
 # ─── Phase 3: MCP Bridge & Dashboard ─────────────────────────────────────
-echo "🌉 [Phase 3] Starting Python MCP Bridge..."
-PYTHONPATH="$(pwd)" python3 -m mcp_server.server > "$LOG_DIR/mcp_bridge.log" 2>&1 &
-MCP_PID=$!
-echo "✅ MCP Bridge started (PID: $MCP_PID)"
-
-if [[ "$1" == "--dashboard" ]]; then
-    echo "📊 Launching Xray Command Center..."
-    streamlit run $DASHBOARD_APP --server.port 8501 --server.headless true > "$LOG_DIR/dashboard.log" 2>&1 &
-    DASHBOARD_PID=$!
-    echo "✅ Dashboard active at http://localhost:8501"
+echo "🌉 [Phase 3] Starting Python MCP Bridge (SSE)..."
+VENV_PYTHON="$PI_LITE_HOME/mcp_server/.venv/bin/python3"
+if [ ! -f "$VENV_PYTHON" ]; then
+    echo "⚠️  Venv not found at $VENV_PYTHON, falling back to system python3"
+    VENV_PYTHON="python3"
 fi
+
+MCP_TRANSPORT=sse PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" "$VENV_PYTHON" -m mcp_server.server > "$LOG_DIR/mcp_bridge.log" 2>&1 &
+MCP_PID=$!
+echo "✅ MCP Bridge started on port 8000 (PID: $MCP_PID)"
+
+# Starting the FastAPI dashboard
+echo "📊 Starting FastAPI Dashboard..."
+PI_LITE_ROOT="$PROJECT_ROOT" python3 "$PI_LITE_HOME/dashboard/server.py" > "$LOG_DIR/dashboard.log" 2>&1 &
+DASHBOARD_PID=$!
+echo "✅ Dashboard active at http://localhost:8765"
 
 echo ""
 echo "🚀 Pi Lite is fully operational."
-echo "   Substrate:  http://localhost:8081 | PID $SUBSTRATE_PID"
-echo "   MCP Bridge: PID $MCP_PID"
-echo "   RPC Socket: $CANONICAL_LINK"
+echo "   Substrate:  PID $SUBSTRATE_PID (Unix Socket: $SOCKET_PATH)"
+echo "   MCP Bridge: http://localhost:8000/sse | PID $MCP_PID"
+echo "   Dashboard:  http://localhost:8765 | PID $DASHBOARD_PID"
 echo ""
 echo "Press Ctrl+C to terminate all services."
 

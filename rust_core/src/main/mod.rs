@@ -155,6 +155,7 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
 
     let engine_id = format!("CORE-{}", uuid::Uuid::new_v4().to_string().split('-').next().unwrap());
     let (trace_tx, _) = broadcast::channel::<Bytes>(1024);
+    let telemetry = pi_core_lite::observability::telemetry_context::TelemetryContext::detect(&root_path);
 
     let state = Arc::new(ServerState {
         engine: engine.clone(),
@@ -168,6 +169,7 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
         indexer_active: Arc::new(AtomicBool::new(false)),
         rpc_path: rpc_path.to_string(),
         query_semaphore: Arc::new(Semaphore::new(32)),
+        telemetry,
         event_ring: Arc::new(EventRing::new(100)),
         trace_tx,
     });

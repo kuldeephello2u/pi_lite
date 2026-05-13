@@ -159,6 +159,11 @@
         <div id="recent"></div>
       </section>
 
+      <section>
+        <h2>Telemetry Context</h2>
+        <div id="context"></div>
+      </section>
+
       <section style="grid-column: span 2">
         <h2>Raw Reports</h2>
         <pre id="raw"></pre>
@@ -304,12 +309,30 @@
       $('provenance').innerHTML = html;
     }
 
+    function renderContext(data) {
+      const ctx = data.context || {};
+      if (ctx.project_name) {
+        document.querySelector('h1').textContent = `Pi Lite: ${ctx.project_name}`;
+      }
+      
+      const started = ctx.started_at ? new Date(ctx.started_at) : null;
+      const duration = started ? Math.floor((new Date() - started) / 1000) : 0;
+      
+      $('context').innerHTML = [
+        row('Project', ctx.project_name || '—'),
+        row('Branch', ctx.git_branch || '—'),
+        row('Commit', ctx.git_commit ? ctx.git_commit.substring(0, 7) : '—'),
+        row('Session ID', ctx.session_id ? ctx.session_id.substring(0, 8) : '—'),
+        row('Duration', duration + 's')
+      ].join('');
+    }
+
     async function load() {
       try {
         const res = await fetch('/api/summary', { cache:'no-store' });
         const data = await res.json();
         const x = normalize(data);
-        renderKpis(x); renderWarnings(x); renderSystem(x); renderToolEffectiveness(x); renderCache(x); renderInvalidation(x); renderSecurity(x); renderRecent(x); renderProvenance(data);
+        renderKpis(x); renderWarnings(x); renderSystem(x); renderToolEffectiveness(x); renderCache(x); renderInvalidation(x); renderSecurity(x); renderRecent(x); renderProvenance(data); renderContext(data);
         $('raw').textContent = JSON.stringify(data, null, 2);
         $('updated').textContent = `Updated ${new Date().toLocaleTimeString()}`;
       } catch (e) {
