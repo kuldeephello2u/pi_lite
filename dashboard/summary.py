@@ -42,6 +42,8 @@ def read_json(path: Path):
         value = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(value, dict):
             value["_path"] = str(path)
+            value["_mtime"] = path.stat().st_mtime
+            value["_size_bytes"] = path.stat().st_size
         return value
     except Exception as exc:
         return {"_path": str(path), "error": str(exc)}
@@ -60,6 +62,7 @@ def read_jsonl(path: Path):
     if not path.exists():
         return rows
 
+    stat = path.stat()
     for line_no, line in enumerate(path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
         if not line.strip():
             continue
@@ -68,6 +71,7 @@ def read_jsonl(path: Path):
             if isinstance(row, dict):
                 row["_line"] = line_no
                 row["_source"] = str(path)
+                row["_source_mtime"] = stat.st_mtime
                 rows.append(row)
         except json.JSONDecodeError:
             rows.append({"_line": line_no, "_source": str(path), "parse_error": True})
@@ -80,7 +84,6 @@ def parse_ts(value):
         return None
     try:
         text = str(value).replace("Z", "+00:00")
-        # Handle nanoseconds by truncating to microseconds if needed
         if "+" in text:
             base, tz = text.split("+", 1)
             if "." in base:
@@ -205,9 +208,11 @@ def summarize_tools(rows):
             edits[tool] += 1
 
     result = []
+    all_latencies = []
 
     for tool in sorted(calls):
         vals = latencies[tool]
+        all_latencies.extend(vals)
         avg = statistics.mean(vals) if vals else 0.0
         count = calls[tool]
 
@@ -237,6 +242,41 @@ def summarize_tools(rows):
     return {
         "total_calls": sum(calls.values()),
         "tools": result,
+        "aggregate": {
+            "avg_latency_ms": round(statistics.mean(all_latencies), 3) if all_latencies else 0.0,
+            "p95_latency_ms": round(percentile(all_latencies, 95), 3),
+            "max_latency_ms": round(max(all_latencies), 3) if all_latencies else 0.0,
+            "latency_samples": len(all_latencies),
+        },
+    }
+
+
+def detect_mock_signals(rows, outcomes, reports):
+    signals = []
+    if any("sample" in str(r.get("_source", "")).lower() or "mock" in str(r.get("_source", "")).lower() for r in rows + outcomes):
+        signals.append("source path contains sample/mock")
+    if rows and all(str(r.get("timestamp", "")).startswith("2026-05-13T") for r in rows[:10]):
+        signals.append("first tool log timestamps match known development/test day")
+    if rows and all(float(r.get("latency_ms", 0) or 0) == 0 for r in rows):
+        signals.append("all tool latencies are zero")
+    status = reports.get("status") or {}
+    if status and status.get("uptime_seconds") == 0:
+        signals.append("status uptime is zero")
+    return signals
+
+
+def build_provenance(rows, outcomes, sources, outcome_sources, reports):
+    report_sources = {name: data.get("_path") if isinstance(data, dict) else None for name, data in reports.items()}
+    mock_signals = detect_mock_signals(rows, outcomes, reports)
+    return {
+        "base_dir": str(BASE),
+        "tool_log_sources": sources,
+        "outcome_sources": outcome_sources,
+        "report_sources": report_sources,
+        "tool_log_rows": len(rows),
+        "outcome_rows": len(outcomes),
+        "mock_or_seeded_signals": mock_signals,
+        "data_confidence": "suspect" if mock_signals else ("live" if sources else "missing"),
     }
 
 
@@ -251,10 +291,10 @@ def build_summary():
             sources.append(str(path))
 
     outcomes, outcome_sources = load_outcomes()
-    rows, outcome_counts = correlate_outcomes(rows, outcomes)
-
     reports = {name: first_json(paths) for name, paths in REPORTS.items()}
+    rows, outcome_counts = correlate_outcomes(rows, outcomes)
     tools = summarize_tools(rows)
+    provenance = build_provenance(rows, outcomes, sources, outcome_sources, reports)
 
     warnings = []
 
@@ -267,6 +307,9 @@ def build_summary():
     if sources and not outcome_sources:
         warnings.append("No agent outcome logs found. Tool usefulness is based on usage only, not edit/abandonment outcomes.")
 
+    if provenance["mock_or_seeded_signals"]:
+        warnings.append("Telemetry may include seeded/mock/test data: " + "; ".join(provenance["mock_or_seeded_signals"]))
+
     for tool in tools["tools"]:
         if tool["effectiveness_signal"].startswith("needs attention"):
             warnings.append(f"{tool['tool']}: {tool['effectiveness_signal']}")
@@ -275,6 +318,7 @@ def build_summary():
         "root": str(ROOT),
         "sources": sources,
         "outcome_sources": outcome_sources,
+        "provenance": provenance,
         "outcomes": {
             "total": len(outcomes),
             "counts": outcome_counts,
