@@ -44,7 +44,7 @@ pub struct RpcError {
 pub struct ResponseMeta {
     pub instance_id: String,
     pub graph_version: u64,
-    pub execution_time_ms: u64,
+    pub execution_time_ms: f64,
     pub generation_id: String,
     pub deterministic: bool,
 }
@@ -56,6 +56,8 @@ pub struct ServerState {
     pub engine_id: String,
     pub generation_id: String,
     pub root: String,
+    pub data_dir: String,
+    pub start_time: std::time::Instant,
     pub shutting_down: Arc<AtomicBool>,
     pub indexer_active: Arc<AtomicBool>,
     pub rpc_path: String,

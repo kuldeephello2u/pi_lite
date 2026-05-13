@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import json
+import statistics
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path.cwd()
+BASE = ROOT / ".pi_lite"
+
+LOGS = [
+    BASE / "logs" / "current" / "mcp_tools.jsonl",
+    BASE / "logs" / "mcp_tools.jsonl",
+    BASE / "reports" / "mcp_tools.jsonl",
+]
+
+OUTCOMES = [
+    BASE / "logs" / "current" / "agent_outcomes.jsonl",
+    BASE / "logs" / "agent_outcomes.jsonl",
+    BASE / "reports" / "agent_outcomes.jsonl",
+]
+
+REPORTS = {
+    "status": [BASE / "reports" / "latest_status.json"],
+    "benchmark": [
+        BASE / "reports" / "latest_benchmark.json",
+        BASE / "reports" / "benchmark_latest.json",
+    ],
+    "verification": [
+        BASE / "reports" / "verification_report.json",
+        BASE / "reports" / "latest_verification.json",
+    ],
+}
+
+
+def read_json(path: Path):
+    if not path.exists():
+        return None
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(value, dict):
+            value["_path"] = str(path)
+            value["_mtime"] = path.stat().st_mtime
+            value["_size_bytes"] = path.stat().st_size
+        return value
+    except Exception as exc:
+        return {"_path": str(path), "error": str(exc)}
+
+
+def first_json(paths):
+    for path in paths:
+        value = read_json(path)
+        if value is not None:
+            return value
+    return None
+
+
+def read_jsonl(path: Path):
+    rows = []
+    if not path.exists():
+        return rows
+
+    stat = path.stat()
+    for line_no, line in enumerate(path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+            if isinstance(row, dict):
+                row["_line"] = line_no
+                row["_source"] = str(path)
+                row["_source_mtime"] = stat.st_mtime
+                rows.append(row)
+        except json.JSONDecodeError:
+            rows.append({"_line": line_no, "_source": str(path), "parse_error": True})
+
+    return rows
+
+
+def parse_ts(value):
+    if not value:
+        return None
+    try:
+        text = str(value).replace("Z", "+00:00")
+        if "+" in text:
+            base, tz = text.split("+", 1)
+            if "." in base:
+                root, deco = base.split(".", 1)
+                base = f"{root}.{deco[:6]}"
+            text = f"{base}+{tz}"
+        return datetime.fromisoformat(text).astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def percentile(values, pct):
+    if not values:
+        return 0.0
+    values = sorted(values)
+    idx = round((pct / 100) * (len(values) - 1))
+    return float(values[idx])
+
+
+def effectiveness(calls, failures, retries, avg_latency, abandoned, used, edits):
+    if calls == 0:
+        return "no data"
+    if failures / calls > 0.10:
+        return "needs attention: high failure rate"
+    if retries / calls > 0.25:
+        return "needs attention: high retry loop"
+    if abandoned / calls > 0.25:
+        return "needs attention: abandoned often"
+    if avg_latency > 250:
+        return "needs attention: slow"
+    if used or edits:
+        return "useful signal observed"
+    return "usage only; outcome signal missing"
+
+
+def load_outcomes():
+    rows = []
+    sources = []
+    for path in OUTCOMES:
+        data = read_jsonl(path)
+        if data:
+            rows.extend(data)
+            sources.append(str(path))
+    rows.sort(key=lambda r: str(r.get("timestamp", "")))
+    return rows, sources
+
+
+def outcome_applies(call, outcome):
+    call_id = call.get("call_id") or call.get("id")
+    outcome_call_id = outcome.get("call_id") or outcome.get("mcp_call_id")
+    if call_id and outcome_call_id and str(call_id) == str(outcome_call_id):
+        return True
+
+    tool = str(call.get("tool") or call.get("name") or "")
+    outcome_tool = outcome.get("tool")
+    if outcome_tool and str(outcome_tool) != tool:
+        return False
+
+    call_ts = parse_ts(call.get("timestamp"))
+    outcome_ts = parse_ts(outcome.get("timestamp"))
+    if call_ts and outcome_ts:
+        delta = (outcome_ts - call_ts).total_seconds()
+        return 0 <= delta <= int(outcome.get("window_seconds", 900))
+
+    return False
+
+
+def correlate_outcomes(calls, outcomes):
+    enriched = []
+    outcome_counts = Counter()
+    for call in calls:
+        row = dict(call)
+        matches = [o for o in outcomes if outcome_applies(call, o)]
+        for outcome in matches:
+            kind = str(outcome.get("event") or outcome.get("outcome") or "used")
+            outcome_counts[kind] += 1
+            if kind in {"used", "used_by_agent", "referenced"}:
+                row["used_by_agent"] = True
+            elif kind in {"edit", "followed_by_edit", "patch", "commit"}:
+                row["followed_by_edit"] = True
+                row["used_by_agent"] = True
+            elif kind in {"abandoned", "ignored", "not_used"}:
+                row["abandoned"] = True
+            elif kind in {"failed_task", "misleading"}:
+                row["abandoned"] = True
+                row["outcome_failure"] = True
+        row["outcome_count"] = len(matches)
+        enriched.append(row)
+    return enriched, dict(outcome_counts)
+
+
+def summarize_tools(rows):
+    calls = Counter()
+    failures = Counter()
+    retries = Counter()
+    abandoned = Counter()
+    used = Counter()
+    edits = Counter()
+    latencies = defaultdict(list)
+
+    previous = None
+
+    for row in rows:
+        tool = str(row.get("tool") or row.get("name") or "unknown")
+        calls[tool] += 1
+
+        if row.get("success") is False or row.get("error"):
+            failures[tool] += 1
+
+        if isinstance(row.get("latency_ms"), (int, float)):
+            latencies[tool].append(float(row["latency_ms"]))
+
+        if previous == tool:
+            retries[tool] += 1
+        previous = tool
+
+        if row.get("abandoned"):
+            abandoned[tool] += 1
+        if row.get("used_by_agent") or row.get("used_in_final_answer"):
+            used[tool] += 1
+        if row.get("followed_by_edit"):
+            edits[tool] += 1
+
+    result = []
+    all_latencies = []
+
+    for tool in sorted(calls):
+        vals = latencies[tool]
+        all_latencies.extend(vals)
+        avg = statistics.mean(vals) if vals else 0.0
+        count = calls[tool]
+
+        result.append({
+            "tool": tool,
+            "calls": count,
+            "failures": failures[tool],
+            "failure_rate": round(failures[tool] / count, 4),
+            "retry_rate": round(retries[tool] / count, 4),
+            "avg_latency_ms": round(avg, 3),
+            "p95_latency_ms": round(percentile(vals, 95), 3),
+            "abandoned": abandoned[tool],
+            "abandonment_rate": round(abandoned[tool] / count, 4),
+            "used_followups": used[tool],
+            "edit_followups": edits[tool],
+            "effectiveness_signal": effectiveness(
+                count,
+                failures[tool],
+                retries[tool],
+                avg,
+                abandoned[tool],
+                used[tool],
+                edits[tool],
+            ),
+        })
+
+    return {
+        "total_calls": sum(calls.values()),
+        "tools": result,
+        "aggregate": {
+            "avg_latency_ms": round(statistics.mean(all_latencies), 3) if all_latencies else 0.0,
+            "p95_latency_ms": round(percentile(all_latencies, 95), 3),
+            "max_latency_ms": round(max(all_latencies), 3) if all_latencies else 0.0,
+            "latency_samples": len(all_latencies),
+        },
+    }
+
+
+def detect_mock_signals(rows, outcomes, reports):
+    signals = []
+    if any("sample" in str(r.get("_source", "")).lower() or "mock" in str(r.get("_source", "")).lower() for r in rows + outcomes):
+        signals.append("source path contains sample/mock")
+    
+    # Only flag as zero-latency if WE HAVE data and it's all zero
+    if rows and len(rows) > 0 and all(float(r.get("latency_ms", 0) or 0) == 0 for r in rows):
+        signals.append("all tool latencies are zero")
+        
+    status = reports.get("status") or {}
+    if status and status.get("uptime_seconds") == 0 and rows:
+        signals.append("status uptime is zero despite active logs")
+    return signals
+
+
+def build_provenance(rows, outcomes, sources, outcome_sources, reports):
+    report_sources = {name: data.get("_path") if isinstance(data, dict) else None for name, data in reports.items()}
+    mock_signals = detect_mock_signals(rows, outcomes, reports)
+    return {
+        "base_dir": str(BASE),
+        "tool_log_sources": sources,
+        "outcome_sources": outcome_sources,
+        "report_sources": report_sources,
+        "tool_log_rows": len(rows),
+        "outcome_rows": len(outcomes),
+        "mock_or_seeded_signals": mock_signals,
+        "data_confidence": "suspect" if mock_signals else ("live" if sources else "missing"),
+    }
+
+
+def build_summary():
+    rows = []
+    sources = []
+
+    for path in LOGS:
+        data = read_jsonl(path)
+        if data:
+            rows.extend(data)
+            sources.append(str(path))
+
+    outcomes, outcome_sources = load_outcomes()
+    reports = {name: first_json(paths) for name, paths in REPORTS.items()}
+    rows, outcome_counts = correlate_outcomes(rows, outcomes)
+    tools = summarize_tools(rows)
+    provenance = build_provenance(rows, outcomes, sources, outcome_sources, reports)
+
+    warnings = []
+
+    if not sources:
+        warnings.append("No MCP tool logs found. Pi Lite usage logging may not be enabled.")
+
+    if tools["total_calls"] == 0:
+        warnings.append("No tool-call activity recorded.")
+
+    if sources and not outcome_sources:
+        warnings.append("No agent outcome logs found. Tool usefulness is based on usage only, not edit/abandonment outcomes.")
+
+    if provenance["mock_or_seeded_signals"]:
+        warnings.append("Telemetry may include seeded/mock/test data: " + "; ".join(provenance["mock_or_seeded_signals"]))
+
+    for tool in tools["tools"]:
+        if tool["effectiveness_signal"].startswith("needs attention"):
+            warnings.append(f"{tool['tool']}: {tool['effectiveness_signal']}")
+
+    return {
+        "root": str(ROOT),
+        "sources": sources,
+        "outcome_sources": outcome_sources,
+        "provenance": provenance,
+        "outcomes": {
+            "total": len(outcomes),
+            "counts": outcome_counts,
+        },
+        "reports": reports,
+        "tool_usage": tools,
+        "recent": rows[-100:],
+        "recent_outcomes": outcomes[-100:],
+        "warnings": warnings,
+    }
+
+
+if __name__ == "__main__":
+    print(json.dumps(build_summary(), indent=2, sort_keys=True))

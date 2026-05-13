@@ -68,7 +68,7 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp/pi_lite"));
 
-    let mut engine_raw = GraphEngine::new(PathBuf::from(&root_path), runtime_root);
+    let mut engine_raw = GraphEngine::new(PathBuf::from(&root_path), runtime_root.clone());
     
     // Attempt to load checkpoint first
     if let Err(e) = engine_raw.load_checkpoint() {
@@ -162,6 +162,8 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
         engine_id,
         generation_id: "GEN-1".into(),
         root: root_path,
+        data_dir: runtime_root.to_string_lossy().to_string(),
+        start_time: std::time::Instant::now(),
         shutting_down: shutting_down_arc.clone(),
         indexer_active: Arc::new(AtomicBool::new(false)),
         rpc_path: rpc_path.to_string(),
