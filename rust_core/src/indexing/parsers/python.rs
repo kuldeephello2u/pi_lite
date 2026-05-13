@@ -3,9 +3,52 @@ use crate::ast_utils::get_node_text;
 use pi_shared::{
     Call, CalleeRef, Contract, InternalIRNode, Range, Symbol, SymbolKind, VerificationState,
 };
+use std::collections::HashMap;
 use tree_sitter::{Language, Query, QueryCursor, Tree};
 
 pub struct PythonAdapter;
+
+fn module_path_for_file(file: &str) -> String {
+    let mut module_path = file.replace("/", ".").replace(".py", "");
+    if module_path.starts_with(".") {
+        module_path = module_path[1..].to_string();
+    }
+    module_path
+}
+
+fn parse_function_aliases(src: &str) -> HashMap<String, String> {
+    let mut aliases = HashMap::new();
+
+    for raw_line in src.lines() {
+        let line = raw_line.trim();
+        if !line.starts_with("from ") || !line.contains(" import ") {
+            continue;
+        }
+
+        let Some((_, imported)) = line.split_once(" import ") else { continue; };
+        for part in imported.split(',') {
+            let part = part.trim();
+            if part.is_empty() || part == "*" || part.starts_with('(') {
+                continue;
+            }
+
+            if let Some((original, alias)) = part.split_once(" as ") {
+                let original = original.trim();
+                let alias = alias.trim();
+                if !original.is_empty() && !alias.is_empty() {
+                    aliases.insert(alias.to_string(), original.to_string());
+                }
+            } else {
+                let name = part.trim();
+                if !name.is_empty() {
+                    aliases.insert(name.to_string(), name.to_string());
+                }
+            }
+        }
+    }
+
+    aliases
+}
 
 impl LanguageAdapter for PythonAdapter {
     fn language(&self) -> &'static str {
@@ -35,10 +78,7 @@ impl LanguageAdapter for PythonAdapter {
             (class_definition name: (identifier) @name body: (block) @body) @symbol
         "#;
 
-        let mut module_path = file.replace("/", ".").replace(".py", "");
-        if module_path.starts_with(".") {
-            module_path = module_path[1..].to_string();
-        }
+        let module_path = module_path_for_file(file);
 
         if let Ok(query) = Query::new(&self.tree_sitter_language(), query_str) {
             let mut cursor = QueryCursor::new();
@@ -108,6 +148,7 @@ impl LanguageAdapter for PythonAdapter {
 
     fn extract_calls(&self, tree: &Tree, src: &str, file: &str) -> Vec<Call> {
         let mut calls = Vec::new();
+        let aliases = parse_function_aliases(src);
         let query_str = r#"
             (call function: (_) @fn_node) @call
         "#;
@@ -125,7 +166,8 @@ impl LanguageAdapter for PythonAdapter {
 
                 if let (Some(f), Some(c)) = (fn_node, call_node) {
                     let full_fn_path = get_node_text(f, src).to_string();
-                    fn_name = full_fn_path.split(".").last().unwrap_or(&full_fn_path).to_string();
+                    let short_name = full_fn_path.split('.').last().unwrap_or(&full_fn_path).to_string();
+                    fn_name = aliases.get(&full_fn_path).or_else(|| aliases.get(&short_name)).cloned().unwrap_or(short_name);
                     range = Range {
                         start: c.start_byte(),
                         end: c.end_byte(),
@@ -144,16 +186,12 @@ impl LanguageAdapter for PythonAdapter {
                         current = parent;
                     }
                 }
-                
-                let mut module_path = file.replace("/", ".").replace(".py", "");
-                if module_path.starts_with(".") {
-                    module_path = module_path[1..].to_string();
-                }
-                
+
+                let module_path = module_path_for_file(file);
                 let caller_id = if !caller_name.is_empty() {
                     format!("{}.{}", module_path, caller_name)
                 } else {
-                    module_path // Module level call
+                    module_path
                 };
 
                 if !fn_name.is_empty() {
