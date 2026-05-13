@@ -14,7 +14,7 @@ impl LanguageAdapter for TypescriptAdapter {
     fn tree_sitter_language(&self) -> Language {
         tree_sitter_typescript::language_typescript()
     }
-    fn extensions(&self) -> &[&'static str] {
+    fn extensions(&self) -> &'static [&'static str] {
         &["ts", "tsx"]
     }
     fn base_confidence(&self) -> f32 {

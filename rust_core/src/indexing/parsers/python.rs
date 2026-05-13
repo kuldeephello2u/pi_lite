@@ -14,7 +14,7 @@ impl LanguageAdapter for PythonAdapter {
     fn tree_sitter_language(&self) -> Language {
         tree_sitter_python::language()
     }
-    fn extensions(&self) -> &[&'static str] {
+    fn extensions(&self) -> &'static [&'static str] {
         &["py"]
     }
     fn base_confidence(&self) -> f32 {

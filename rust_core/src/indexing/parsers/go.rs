@@ -14,7 +14,7 @@ impl LanguageAdapter for GoAdapter {
     fn tree_sitter_language(&self) -> Language {
         tree_sitter_go::language()
     }
-    fn extensions(&self) -> &[&'static str] {
+    fn extensions(&self) -> &'static [&'static str] {
         &["go"]
     }
     fn base_confidence(&self) -> f32 {

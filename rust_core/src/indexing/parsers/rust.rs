@@ -1,6 +1,10 @@
 use crate::indexing::parsers::{AdapterCapabilities, LanguageAdapter};
 use crate::ast_utils::get_node_text;
 use pi_shared::{
+    Call, CalleeRef, Contract, ContractId, ContractScope, Direction, Protocol, 
+    Cardinality, Channel, SchemaSource, InternalIRNode, Range, Symbol, SymbolKind, AuthorityState,
+    VerificationState,
+};
 use tree_sitter::{Language, Query, QueryCursor, Tree};
 
 pub struct RustAdapter;
@@ -12,7 +16,7 @@ impl LanguageAdapter for RustAdapter {
     fn tree_sitter_language(&self) -> Language {
         tree_sitter_rust::language()
     }
-    fn extensions(&self) -> &[&'static str] {
+    fn extensions(&self) -> &'static [&'static str] {
         &["rs"]
     }
     fn base_confidence(&self) -> f32 {

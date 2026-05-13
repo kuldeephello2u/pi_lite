@@ -25,7 +25,7 @@ pub struct AdapterDescriptor {
 pub trait LanguageAdapter: Send + Sync {
     fn language(&self) -> &'static str;
     fn tree_sitter_language(&self) -> Language;
-    fn extensions(&self) -> &[&'static str];
+    fn extensions(&self) -> &'static [&'static str];
     fn base_confidence(&self) -> f32;
     fn capabilities(&self) -> AdapterCapabilities;
 
@@ -143,7 +143,7 @@ impl AdapterManager {
     pub fn all_descriptors(&self) -> Vec<AdapterDescriptor> {
         let mut descriptors = self.enabled_descriptors();
         descriptors.extend(self.planned.iter().copied());
-        descriptors.sort_by(|a, b| a.language.cmp(b.language));
+        descriptors.sort_by_key(|d| d.language.to_lowercase());
         descriptors
     }
 
@@ -157,12 +157,6 @@ impl AdapterManager {
         extensions.dedup();
         extensions
     }
-}
-
-impl Default for AdapterManager {
-    fn default() -> Self {
-        Self::new()
-    }
 
     pub fn get_adapters_with_capability<F>(&self, filter: F) -> Vec<&dyn LanguageAdapter> 
     where F: Fn(&AdapterCapabilities) -> bool {
@@ -170,5 +164,11 @@ impl Default for AdapterManager {
             .filter(|a| filter(&a.capabilities()))
             .map(|a| a.as_ref())
             .collect()
+    }
+}
+
+impl Default for AdapterManager {
+    fn default() -> Self {
+        Self::new()
     }
 }
