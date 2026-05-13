@@ -11,14 +11,8 @@ impl GraphEngine {
             let file = File::create(&tmp_path).map_err(|e| e.to_string())?;
             let mut writer = BufWriter::new(file);
             
-            // Serialize the entire state
-            bincode::serialize_into(&mut writer, &(
-                &self.graph, 
-                &self.index,
-                &self.id_map,
-                &self.reverse_index,
-                &self.file_symbols
-            )).map_err(|e| e.to_string())?;
+            let envelope = self.snapshot_envelope();
+            bincode::serialize_into(&mut writer, &envelope).map_err(|e| e.to_string())?;
                 
             writer.get_mut().sync_all().map_err(|e| e.to_string())?;
         }
@@ -43,22 +37,8 @@ impl GraphEngine {
         let file = File::open(&path).map_err(|e| e.to_string())?;
         let reader = BufReader::new(file);
         
-        type SnapshotData = (
-            petgraph::stable_graph::StableGraph<u32, crate::graph::EdgeMetadata>,
-            std::collections::HashMap<u32, petgraph::stable_graph::NodeIndex>,
-            Vec<String>,
-            std::collections::HashMap<String, u32>,
-            std::collections::HashMap<String, Vec<petgraph::stable_graph::NodeIndex>>
-        );
-
-        let (graph, index, id_map, reverse_index, file_symbols): SnapshotData = 
-            bincode::deserialize_from(reader).map_err(|e| e.to_string())?;
-            
-        self.graph = graph;
-        self.index = index;
-        self.id_map = id_map;
-        self.reverse_index = reverse_index;
-        self.file_symbols = file_symbols;
+        let envelope = bincode::deserialize_from(reader).map_err(|e| e.to_string())?;
+        self.restore_from_envelope(envelope)?;
         
         Ok(())
     }

@@ -1,6 +1,11 @@
 use tree_sitter::Parser;
 use walkdir::WalkDir;
-use crate::graph::{GraphEngine, EdgeKind, EdgeMetadata};
+use std::path::Path;
+use crate::graph::{
+    GraphEngine,
+    EdgeKind,
+    EdgeMetadata,
+};
 use crate::indexing::parsers::AdapterManager;
 
 impl GraphEngine {
@@ -13,7 +18,19 @@ impl GraphEngine {
             if p.is_file() && GraphEngine::should_index(p) {
                 if let Some(adapter) = manager.get_adapter(p.to_str().unwrap_or("")) {
                     if let Ok(source) = std::fs::read_to_string(p) {
-                        self.index_source(&source, p.to_str().unwrap_or(""), adapter, &mut parser)?;
+                        let freshness = GraphEngine::compute_file_freshness(p, &source)?;
+                        let file_key = GraphEngine::canonical_file_key(p);
+
+                        if self.file_freshness.get(&file_key) == Some(&freshness) {
+                            continue;
+                        }
+
+                        self.index_source(
+                            &source,
+                            p.to_str().unwrap_or(""),
+                            adapter,
+                            &mut parser,
+                        )?;
                     }
                 }
             }
@@ -22,18 +39,20 @@ impl GraphEngine {
     }
 
     pub fn remove_file_nodes(&mut self, file_path: &str) {
-        if let Some(nodes) = self.file_symbols.remove(file_path) {
-            for idx in nodes {
-                if let Some(weight_id) = self.graph.node_weight(idx) {
-                    let w_id = *weight_id;
-                    if let Some(symbol_id) = self.id_map.get(w_id as usize) {
-                        self.reverse_index.remove(symbol_id);
+        let file_key = GraphEngine::canonical_file_key(Path::new(file_path));
+
+        if let Some(symbols) = self.file_symbols.remove(&file_key) {
+            for symbol_id in symbols {
+                if let Some(&u_id) = self.reverse_index.get(&symbol_id) {
+                    if let Some(node_idx) = self.index.remove(&u_id) {
+                        self.graph.remove_node(node_idx);
                     }
-                    self.index.remove(&w_id);
                 }
-                self.graph.remove_node(idx);
+                self.reverse_index.remove(&symbol_id);
             }
         }
+
+        self.file_freshness.remove(&file_key);
     }
 
     pub fn index_file(&mut self, file_path: &str) -> Result<(), String> {
@@ -42,35 +61,64 @@ impl GraphEngine {
         
         if let Some(adapter) = manager.get_adapter(file_path) {
             if let Ok(source) = std::fs::read_to_string(file_path) {
-                // Remove old state first
+                let freshness = GraphEngine::compute_file_freshness(Path::new(file_path), &source)?;
+                let file_key = GraphEngine::canonical_file_key(Path::new(file_path));
+
+                if self.file_freshness.get(&file_key) == Some(&freshness) {
+                    return Ok(());
+                }
+
+                // Remove old exact owned state first
                 self.remove_file_nodes(file_path);
-                self.index_source(&source, file_path, adapter, &mut parser)?;
+
+                self.index_source(
+                    &source,
+                    file_path,
+                    adapter,
+                    &mut parser,
+                )?;
             }
         }
         Ok(())
     }
 
-    pub fn index_source(&mut self, source: &str, file_path: &str, adapter: &dyn crate::indexing::parsers::LanguageAdapter, parser: &mut Parser) -> Result<(), String> {
+    pub fn index_source(
+        &mut self,
+        source: &str,
+        file_path: &str,
+        adapter: &dyn crate::indexing::parsers::LanguageAdapter,
+        parser: &mut Parser,
+    ) -> Result<(), String> {
         parser.set_language(&adapter.tree_sitter_language()).map_err(|e| e.to_string())?;
         let tree = parser.parse(source, None).ok_or("Failed to parse")?;
+
+        let file_key = GraphEngine::canonical_file_key(Path::new(file_path));
+        let freshness = GraphEngine::compute_file_freshness(Path::new(file_path), source)?;
         
         let symbols = adapter.extract_symbols(&tree, source, file_path);
         let calls = adapter.extract_calls(&tree, source, file_path);
 
-        let mut file_nodes = Vec::new();
+        let mut owned_symbols = Vec::new();
+
         for sym in symbols {
-            let node_idx = self.get_or_create_node(&sym.id);
-            file_nodes.push(node_idx);
+            owned_symbols.push(sym.id.clone());
+            let _node_idx = self.get_or_create_node(&sym.id);
         }
-        self.file_symbols.insert(file_path.to_string(), file_nodes);
 
         for call in calls {
             if let Some(callee_name) = call.callee.local_name {
                 let caller_idx = self.get_or_create_node(&call.caller);
                 let callee_idx = self.get_or_create_node(&callee_name);
-                self.graph.add_edge(caller_idx, callee_idx, EdgeMetadata::new(EdgeKind::Call, 1.0));
+                self.add_edge_dedup(
+                    caller_idx,
+                    callee_idx,
+                    EdgeMetadata::new(EdgeKind::Call, 1.0),
+                );
             }
         }
+
+        self.file_symbols.insert(file_key.clone(), owned_symbols);
+        self.file_freshness.insert(file_key, freshness);
 
         Ok(())
     }
