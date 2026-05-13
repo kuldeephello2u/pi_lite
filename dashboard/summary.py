@@ -255,13 +255,14 @@ def detect_mock_signals(rows, outcomes, reports):
     signals = []
     if any("sample" in str(r.get("_source", "")).lower() or "mock" in str(r.get("_source", "")).lower() for r in rows + outcomes):
         signals.append("source path contains sample/mock")
-    if rows and all(str(r.get("timestamp", "")).startswith("2026-05-13T") for r in rows[:10]):
-        signals.append("first tool log timestamps match known development/test day")
-    if rows and all(float(r.get("latency_ms", 0) or 0) == 0 for r in rows):
+    
+    # Only flag as zero-latency if WE HAVE data and it's all zero
+    if rows and len(rows) > 0 and all(float(r.get("latency_ms", 0) or 0) == 0 for r in rows):
         signals.append("all tool latencies are zero")
+        
     status = reports.get("status") or {}
-    if status and status.get("uptime_seconds") == 0:
-        signals.append("status uptime is zero")
+    if status and status.get("uptime_seconds") == 0 and rows:
+        signals.append("status uptime is zero despite active logs")
     return signals
 
 

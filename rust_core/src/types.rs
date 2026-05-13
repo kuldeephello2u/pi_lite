@@ -44,7 +44,7 @@ pub struct RpcError {
 pub struct ResponseMeta {
     pub instance_id: String,
     pub graph_version: u64,
-    pub execution_time_ms: u64,
+    pub execution_time_ms: f64,
     pub generation_id: String,
     pub deterministic: bool,
 }

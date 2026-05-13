@@ -124,7 +124,7 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
         _ => (None, Some(format!("Unknown method: {}", req.method))),
     };
 
-    let elapsed_ms = start_time.elapsed().as_millis() as u64;
+    let elapsed_ms = start_time.elapsed().as_secs_f64() * 1000.0;
 
     let (status, rpc_error) = match err_val {
         Some(e) => ("error".to_string(), Some(RpcError { code: "ENGINE_ERROR".into(), message: e, details: None })),
@@ -155,7 +155,7 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
     response
 }
 
-async fn log_mcp_call(state: &Arc<ServerState>, req: &Request, res: &Response, latency_ms: u64) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn log_mcp_call(state: &Arc<ServerState>, req: &Request, res: &Response, latency_ms: f64) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let logs_dir = std::path::Path::new(&state.data_dir).join("logs").join("current");
     let _ = std::fs::create_dir_all(&logs_dir);
     let log_path = logs_dir.join("mcp_tools.jsonl");
