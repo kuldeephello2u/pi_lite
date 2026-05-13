@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -13,9 +15,13 @@ STATIC = HERE / "static"
 
 class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
-        if self.path == "/api/export":
+        parsed_url = urllib.parse.urlparse(self.path)
+        query_params = urllib.parse.parse_qs(parsed_url.query)
+        root_param = query_params.get("root", [None])[0]
+
+        if parsed_url.path == "/api/export":
             from export_bundle import create_bundle
-            zip_path = create_bundle()
+            zip_path = create_bundle(root_path=root_param)
             
             with open(zip_path, "rb") as f:
                 payload = f.read()
@@ -28,8 +34,8 @@ class Handler(SimpleHTTPRequestHandler):
             self.wfile.write(payload)
             return
 
-        if self.path.startswith("/api/summary"):
-            payload = json.dumps(build_summary(), indent=2, sort_keys=True).encode("utf-8")
+        if parsed_url.path.startswith("/api/summary"):
+            payload = json.dumps(build_summary(root_path=root_param), indent=2, sort_keys=True).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
@@ -37,17 +43,19 @@ class Handler(SimpleHTTPRequestHandler):
             self.wfile.write(payload)
             return
 
-        if self.path == "/":
+        if parsed_url.path == "/":
             self.path = "/index.html"
 
         return super().do_GET()
 
     def translate_path(self, path):
-        return str(STATIC / path.lstrip("/"))
+        # Strip query params for static file translation
+        clean_path = urllib.parse.urlparse(path).path
+        return str(STATIC / clean_path.lstrip("/"))
 
 
 if __name__ == "__main__":
-    host = "127.0.0.1"
-    port = 8765
+    host = os.environ.get("PI_LITE_DASHBOARD_HOST", "127.0.0.1")
+    port = int(os.environ.get("PI_LITE_DASHBOARD_PORT", 8002))
     print(f"Pi Lite dashboard running at http://{host}:{port}")
     ThreadingHTTPServer((host, port), Handler).serve_forever()

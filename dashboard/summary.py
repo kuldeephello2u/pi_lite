@@ -7,32 +7,36 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT = Path.cwd()
-BASE = ROOT / ".pi_lite"
+import os
+from pathlib import Path
 
-LOGS = [
-    BASE / "logs" / "current" / "mcp_tools.jsonl",
-    BASE / "logs" / "mcp_tools.jsonl",
-    BASE / "reports" / "mcp_tools.jsonl",
-]
+# Configuration
+DEFAULT_ROOT = Path(os.environ.get("PI_LITE_TARGET_ROOT", os.environ.get("PI_LITE_ROOT", os.getcwd())))
 
-OUTCOMES = [
-    BASE / "logs" / "current" / "agent_outcomes.jsonl",
-    BASE / "logs" / "agent_outcomes.jsonl",
-    BASE / "reports" / "agent_outcomes.jsonl",
-]
-
-REPORTS = {
-    "status": [BASE / "reports" / "latest_status.json"],
-    "benchmark": [
-        BASE / "reports" / "latest_benchmark.json",
-        BASE / "reports" / "benchmark_latest.json",
-    ],
-    "verification": [
-        BASE / "reports" / "verification_report.json",
-        BASE / "reports" / "latest_verification.json",
-    ],
-}
+def get_paths(root_path: Path):
+    base = root_path / ".pi_lite"
+    logs = [
+        base / "logs" / "current" / "mcp_tools.jsonl",
+        base / "logs" / "mcp_tools.jsonl",
+        base / "reports" / "mcp_tools.jsonl",
+    ]
+    outcomes = [
+        base / "logs" / "current" / "agent_outcomes.jsonl",
+        base / "logs" / "agent_outcomes.jsonl",
+        base / "reports" / "agent_outcomes.jsonl",
+    ]
+    reports = {
+        "status": [base / "reports" / "latest_status.json"],
+        "benchmark": [
+            base / "reports" / "latest_benchmark.json",
+            base / "reports" / "benchmark_latest.json",
+        ],
+        "verification": [
+            base / "reports" / "verification_report.json",
+            base / "reports" / "latest_verification.json",
+        ],
+    }
+    return base, logs, outcomes, reports
 
 
 def read_json(path: Path):
@@ -119,10 +123,10 @@ def effectiveness(calls, failures, retries, avg_latency, abandoned, used, edits)
     return "usage only; outcome signal missing"
 
 
-def load_outcomes():
+def load_outcomes(outcome_paths):
     rows = []
     sources = []
-    for path in OUTCOMES:
+    for path in outcome_paths:
         data = read_jsonl(path)
         if data:
             rows.extend(data)
@@ -266,11 +270,11 @@ def detect_mock_signals(rows, outcomes, reports):
     return signals
 
 
-def build_provenance(rows, outcomes, sources, outcome_sources, reports):
+def build_provenance(base_dir, rows, outcomes, sources, outcome_sources, reports):
     report_sources = {name: data.get("_path") if isinstance(data, dict) else None for name, data in reports.items()}
     mock_signals = detect_mock_signals(rows, outcomes, reports)
     return {
-        "base_dir": str(BASE),
+        "base_dir": str(base_dir),
         "tool_log_sources": sources,
         "outcome_sources": outcome_sources,
         "report_sources": report_sources,
@@ -281,21 +285,24 @@ def build_provenance(rows, outcomes, sources, outcome_sources, reports):
     }
 
 
-def build_summary():
+def build_summary(root_path: str | None = None):
+    root = Path(root_path or DEFAULT_ROOT).resolve()
+    base, log_paths, outcome_paths, report_paths = get_paths(root)
+
     rows = []
     sources = []
 
-    for path in LOGS:
+    for path in log_paths:
         data = read_jsonl(path)
         if data:
             rows.extend(data)
             sources.append(str(path))
 
-    outcomes, outcome_sources = load_outcomes()
-    reports = {name: first_json(paths) for name, paths in REPORTS.items()}
+    outcomes, outcome_sources = load_outcomes(outcome_paths)
+    reports = {name: first_json(paths) for name, paths in report_paths.items()}
     rows, outcome_counts = correlate_outcomes(rows, outcomes)
     tools = summarize_tools(rows)
-    provenance = build_provenance(rows, outcomes, sources, outcome_sources, reports)
+    provenance = build_provenance(base, rows, outcomes, sources, outcome_sources, reports)
 
     warnings = []
 
@@ -315,8 +322,15 @@ def build_summary():
         if tool["effectiveness_signal"].startswith("needs attention"):
             warnings.append(f"{tool['tool']}: {tool['effectiveness_signal']}")
 
+    # Extract context from latest report if available
+    context = None
+    status = reports.get("status")
+    if status and isinstance(status, dict):
+        context = status.get("context")
+
     return {
-        "root": str(ROOT),
+        "root": str(root),
+        "context": context,
         "sources": sources,
         "outcome_sources": outcome_sources,
         "provenance": provenance,

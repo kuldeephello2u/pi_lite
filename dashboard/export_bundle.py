@@ -1,42 +1,48 @@
 #!/usr/bin/env python3
 import json
+import shutil
+import tempfile
 import zipfile
-import os
 from pathlib import Path
-from datetime import datetime
+import os
 
-def create_bundle(base_dir=".pi_lite", output_dir=None):
-    base = Path(base_dir)
-    if output_dir is None:
-        output_dir = base / "exports"
+def create_bundle(root_path: str | None = None):
+    from summary import DEFAULT_ROOT
+    root = Path(root_path or DEFAULT_ROOT).resolve()
+    base = root / ".pi_lite"
     
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    # Create temp workspace
+    tmp_dir = Path(tempfile.mkdtemp())
+    bundle_dir = tmp_dir / "pi_lite_bundle"
+    bundle_dir.mkdir()
     
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    zip_path = output_dir / f"pi_lite_bundle_{timestamp}.zip"
-    
-    files_to_include = [
-        base / "reports" / "latest_status.json",
-        base / "reports" / "latest_benchmark.json",
-        base / "reports" / "verification_report.json",
-        base / "logs" / "current" / "mcp_tools.jsonl",
-        base / "logs" / "current" / "agent_outcomes.jsonl",
-    ]
-    
-    # Also include the dynamic summary
+    # Copy telemetry data
+    if base.exists():
+        for item in ["logs", "reports", "snapshots"]:
+            src = base / item
+            if src.exists():
+                if src.is_dir():
+                    shutil.copytree(src, bundle_dir / item, dirs_exist_ok=True)
+                else:
+                    shutil.copy2(src, bundle_dir / item)
+                    
+    # Generate a fresh summary
     from summary import build_summary
-    summary_data = build_summary()
+    summary = build_summary(str(root))
+    (bundle_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for p in files_to_include:
-            if p.exists():
-                zf.write(p, arcname=p.relative_to(base.parent if base.parent != base else base))
-        
-        zf.writestr("dashboard_summary.json", json.dumps(summary_data, indent=2))
-        
+    # Create zip
+    zip_name = f"pi_lite_diagnostic_{summary.get('context', {}).get('project_name', 'unknown')}.zip"
+    zip_path = Path(tempfile.gettempdir()) / zip_name
+    
+    with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
+        for file in bundle_dir.rglob("*"):
+            if file.is_file():
+                zipf.write(file, file.relative_to(bundle_dir))
+                
+    shutil.rmtree(tmp_dir)
     return zip_path
 
 if __name__ == "__main__":
     path = create_bundle()
-    print(json.dumps({"bundle_created": str(path)}))
+    print(f"Bundle created: {path}")

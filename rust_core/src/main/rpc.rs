@@ -166,8 +166,9 @@ async fn log_mcp_call(state: &Arc<ServerState>, req: &Request, res: &Response, l
         "latency_ms": latency_ms,
         "success": res.status == "ok",
         "result_size_bytes": serde_json::to_vec(&res.result).unwrap_or_default().len(),
-        "abandoned": false, // Placeholder for future use
-        "followed_by_edit": false, // Placeholder for future use
+        "context": state.telemetry,
+        "abandoned": false,
+        "followed_by_edit": false,
         "used_by_agent": true
     });
 
@@ -201,6 +202,7 @@ async fn export_status(state: &Arc<ServerState>) -> Result<(), Box<dyn std::erro
         "impact_cache": tele.impact_cache,
         "watcher": tele.watcher,
         "invalidation": engine.invalidation,
+        "context": state.telemetry,
         "security_topology": {
             "source_count": engine.security.nodes.values().filter(|n| n.kind == pi_core_lite::graph::security_topology::SecurityNodeKind::Source).count(),
             "sink_count": engine.security.nodes.values().filter(|n| n.kind == pi_core_lite::graph::security_topology::SecurityNodeKind::Sink).count(),
