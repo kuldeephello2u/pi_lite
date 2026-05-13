@@ -23,7 +23,7 @@ impl GraphEngine {
                     Direction::Outgoing => e.target(),
                     Direction::Incoming => e.source(),
                 };
-                self.graph.node_weight(neighbor_idx).cloned()
+                self.resolve_node(neighbor_idx)
             })
             .collect()
     }

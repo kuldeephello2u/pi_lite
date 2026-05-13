@@ -1,4 +1,4 @@
-use crate::graph::GraphEngine;
+use crate::graph::{GraphEngine, GraphSnapshotEnvelope};
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
 
@@ -11,8 +11,8 @@ impl GraphEngine {
             let file = File::create(&tmp_path).map_err(|e| e.to_string())?;
             let mut writer = BufWriter::new(file);
             
-            // Serialize both the graph and the index
-            bincode::serialize_into(&mut writer, &(&self.graph, &self.index))
+            let envelope = self.snapshot_envelope();
+            bincode::serialize_into(&mut writer, &envelope)
                 .map_err(|e| e.to_string())?;
                 
             writer.get_mut().sync_all().map_err(|e| e.to_string())?;
@@ -33,11 +33,10 @@ impl GraphEngine {
         let file = File::open(&path).map_err(|e| e.to_string())?;
         let reader = BufReader::new(file);
         
-        let (graph, index): (petgraph::stable_graph::StableGraph<String, crate::graph::EdgeMetadata>, std::collections::HashMap<String, petgraph::stable_graph::NodeIndex>) = 
+        let envelope: GraphSnapshotEnvelope = 
             bincode::deserialize_from(reader).map_err(|e| e.to_string())?;
             
-        self.graph = graph;
-        self.index = index;
+        self.restore_from_envelope(envelope)?;
         
         Ok(())
     }
