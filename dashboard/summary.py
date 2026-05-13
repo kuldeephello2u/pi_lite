@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import statistics
 from collections import Counter, defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path.cwd()
@@ -13,6 +14,12 @@ LOGS = [
     BASE / "logs" / "current" / "mcp_tools.jsonl",
     BASE / "logs" / "mcp_tools.jsonl",
     BASE / "reports" / "mcp_tools.jsonl",
+]
+
+OUTCOMES = [
+    BASE / "logs" / "current" / "agent_outcomes.jsonl",
+    BASE / "logs" / "agent_outcomes.jsonl",
+    BASE / "reports" / "agent_outcomes.jsonl",
 ]
 
 REPORTS = {
@@ -60,11 +67,22 @@ def read_jsonl(path: Path):
             row = json.loads(line)
             if isinstance(row, dict):
                 row["_line"] = line_no
+                row["_source"] = str(path)
                 rows.append(row)
         except json.JSONDecodeError:
-            rows.append({"_line": line_no, "parse_error": True})
+            rows.append({"_line": line_no, "_source": str(path), "parse_error": True})
 
     return rows
+
+
+def parse_ts(value):
+    if not value:
+        return None
+    try:
+        text = str(value).replace("Z", "+00:00")
+        return datetime.fromisoformat(text).astimezone(timezone.utc)
+    except Exception:
+        return None
 
 
 def percentile(values, pct):
@@ -89,6 +107,62 @@ def effectiveness(calls, failures, retries, avg_latency, abandoned, used, edits)
     if used or edits:
         return "useful signal observed"
     return "usage only; outcome signal missing"
+
+
+def load_outcomes():
+    rows = []
+    sources = []
+    for path in OUTCOMES:
+        data = read_jsonl(path)
+        if data:
+            rows.extend(data)
+            sources.append(str(path))
+    rows.sort(key=lambda r: str(r.get("timestamp", "")))
+    return rows, sources
+
+
+def outcome_applies(call, outcome):
+    call_id = call.get("call_id") or call.get("id")
+    outcome_call_id = outcome.get("call_id") or outcome.get("mcp_call_id")
+    if call_id and outcome_call_id and str(call_id) == str(outcome_call_id):
+        return True
+
+    tool = str(call.get("tool") or call.get("name") or "")
+    outcome_tool = outcome.get("tool")
+    if outcome_tool and str(outcome_tool) != tool:
+        return False
+
+    call_ts = parse_ts(call.get("timestamp"))
+    outcome_ts = parse_ts(outcome.get("timestamp"))
+    if call_ts and outcome_ts:
+        delta = (outcome_ts - call_ts).total_seconds()
+        return 0 <= delta <= int(outcome.get("window_seconds", 900))
+
+    return False
+
+
+def correlate_outcomes(calls, outcomes):
+    enriched = []
+    outcome_counts = Counter()
+    for call in calls:
+        row = dict(call)
+        matches = [o for o in outcomes if outcome_applies(call, o)]
+        for outcome in matches:
+            kind = str(outcome.get("event") or outcome.get("outcome") or "used")
+            outcome_counts[kind] += 1
+            if kind in {"used", "used_by_agent", "referenced"}:
+                row["used_by_agent"] = True
+            elif kind in {"edit", "followed_by_edit", "patch", "commit"}:
+                row["followed_by_edit"] = True
+                row["used_by_agent"] = True
+            elif kind in {"abandoned", "ignored", "not_used"}:
+                row["abandoned"] = True
+            elif kind in {"failed_task", "misleading"}:
+                row["abandoned"] = True
+                row["outcome_failure"] = True
+        row["outcome_count"] = len(matches)
+        enriched.append(row)
+    return enriched, dict(outcome_counts)
 
 
 def summarize_tools(rows):
@@ -139,6 +213,7 @@ def summarize_tools(rows):
             "avg_latency_ms": round(avg, 3),
             "p95_latency_ms": round(percentile(vals, 95), 3),
             "abandoned": abandoned[tool],
+            "abandonment_rate": round(abandoned[tool] / count, 4),
             "used_followups": used[tool],
             "edit_followups": edits[tool],
             "effectiveness_signal": effectiveness(
@@ -168,6 +243,9 @@ def build_summary():
             rows.extend(data)
             sources.append(str(path))
 
+    outcomes, outcome_sources = load_outcomes()
+    rows, outcome_counts = correlate_outcomes(rows, outcomes)
+
     reports = {name: first_json(paths) for name, paths in REPORTS.items()}
     tools = summarize_tools(rows)
 
@@ -179,6 +257,9 @@ def build_summary():
     if tools["total_calls"] == 0:
         warnings.append("No tool-call activity recorded.")
 
+    if sources and not outcome_sources:
+        warnings.append("No agent outcome logs found. Tool usefulness is based on usage only, not edit/abandonment outcomes.")
+
     for tool in tools["tools"]:
         if tool["effectiveness_signal"].startswith("needs attention"):
             warnings.append(f"{tool['tool']}: {tool['effectiveness_signal']}")
@@ -186,13 +267,18 @@ def build_summary():
     return {
         "root": str(ROOT),
         "sources": sources,
+        "outcome_sources": outcome_sources,
+        "outcomes": {
+            "total": len(outcomes),
+            "counts": outcome_counts,
+        },
         "reports": reports,
         "tool_usage": tools,
         "recent": rows[-100:],
+        "recent_outcomes": outcomes[-100:],
         "warnings": warnings,
     }
 
 
 if __name__ == "__main__":
-    import sys
     print(json.dumps(build_summary(), indent=2, sort_keys=True))
