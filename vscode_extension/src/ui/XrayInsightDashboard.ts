@@ -96,7 +96,7 @@ export class XrayInsightDashboard {
         }
         .grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
             gap: 12px;
         }
         .card {
@@ -126,16 +126,48 @@ export class XrayInsightDashboard {
         .risk-high { color: var(--red); }
         .risk-unknown { color: var(--muted); }
         .service {
-            display: flex;
-            justify-content: space-between;
+            display: grid;
+            grid-template-columns: 1fr auto;
             gap: 12px;
-            padding: 8px 0;
+            padding: 10px 0;
             border-bottom: 1px solid var(--border);
             font-size: 13px;
+        }
+        .service-name {
+            font-weight: 700;
         }
         .deps {
             color: var(--muted);
             text-align: right;
+            font-variant-numeric: tabular-nums;
+        }
+        .pill-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-top: 6px;
+        }
+        .pill {
+            border: 1px solid var(--border);
+            border-radius: 999px;
+            color: var(--muted);
+            padding: 2px 8px;
+            font-size: 11px;
+        }
+        .signals {
+            margin-top: 12px;
+        }
+        .signal {
+            display: flex;
+            justify-content: space-between;
+            gap: 12px;
+            border-top: 1px solid var(--border);
+            padding: 8px 0;
+            font-size: 13px;
+        }
+        .signal-kind {
+            color: var(--blue);
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
         }
         .error {
             color: var(--red);
@@ -160,6 +192,14 @@ export class XrayInsightDashboard {
             <div id="services-count" class="value">--</div>
         </div>
         <div class="card">
+            <div class="label">Routes</div>
+            <div id="routes-count" class="value">--</div>
+        </div>
+        <div class="card">
+            <div class="label">Topics</div>
+            <div id="topics-count" class="value">--</div>
+        </div>
+        <div class="card">
             <div class="label">Risk</div>
             <div id="risk" class="value">--</div>
         </div>
@@ -167,6 +207,10 @@ export class XrayInsightDashboard {
     <div class="card" style="margin-top: 12px;">
         <div class="label">Service Topology</div>
         <div id="service-list"></div>
+    </div>
+    <div class="card signals">
+        <div class="label">Architecture Signals</div>
+        <div id="signals-list"></div>
     </div>
 
     <script>
@@ -186,6 +230,17 @@ export class XrayInsightDashboard {
                 if (typeof obj[key] === 'number') return obj[key];
             }
             return undefined;
+        }
+
+        function escapeHtml(value) {
+            return String(value ?? '').replace(/[&<>'"]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[ch]));
+        }
+
+        function countFor(items, service, extraFields) {
+            return items.filter(item => {
+                const fields = [item.service, item.file, ...(extraFields || []).map(key => item[key])];
+                return fields.some(field => String(field || '').toLowerCase().includes(service.toLowerCase()));
+            }).length;
         }
 
         window.addEventListener('message', event => {
@@ -210,6 +265,11 @@ export class XrayInsightDashboard {
             const nodes = pickNumber(graph, ['nodes', 'node_count', 'graph_nodes']) ?? pickNumber(status, ['graph_nodes', 'node_count']) ?? '--';
             const edges = pickNumber(graph, ['edges', 'edge_count', 'graph_edges']) ?? pickNumber(status, ['graph_edges', 'edge_count']) ?? '--';
             const services = topology.services || architecture.topology?.services || [];
+            const routes = topology.http_routes || [];
+            const rpcs = topology.proto_rpcs || [];
+            const topics = topology.topics || [];
+            const deployments = topology.deployments || [];
+            const signals = architecture.signals || [];
             const risk = architectureEnvelope.insight?.risk || statusEnvelope.insight?.risk || 'unknown';
             const summaryText = architectureEnvelope.summary || statusEnvelope.summary || 'X-ray runtime connected.';
 
@@ -218,27 +278,40 @@ export class XrayInsightDashboard {
             document.getElementById('nodes').textContent = nodes;
             document.getElementById('edges').textContent = edges;
             document.getElementById('services-count').textContent = count(services);
+            document.getElementById('routes-count').textContent = count(routes) + count(rpcs);
+            document.getElementById('topics-count').textContent = count(topics);
             const riskEl = document.getElementById('risk');
             riskEl.textContent = String(risk).toUpperCase();
             riskEl.className = 'value risk-' + risk;
 
-            const routes = topology.http_routes || [];
-            const rpcs = topology.proto_rpcs || [];
-            const topics = topology.topics || [];
-            const deployments = topology.deployments || [];
             const list = document.getElementById('service-list');
             const names = Array.isArray(services) ? services.slice().sort() : Object.keys(services).sort();
             if (!names.length) {
                 list.innerHTML = '<div class="service"><span>No service topology detected yet.</span><span class="deps">Indexing may still be in progress.</span></div>';
-                return;
+            } else {
+                list.innerHTML = names.map(name => {
+                    const routeCount = countFor(routes, name, ['path']);
+                    const rpcCount = countFor(rpcs, name, ['rpc']);
+                    const topicCount = countFor(topics, name, ['topic']);
+                    const deployCount = countFor(deployments, name, ['name']);
+                    const total = routeCount + rpcCount + topicCount + deployCount;
+                    return '<div class="service"><div><div class="service-name">' + escapeHtml(name) + '</div><div class="pill-row">'
+                        + '<span class="pill">HTTP ' + routeCount + '</span>'
+                        + '<span class="pill">RPC ' + rpcCount + '</span>'
+                        + '<span class="pill">Topics ' + topicCount + '</span>'
+                        + '<span class="pill">Deploy ' + deployCount + '</span>'
+                        + '</div></div><span class="deps">' + total + ' objects</span></div>';
+                }).join('');
             }
-            list.innerHTML = names.map(name => {
-                const related = routes.filter(r => String(r.file || '').includes(name)).length
-                    + rpcs.filter(r => String(r.file || '').includes(name) || String(r.service || '').includes(name)).length
-                    + topics.filter(t => String(t.file || '').includes(name)).length
-                    + deployments.filter(d => String(d.file || '').includes(name) || String(d.name || '').includes(name)).length;
-                return '<div class="service"><span>' + name + '</span><span class="deps">' + related + ' topology objects</span></div>';
-            }).join('');
+
+            const signalsList = document.getElementById('signals-list');
+            if (!signals.length) {
+                signalsList.innerHTML = '<div class="service"><span>No architecture signals detected.</span><span class="deps">Stable</span></div>';
+            } else {
+                signalsList.innerHTML = signals.map(signal => {
+                    return '<div class="signal"><span><span class="signal-kind">' + escapeHtml(signal.kind || 'signal') + '</span> — ' + escapeHtml(signal.message || '') + '</span><span class="risk-' + escapeHtml(signal.severity || 'unknown') + '">' + escapeHtml(signal.severity || 'unknown') + '</span></div>';
+                }).join('');
+            }
         });
     </script>
 </body>
