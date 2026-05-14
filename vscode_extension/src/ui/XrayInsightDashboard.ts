@@ -38,15 +38,17 @@ export class XrayInsightDashboard {
         const refresh = async () => {
             if (!this._panel) return;
             try {
-                const [xray, services] = await Promise.all([
-                    this._client.request('get_codebase_xray', {}),
-                    this._client.request('map_service_dependencies', {})
+                const [status, architecture, topology] = await Promise.all([
+                    this._client.request('status', {}),
+                    this._client.request('check_architecture', {}),
+                    this._client.request('scan_topology', {})
                 ]);
 
                 this._panel.webview.postMessage({
                     type: 'UPDATE_XRAY',
-                    xray,
-                    services
+                    status,
+                    architecture,
+                    topology
                 });
             } catch (e) {
                 this._panel?.webview.postMessage({
@@ -122,6 +124,7 @@ export class XrayInsightDashboard {
         .risk-low { color: var(--green); }
         .risk-medium { color: var(--orange); }
         .risk-high { color: var(--red); }
+        .risk-unknown { color: var(--muted); }
         .service {
             display: flex;
             justify-content: space-between;
@@ -153,7 +156,7 @@ export class XrayInsightDashboard {
             <div id="edges" class="value">--</div>
         </div>
         <div class="card">
-            <div class="label">Service Groups</div>
+            <div class="label">Services</div>
             <div id="services-count" class="value">--</div>
         </div>
         <div class="card">
@@ -162,11 +165,29 @@ export class XrayInsightDashboard {
         </div>
     </div>
     <div class="card" style="margin-top: 12px;">
-        <div class="label">Service Dependencies</div>
+        <div class="label">Service Topology</div>
         <div id="service-list"></div>
     </div>
 
     <script>
+        function unwrap(value) {
+            return value && value.data !== undefined ? value.data : value || {};
+        }
+
+        function count(value) {
+            if (Array.isArray(value)) return value.length;
+            if (value && typeof value === 'object') return Object.keys(value).length;
+            if (typeof value === 'number') return value;
+            return 0;
+        }
+
+        function pickNumber(obj, keys) {
+            for (const key of keys) {
+                if (typeof obj[key] === 'number') return obj[key];
+            }
+            return undefined;
+        }
+
         window.addEventListener('message', event => {
             const message = event.data;
             if (message.type === 'UPDATE_ERROR') {
@@ -177,31 +198,46 @@ export class XrayInsightDashboard {
             }
             if (message.type !== 'UPDATE_XRAY') return;
 
-            const xray = message.xray || {};
-            const services = message.services || {};
-            const graphData = xray.data || {};
-            const serviceData = services.data || {};
-            const risk = xray.insight?.risk || 'low';
+            const statusEnvelope = message.status || {};
+            const architectureEnvelope = message.architecture || {};
+            const topologyEnvelope = message.topology || {};
+
+            const status = unwrap(statusEnvelope);
+            const architecture = unwrap(architectureEnvelope);
+            const topology = unwrap(topologyEnvelope);
+
+            const graph = architecture.graph || status.graph || {};
+            const nodes = pickNumber(graph, ['nodes', 'node_count', 'graph_nodes']) ?? pickNumber(status, ['graph_nodes', 'node_count']) ?? '--';
+            const edges = pickNumber(graph, ['edges', 'edge_count', 'graph_edges']) ?? pickNumber(status, ['graph_edges', 'edge_count']) ?? '--';
+            const services = topology.services || architecture.topology?.services || [];
+            const risk = architectureEnvelope.insight?.risk || statusEnvelope.insight?.risk || 'unknown';
+            const summaryText = architectureEnvelope.summary || statusEnvelope.summary || 'X-ray runtime connected.';
 
             document.getElementById('summary').className = 'summary';
-            document.getElementById('summary').textContent = xray.summary || 'No summary available.';
-            document.getElementById('nodes').textContent = graphData.node_count ?? '--';
-            document.getElementById('edges').textContent = graphData.edge_count ?? '--';
-            document.getElementById('services-count').textContent = Object.keys(serviceData.services || {}).length;
+            document.getElementById('summary').textContent = summaryText;
+            document.getElementById('nodes').textContent = nodes;
+            document.getElementById('edges').textContent = edges;
+            document.getElementById('services-count').textContent = count(services);
             const riskEl = document.getElementById('risk');
-            riskEl.textContent = risk.toUpperCase();
+            riskEl.textContent = String(risk).toUpperCase();
             riskEl.className = 'value risk-' + risk;
 
-            const graph = serviceData.graph || {};
+            const routes = topology.http_routes || [];
+            const rpcs = topology.proto_rpcs || [];
+            const topics = topology.topics || [];
+            const deployments = topology.deployments || [];
             const list = document.getElementById('service-list');
-            const names = Object.keys(graph).sort();
+            const names = Array.isArray(services) ? services.slice().sort() : Object.keys(services).sort();
             if (!names.length) {
-                list.innerHTML = '<div class="service"><span>No service edges detected yet.</span><span class="deps">Indexing may still be in progress.</span></div>';
+                list.innerHTML = '<div class="service"><span>No service topology detected yet.</span><span class="deps">Indexing may still be in progress.</span></div>';
                 return;
             }
             list.innerHTML = names.map(name => {
-                const deps = graph[name] || [];
-                return '<div class="service"><span>' + name + '</span><span class="deps">' + (deps.length ? deps.join(', ') : 'no outgoing deps') + '</span></div>';
+                const related = routes.filter(r => String(r.file || '').includes(name)).length
+                    + rpcs.filter(r => String(r.file || '').includes(name) || String(r.service || '').includes(name)).length
+                    + topics.filter(t => String(t.file || '').includes(name)).length
+                    + deployments.filter(d => String(d.file || '').includes(name) || String(d.name || '').includes(name)).length;
+                return '<div class="service"><span>' + name + '</span><span class="deps">' + related + ' topology objects</span></div>';
             }).join('');
         });
     </script>
