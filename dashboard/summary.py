@@ -41,6 +41,7 @@ TOOL_LATENCY_THRESHOLDS_MS = {
 }
 DEFAULT_LATENCY_THRESHOLD_MS = 250
 HOT_PATH_TOOLS = {"perceive", "evaluate", "simulate", "set_branch", "record_outcome"}
+MIN_RATE_WARNING_CALLS = 5
 
 def get_telemetry_logs():
     paths = list(LOGS)
@@ -150,13 +151,20 @@ def effectiveness(tool, calls, failures, retries, avg_latency, abandoned, used, 
     retry_rate = retries / calls
     abandon_rate = abandoned / calls
     latency_threshold = latency_threshold_for(tool)
+    enough_samples = calls >= MIN_RATE_WARNING_CALLS
 
-    if failure_rate > 0.10:
+    if enough_samples and failure_rate > 0.10:
         return "needs attention: high failure rate"
-    if tool in HOT_PATH_TOOLS and retry_rate > 0.25:
+    if failures:
+        return "early signal: failure observed"
+    if tool in HOT_PATH_TOOLS and enough_samples and retry_rate > 0.25:
         return "needs attention: high retry loop"
-    if abandon_rate > 0.25:
+    if tool in HOT_PATH_TOOLS and retries:
+        return "early signal: retry observed"
+    if enough_samples and abandon_rate > 0.25:
         return "needs attention: abandoned often"
+    if abandoned:
+        return "early signal: abandonment observed"
     if avg_latency > latency_threshold:
         return f"needs attention: slow over {latency_threshold}ms budget"
     if used or edits:
