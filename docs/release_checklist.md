@@ -19,8 +19,8 @@ python3 scripts/check_architecture_invariants.py
 - [ ] Rust workspace checks pass:
 
 ```bash
-cargo check --workspace
-cargo test --workspace
+cargo check --manifest-path rust_core/Cargo.toml --workspace
+cargo test --manifest-path rust_core/Cargo.toml --workspace
 ```
 
 - [ ] Python syntax checks pass:

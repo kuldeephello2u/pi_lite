@@ -11,8 +11,8 @@ echo "\n[1/5] Advisory architecture invariants"
 python3 scripts/check_architecture_invariants.py
 
 echo "\n[2/5] Rust workspace"
-cargo check --workspace
-cargo test --workspace
+cargo check --manifest-path rust_core/Cargo.toml --workspace
+cargo test --manifest-path rust_core/Cargo.toml --workspace
 
 echo "\n[3/5] Python syntax"
 python3 -m py_compile \
