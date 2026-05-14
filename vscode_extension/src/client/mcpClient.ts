@@ -426,10 +426,6 @@ export class MCPClient {
     }
   }
 
-  async getSignalHistory(): Promise<any[]> {
-    return [];
-  }
-
   async simulate(file: string, content: string) {
     if (this.socketClient && this.socketClient.isConnected()) {
       try {
@@ -453,25 +449,6 @@ export class MCPClient {
       timestamp_ms: Date.now()
     });
   }
-
-  async simulateAction(action: any) { 
-    if (this.socketClient && this.socketClient.isConnected()) {
-        try {
-            return await this.socketClient.call('simulate', { 
-                action, 
-                timestamp_ms: Date.now() 
-            });
-        } catch (e) {
-            console.warn(`[PI_LITE] Direct simulateAction failed: ${e}`);
-        }
-    }
-    
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        return { status: "offline", reason: "Simulation offline (advisory mode)" };
-    }
-
-    return this.request('simulate', { action, timestamp_ms: Date.now() }); 
-  }
   
   async setBranch(branchName: string) {
     if (this.socketClient && this.socketClient.isConnected()) {
@@ -488,10 +465,6 @@ export class MCPClient {
     }
 
     return this.request('set_branch', { branch: branchName });
-  }
-
-  async simulateStructuralChange(_proposal: any) {
-    return { success: true, signals: [] };
   }
 
   async shutdownServer(reason: string = "ide_deactivate") {
