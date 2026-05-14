@@ -3,7 +3,6 @@ import json
 import logging
 import os
 import struct
-import time
 from typing import Optional, Any, Dict
 
 logger = logging.getLogger('pi_lite_rpc')
