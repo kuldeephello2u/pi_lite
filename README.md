@@ -15,7 +15,7 @@ bash scripts/smoke_release.sh
 Start Pi Lite against a target repository:
 
 ```bash
-cargo build --workspace
+cargo build --manifest-path rust_core/Cargo.toml --workspace
 bash pi_lite_start.sh --root /path/to/repo
 ```
 
@@ -27,12 +27,22 @@ MCP SSE:    http://localhost:8000/sse
 Socket:     ~/.pi_lite/active_rpc.sock
 ```
 
+## Agent Context
+
+Antigravity and other AI agents should read these files before changing code:
+
+- `AGENTS.md`
+- `ANTIGRAVITY.md`
+- `docs/directory_map.md`
+- `docs/runtime_method_matrix.md`
+- `docs/v0.1.0_stable_roadmap.md`
+
 For release preparation, see:
 
 - `docs/release_checklist.md`
 - `docs/known_limitations.md`
 - `docs/mcp_contracts.md`
-- `docs/runtime_method_matrix.md`
+- `docs/packaging.md`
 
 ## Product Role
 
@@ -71,7 +81,7 @@ Exposes operational metrics, graph state, cache visibility, node counts, and str
 
 ## What Pi Lite Is Not
 
-Pi Lite is not an autonomous operator, decision arbiter, or policy engine.
+Pi Lite is not a decision arbiter or enforcement engine.
 
 The following concerns remain outside the core product path:
 
