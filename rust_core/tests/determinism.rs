@@ -65,3 +65,30 @@ fn inspect_file_readonly_is_repeatable() {
     assert_eq!(first["symbols"][0], "svc.a");
     assert_eq!(first["outgoing_calls"][0]["callee"], "svc.b");
 }
+
+#[test]
+fn impact_analysis_includes_transitive_dependents_with_stable_order() {
+    let mut engine = engine_with_basic_graph();
+
+    let first = engine.analyze_impact_deterministic("svc.c", 3);
+    let second = engine.analyze_impact_deterministic("svc.c", 3);
+
+    assert_eq!(first, second);
+    assert_eq!(first.symbol_id, "svc.c");
+    assert_eq!(first.impacted_nodes.iter().map(|n| (&n.symbol, n.distance)).collect::<Vec<_>>(), vec![
+        (&"svc.b".to_string(), 1),
+        (&"svc.a".to_string(), 2),
+    ]);
+    assert!(first.risk_score > 0.0);
+}
+
+#[test]
+fn impact_analysis_respects_depth_budget() {
+    let mut engine = engine_with_basic_graph();
+
+    let shallow = engine.analyze_impact_deterministic("svc.c", 1);
+    let deeper = engine.analyze_impact_deterministic("svc.c", 3);
+
+    assert_eq!(shallow.impacted_nodes.iter().map(|n| n.symbol.clone()).collect::<Vec<_>>(), vec!["svc.b".to_string()]);
+    assert_eq!(deeper.impacted_nodes.iter().map(|n| n.symbol.clone()).collect::<Vec<_>>(), vec!["svc.b".to_string(), "svc.a".to_string()]);
+}
