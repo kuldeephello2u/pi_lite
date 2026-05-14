@@ -134,15 +134,27 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
             })), None)
         }
         "simulate" => {
-            let symbol = req.params["symbol"].as_str().unwrap_or("");
-            let mut engine = state.engine.write().await;
-            let res = engine.analyze_impact_deterministic(symbol, 3);
-            graph_version = engine.graph_version;
-            (Some(serde_json::json!({
-                "status": "ok",
-                "impact": res,
-                "advisory": "Impact is local and deterministic."
-            })), None)
+            let symbol = req.params["symbol"]
+                .as_str()
+                .or_else(|| req.params["file_path"].as_str())
+                .unwrap_or("");
+            
+            if symbol.is_empty() {
+                (Some(serde_json::json!({
+                    "status": "ok",
+                    "impact": { "impacted_nodes": [], "risk_score": 0.0, "symbol_id": "" },
+                    "advisory": "No symbol or file context provided for simulation."
+                })), None)
+            } else {
+                let mut engine = state.engine.write().await;
+                let res = engine.analyze_impact_deterministic(symbol, 3);
+                graph_version = engine.graph_version;
+                (Some(serde_json::json!({
+                    "status": "ok",
+                    "impact": res,
+                    "advisory": "Impact is local and deterministic."
+                })), None)
+            }
         }
         "set_branch" => {
             (Some(serde_json::json!({"status": "ok", "context": "branch_updated"})), None)
