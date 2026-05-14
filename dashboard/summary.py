@@ -241,7 +241,7 @@ def summarize_tools(rows):
         if isinstance(row.get("latency_ms"), (int, float)):
             latencies[tool].append(float(row["latency_ms"]))
 
-        if previous == tool:
+        if previous == tool and tool != "record_outcome":
             retries[tool] += 1
         previous = tool
 
