@@ -1,0 +1,66 @@
+name: Pi Lite CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  rust:
+    name: Rust check and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cargo check
+        run: cargo check --workspace
+      - name: Cargo test
+        run: cargo test --workspace
+
+  python:
+    name: Python syntax checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile Python files
+        run: |
+          python -m py_compile \
+            mcp_server/server.py \
+            mcp_server/topology_scanner.py \
+            dashboard/server.py \
+            dashboard/summary.py \
+            dashboard/outcome.py \
+            dashboard/export_bundle.py
+
+  extension:
+    name: VS Code extension compile
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: vscode_extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: vscode_extension/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Compile extension
+        run: npm run compile
+
+  invariants:
+    name: Advisory architecture invariants
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Check architecture invariants
+        run: python scripts/check_architecture_invariants.py
