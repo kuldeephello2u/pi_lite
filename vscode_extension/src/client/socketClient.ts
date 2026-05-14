@@ -1,16 +1,16 @@
 import * as net from 'net';
-import { RPCRequest, RPCResponse } from './protocol';
+import { RPCRequest } from './protocol';
 
 /**
- * [V3.0] Direct Socket Transport: Bypasses the Python bridge for hot-path perception.
- * Speak natively to the Rust core via Unix Domain Sockets (UDS).
+ * DirectSocketClient speaks to the Rust substrate over a length-prefixed Unix socket.
+ * It is a transport optimization only; callers receive the RPC result payload, not
+ * the transport envelope.
  */
 export class DirectSocketClient {
     private socket: net.Socket | null = null;
     private idCounter = 0;
     private pendingRequests = new Map<number, (res: any) => void>();
     private buffer = Buffer.alloc(0);
-    private currentGenerationId: string | null = null;
 
     constructor(private socketPath: string) {}
 
@@ -44,7 +44,6 @@ export class DirectSocketClient {
                 this.cleanup();
             });
             
-            // Timeout after 2 seconds
             setTimeout(() => {
                 if (!this.isConnected()) {
                     this.cleanup();
@@ -85,14 +84,11 @@ export class DirectSocketClient {
                     console.error(`[SocketClient] Protocol Corruption: Failed to parse JSON: ${e}`);
                 }
             } else {
-                break; // Wait for more data
+                break;
             }
         }
     }
 
-    /**
-     * Executes a high-performance RPC call directly on the substrate.
-     */
     public async call(method: string, params: any): Promise<any> {
         if (!this.isConnected()) {
             await this.connect();
@@ -115,13 +111,14 @@ export class DirectSocketClient {
                 if (res.status === 'error') {
                     reject(new Error(res.error?.message || 'Unknown substrate error'));
                 } else {
-                    resolve(res);
+                    resolve(res.result ?? res);
                 }
             });
 
             if (this.socket) {
                 this.socket.write(Buffer.concat([header, payload]));
             } else {
+                this.pendingRequests.delete(id);
                 reject(new Error('Socket disconnected during write'));
             }
         });
