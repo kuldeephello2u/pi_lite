@@ -28,10 +28,8 @@ impl GraphEngine {
             .collect()
     }
 
-    pub fn get_trace(&mut self, symbol_id: String, budget: &crate::query::query_budget::QueryBudget) -> Vec<String> {
+    pub fn get_trace_readonly(&self, symbol_id: String, budget: &crate::query::query_budget::QueryBudget) -> Vec<String> {
         let sw = Stopwatch::start();
-        self.telemetry.query.trace_dependencies_calls += 1;
-
         let mut trace = Vec::new();
         let mut queue = VecDeque::new();
         queue.push_back((symbol_id, 0));
@@ -56,6 +54,13 @@ impl GraphEngine {
             }
         }
 
+        trace
+    }
+
+    pub fn get_trace(&mut self, symbol_id: String, budget: &crate::query::query_budget::QueryBudget) -> Vec<String> {
+        let sw = Stopwatch::start();
+        self.telemetry.query.trace_dependencies_calls += 1;
+        let trace = self.get_trace_readonly(symbol_id, budget);
         self.telemetry.query.trace_dependencies_total_ms += sw.elapsed_ms();
         trace
     }
