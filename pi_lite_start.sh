@@ -80,7 +80,7 @@ echo "✅ MCP Bridge started on port 8000 (PID: $MCP_PID)"
 
 # Starting the FastAPI dashboard
 echo "📊 Starting FastAPI Dashboard..."
-PI_LITE_ROOT="$PROJECT_ROOT" python3 "$PI_LITE_HOME/dashboard/server.py" > "$LOG_DIR/dashboard.log" 2>&1 &
+PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" python3 "$PI_LITE_HOME/dashboard/server.py" > "$LOG_DIR/dashboard.log" 2>&1 &
 DASHBOARD_PID=$!
 echo "✅ Dashboard active at http://localhost:8765"
 

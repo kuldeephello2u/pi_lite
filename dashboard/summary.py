@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import os
+from mcp_server.topology_scanner import scan_service_topology
+
 ROOT = Path(os.environ.get("PI_LITE_ROOT", Path.cwd()))
 BASE = ROOT / ".pi_lite"
 
@@ -347,6 +349,7 @@ def build_summary():
     return {
         "root": str(ROOT),
         "context": context,
+        "topology": scan_service_topology(str(ROOT)),
         "sources": sources,
         "outcome_sources": outcome_sources,
         "provenance": provenance,
