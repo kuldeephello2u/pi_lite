@@ -60,11 +60,10 @@ export async function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.workspace.onDidSaveTextDocument(doc => {
       if (shuttingDown) return;
-      controller.onEdit(doc, EventPriority.IMMEDIATE, true); // Force emit on save
+      controller.onEdit(doc, EventPriority.IMMEDIATE, true);
     })
   );
   
-  // Worldview Isolation: Sync branch on focus shift
   const syncBranch = async (editor?: vscode.TextEditor) => {
     if (!editor || shuttingDown) return;
     try {
@@ -76,7 +75,7 @@ export async function activate(context: vscode.ExtensionContext) {
             );
             const branch = repo?.state.HEAD?.name;
             if (branch) {
-                if (DEBUG) console.log(`[PI_LITE] Shifting worldview to branch: ${branch}`);
+                if (DEBUG) console.log(`[PI_LITE] Observed active branch: ${branch}`);
                 await client.setBranch(branch);
             }
         }
@@ -91,10 +90,8 @@ export async function activate(context: vscode.ExtensionContext) {
     })
   );
 
-  // Initial sync
   syncBranch(vscode.window.activeTextEditor);
 
-  // Commands
   context.subscriptions.push(
     vscode.commands.registerCommand('piLite.openXrayDashboard', () => {
       dashboard.show();
@@ -108,15 +105,7 @@ export async function activate(context: vscode.ExtensionContext) {
         const advisory = Array.isArray(state?.actions) && state.actions.length ? `\nAdvisory: ${state.actions.join(' | ')}` : '';
         vscode.window.showInformationMessage(`[PI Lite X-ray Signal] ${state?.reason || state?.summary || 'No summary available.'}\nRisk: ${risk}\nConfidence: ${confidence}${advisory}`);
     }),
-    vscode.commands.registerCommand('piLite.requestPeerReview', (state) => {
-        vscode.window.showInputBox({ prompt: 'What should be reviewed?' }).then(val => {
-            if (val) vscode.window.showInformationMessage(`Review note recorded for ${state.reason}`);
-        });
-    }),
   );
-
-  // Signal monitoring complete
-
 }
 
 export async function deactivate() {
