@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { MCPClient } from '../client/mcpClient';
 
 /**
- * XrayLensProvider injects actionable X-ray xray directly above code.
+ * XrayLensProvider displays advisory X-ray signals above code.
  */
 export class XrayLensProvider implements vscode.CodeLensProvider {
   private _onDidChangeCodeLenses: vscode.EventEmitter<void> = new vscode.EventEmitter<void>();
@@ -18,37 +18,31 @@ export class XrayLensProvider implements vscode.CodeLensProvider {
   }
 
   provideCodeLenses(_document: vscode.TextDocument): vscode.CodeLens[] {
-    if (!this.lastState || this.lastState.decision === 'ALLOW') {
+    if (!this.lastState) {
       return [];
     }
 
-    const lenses: vscode.CodeLens[] = [];
-    const range = new vscode.Range(0, 0, 0, 0);
-    const confidence = this.lastState.confidence ? ` [${Math.round(this.lastState.confidence * 100)}% Conf]` : '';
-    const risk = this.lastState.insight?.risk || 'unknown';
-    const title = `PI Lite X-ray: ${risk.toUpperCase()} - ${this.lastState.reason || 'Architectural review recommended'}${confidence}`;
-    
-    lenses.push(new vscode.CodeLens(range, {
-      title,
-      command: 'piLite.explainDecision',
-      arguments: [this.lastState]
-    }));
+    const risk = String(this.lastState.insight?.risk || this.lastState.risk || '').toLowerCase();
+    const severity = String(this.lastState.severity || this.lastState.insight?.severity || '').toLowerCase();
+    const hasSignals = Array.isArray(this.lastState.signals) && this.lastState.signals.length > 0;
 
-    lenses.push(new vscode.CodeLens(range, {
-      title: `Explain Why${confidence}`,
-      command: 'piLite.explainDecision',
-      arguments: [this.lastState]
-    }));
-
-    if (this.lastState.decision === 'REVIEW') {
-      lenses.push(new vscode.CodeLens(range, {
-        title: 'Request Review',
-        command: 'piLite.requestPeerReview',
-        arguments: [this.lastState]
-      }));
+    if (!hasSignals && (risk === '' || risk === 'low') && (severity === '' || severity === 'low')) {
+      return [];
     }
 
-    return lenses;
+    const range = new vscode.Range(0, 0, 0, 0);
+    const confidenceValue = this.lastState.insight?.confidence ?? this.lastState.confidence;
+    const confidence = confidenceValue !== undefined ? ` [${Math.round(confidenceValue * 100)}% Conf]` : '';
+    const label = risk || severity || 'signal';
+    const title = `PI Lite X-ray signal: ${label.toUpperCase()} - ${this.lastState.reason || this.lastState.summary || 'Structural review suggested'}${confidence}`;
+
+    return [
+      new vscode.CodeLens(range, {
+        title,
+        command: 'piLite.explainSignal',
+        arguments: [this.lastState]
+      })
+    ];
   }
 
   dispose() {
