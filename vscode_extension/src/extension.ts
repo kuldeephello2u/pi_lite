@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { MCPClient } from './client/mcpClient';
 import { DiagnosticManager } from './diagnostics/diagnosticManager';
 import { XraySignalController } from './controllers/xraySignalController';
-import { SignalEventArbiter, EventPriority } from './controllers/signalEventArbiter';
+import { EventPriority } from './controllers/signalEventArbiter';
 import { XrayInsightDashboard } from './ui/XrayInsightDashboard';
 import { HealthDashboard } from './ui/HealthDashboard';
 
