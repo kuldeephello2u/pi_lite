@@ -44,6 +44,8 @@ class RpcClient:
         self.reader: Optional[asyncio.StreamReader] = None
         self.writer: Optional[asyncio.StreamWriter] = None
         self._lock = asyncio.Lock()
+        self._connecting = asyncio.Event()  # [FIX] Serialize reconnect attempts
+        self._connecting.set()  # Not currently connecting
         self._connected = False
         self._req_counter = 0
         self._futures: Dict[int, asyncio.Future] = {}
@@ -76,43 +78,74 @@ class RpcClient:
         async with self._lock:
             if self._connected:
                 return
-            if not os.path.exists(self.socket_path):
-                raise RuntimeError(
-                    f'Pi Lite substrate socket not found: {self.socket_path}. '
-                    f'Start pi_server with --root {self.root_path} --data-dir {self.data_dir} --socket {self.socket_path}'
-                )
-            logger.info(f'Connecting to substrate at {self.socket_path} for root {self.root_path}...')
-            self.reader, self.writer = await asyncio.wait_for(asyncio.open_unix_connection(self.socket_path), timeout=2.0)
-            self._connected = True
-            self._reader_task = asyncio.create_task(self._read_loop())
-            logger.info(f'Connected to substrate at {self.socket_path}')
+            self._connecting.clear()  # Signal: connecting in progress
+            try:
+                if not os.path.exists(self.socket_path):
+                    raise RuntimeError(
+                        f'Pi Lite substrate socket not found: {self.socket_path}. '
+                        f'Start pi_server with --root {self.root_path} --data-dir {self.data_dir} --socket {self.socket_path}'
+                    )
+                logger.info(f'Connecting to substrate at {self.socket_path} for root {self.root_path}...')
+                self.reader, self.writer = await asyncio.wait_for(asyncio.open_unix_connection(self.socket_path), timeout=2.0)
+                self._connected = True
+                self._reader_task = asyncio.create_task(self._read_loop())
+                logger.info(f'Connected to substrate at {self.socket_path}')
+            finally:
+                self._connecting.set()  # Signal: reconnect complete (success or failure)
 
     async def call(self, method: str, params: dict = None, timeout: float = 10.0) -> Any:
+        # [FIX] Wait for any in-progress reconnect to complete
+        await self._connecting.wait()
+        
         if not self._connected:
-            await self.connect()
+            try:
+                await self.connect()
+            except Exception as e:
+                logger.error(f"Failed to connect to substrate: {e}")
+                raise RuntimeError(f"Substrate connection failed: {e}")
+        
         async with self._lock:
             if not self._connected or not self.writer:
                 raise RuntimeError('RPC connection lost')
+            
             self._req_counter += 1
             req_id = self._req_counter
             fut = asyncio.get_running_loop().create_future()
             self._futures[req_id] = fut
+            
             payload = json.dumps({'id': req_id, 'method': method, 'params': params or {}}).encode('utf-8')
             try:
                 self.writer.write(struct.pack('>I', len(payload)) + payload)
                 await self.writer.drain()
-            except Exception:
+            except Exception as e:
                 self._futures.pop(req_id, None)
                 self._connected = False
-                raise
+                logger.error(f"Failed to write to substrate: {e}")
+                raise RuntimeError(f"Substrate write failed: {e}")
+        
         try:
             response = await asyncio.wait_for(fut, timeout=timeout)
             if response.get('status') == 'error':
                 err = response.get('error', {})
                 raise RuntimeError(f"Substrate error: {err.get('message')}")
             return response.get('result')
-        except Exception:
-            self._futures.pop(req_id, None)
+        except asyncio.TimeoutError:
+            # [FIX] Only remove if future is still in dict; may have been already removed by _read_loop
+            if req_id in self._futures:
+                self._futures.pop(req_id, None)
+            raise RuntimeError(f'RPC timeout: {method}')
+        except asyncio.CancelledError:
+            # [FIX] Future was already removed by _read_loop during disconnect
+            # or the calling task was cancelled. 
+            if req_id in self._futures:
+                self._futures.pop(req_id, None)
+            raise RuntimeError(f'RPC call cancelled or connection lost: {method}')
+        except Exception as e:
+            # [FIX] Clean up orphaned future if still present
+            if req_id in self._futures:
+                self._futures.pop(req_id, None)
+            if not self._connected:
+                raise RuntimeError(f'RPC connection lost during call: {e}')
             raise
 
     async def close(self):

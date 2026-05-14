@@ -121,6 +121,56 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
             graph_version = engine.graph_version;
             (Some(serde_json::to_value(inspection).unwrap_or(serde_json::Value::Null)), None)
         }
+        "perceive" => {
+            let symbol = req.params["file_path"].as_str().unwrap_or("");
+            let mut engine = state.engine.write().await;
+            let res = engine.analyze_impact_deterministic(symbol, 3);
+            graph_version = engine.graph_version;
+            
+            let decision = if res.risk_score > 0.8 { "BLOCK" } else if res.risk_score > 0.4 { "WARN" } else { "ALLOW" };
+            (Some(serde_json::json!({
+                "decision": decision,
+                "reason": format!("Impact analysis score: {:.2}", res.risk_score),
+                "confidence": 0.9,
+                "impact_nodes": res.impacted_nodes.len(),
+                "generation_id": state.generation_id
+            })), None)
+        }
+        "evaluate" => {
+            let symbol = req.params["file_path"].as_str().unwrap_or("");
+            let mut engine = state.engine.write().await;
+            let res = engine.analyze_impact_deterministic(symbol, 2);
+            graph_version = engine.graph_version;
+            
+            let decision = if res.risk_score > 0.7 { "BLOCK" } else { "ALLOW" };
+            (Some(serde_json::json!({
+                "decision": decision,
+                "risk_score": res.risk_score,
+                "violations": []
+            })), None)
+        }
+        "simulate" => {
+            let symbol = req.params["file_path"].as_str().unwrap_or("");
+            let mut engine = state.engine.write().await;
+            let res = engine.analyze_impact_deterministic(symbol, 5);
+            graph_version = engine.graph_version;
+            
+            (Some(serde_json::json!({
+                "impact": res,
+                "severity": if res.risk_score > 0.5 { "high" } else { "low" }
+            })), None)
+        }
+        "set_branch" => {
+            let _branch = req.params["branch"].as_str().unwrap_or("main");
+            // Placeholder: Branch switching logic would go here
+            (Some(serde_json::json!({"status": "ok", "branch": _branch})), None)
+        }
+        "record_outcome" => {
+            let _event_id = req.params["event_id"].as_u64().unwrap_or(0);
+            let _accepted = req.params["accepted"].as_bool().unwrap_or(true);
+            // Placeholder: Learning loop telemetry would go here
+            (Some(serde_json::json!({"status": "recorded"})), None)
+        }
         _ => (None, Some(format!("Unknown method: {}", req.method))),
     };
 
@@ -146,11 +196,14 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
         }),
     };
 
-    // Export status to file for dashboard
-    let _ = export_status(&state).await;
-    
-    // Log MCP call to JSONL
-    let _ = log_mcp_call(&state, &req, &response, elapsed_ms).await;
+    // [FIX] export_status moved to background 5s timer (off hot path)
+    // [FIX] log_mcp_call moved to background task (prevent disk I/O blocking)
+    let state_c = state.clone();
+    let req_c = req.clone();
+    let res_c = response.clone();
+    tokio::spawn(async move {
+        let _ = log_mcp_call(&state_c, &req_c, &res_c, elapsed_ms).await;
+    });
 
     response
 }
@@ -220,4 +273,17 @@ async fn export_status(state: &Arc<ServerState>) -> Result<(), Box<dyn std::erro
     let mut file = std::fs::File::create(report_path)?;
     file.write_all(serde_json::to_string_pretty(&status_report)?.as_bytes())?;
     Ok(())
+}
+
+// [FIX] Spawn background status export task (off hot path, runs every 5s)
+pub fn spawn_status_exporter(state: Arc<ServerState>) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+        loop {
+            interval.tick().await;
+            if let Err(e) = export_status(&state).await {
+                tracing::warn!("[STATUS] Export failed: {}", e);
+            }
+        }
+    });
 }

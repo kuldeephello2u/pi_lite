@@ -176,6 +176,10 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
 
     let state_rpc = state.clone();
     let mut shutdown_rpc = shutdown_rx.clone();
+    
+    // [FIX] Spawn background status exporter (5s interval, off hot path)
+    rpc::spawn_status_exporter(state.clone());
+    
     tokio::spawn(async move {
         loop {
             tokio::select! {
