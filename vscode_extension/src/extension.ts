@@ -1,8 +1,8 @@
 import * as vscode from 'vscode';
 import { MCPClient } from './client/mcpClient';
 import { DiagnosticManager } from './diagnostics/diagnosticManager';
-import { PerceptionController } from './controllers/perceptionController';
-import { EventPriority } from './controllers/perceptionArbiter';
+import { XraySignalController } from './controllers/xraySignalController';
+import { SignalEventArbiter, EventPriority } from './controllers/signalEventArbiter';
 import { XrayInsightDashboard } from './ui/XrayInsightDashboard';
 import { HealthDashboard } from './ui/HealthDashboard';
 
@@ -21,7 +21,7 @@ export async function activate(context: vscode.ExtensionContext) {
   const diagnostics = new DiagnosticManager();
   const lensProvider = new XrayLensProvider(client);
   const decorations = new DecorationManager();
-  const controller = new PerceptionController(client, diagnostics, lensProvider, decorations);
+  const controller = new XraySignalController(client, diagnostics, lensProvider, decorations);
   const dashboard = new XrayInsightDashboard(client);
   const healthDashboard = new HealthDashboard(client);
   const runtimeDisposable = vscode.Disposable.from(

@@ -184,7 +184,7 @@ export class SignalEventExecutor {
   }
 }
 
-// Backward-compatible exports for older imports. New code should use SignalEvent* names.
+// Signal monitoring
 export { SignalEventScheduler as CyberneticScheduler };
 export { SignalEventExecutor as PIExecutor };
 export type PIEvent = SignalEvent;

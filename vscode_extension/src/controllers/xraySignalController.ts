@@ -1,21 +1,20 @@
 import * as vscode from 'vscode';
 import { MCPClient } from '../client/mcpClient';
 import { DiagnosticManager } from '../diagnostics/diagnosticManager';
-import { PerceptionArbiter, EventPriority } from './perceptionArbiter';
+import { SignalEventArbiter, EventPriority } from './signalEventArbiter';
 import { XrayLensProvider } from '../providers/xrayLensProvider';
 import { DecorationManager } from '../ui/decorationManager';
 import * as crypto from 'crypto';
 
 /**
- * PerceptionController: The "Nervous System" of the Agent.
- * Listens to IDE events and feeds the "Brain" (MCP) to maintain 
- * a continuous perception pipeline.
+ * XraySignalController: The advisory signal layer.
+ * Listens to IDE events and maintains a continuous X-ray signal pipeline.
  */
-export class PerceptionController {
+export class XraySignalController {
   private lastAbortController: AbortController | null = null;
   private lastState: any = null;
   private eventCounter = 0;
-  private arbiter: PerceptionArbiter;
+  private arbiter: SignalEventArbiter;
   private buffers = new Map<string, { timer: NodeJS.Timeout, priority: EventPriority }>();
 
   constructor(
@@ -24,11 +23,11 @@ export class PerceptionController {
     private lensProvider: XrayLensProvider,
     private decorations: DecorationManager
   ) {
-    this.arbiter = new PerceptionArbiter();
+    this.arbiter = new SignalEventArbiter();
   }
 
   /**
-   * [INGESTION BUFFER] Primary entrypoint for Nervous System signals.
+   * [INGESTION BUFFER] Primary entrypoint for X-ray signals.
    * Handles classification and semantic coalescing.
    */
   public onEdit(doc: vscode.TextDocument, priority: EventPriority = EventPriority.SAVE, forceEmit: boolean = false) {
@@ -65,7 +64,7 @@ export class PerceptionController {
         payload: { content: doc.getText() },
         timestamp: Date.now(),
         callback: async () => {
-            return this.processPerception(doc, forceEmit, event.id);
+            return this.processXraySignal(doc, forceEmit, event.id);
         }
     };
 
@@ -80,12 +79,12 @@ export class PerceptionController {
     this.arbiter.dispose();
   }
 
-  private async processPerception(doc: vscode.TextDocument, forceEmit: boolean, eventId: number) {
+  private async processXraySignal(doc: vscode.TextDocument, forceEmit: boolean, eventId: number) {
     // Sequential Gate: Skip if a newer event already processed for this file
     // (Handled by Arbiter deduplication, but additional safety here)
     
     try {
-      // 1. Brain Sync
+      // 1. Substrate Sync
       const content = doc.getText();
       const hash = crypto.createHash('sha256').update(content).digest('hex').substring(0, 8);
       const isTyping = !forceEmit;
@@ -96,7 +95,7 @@ export class PerceptionController {
         ? editor.document.offsetAt(editor.selection.active)
         : undefined;
 
-      const state = await this.client.perceive(
+      const state = await this.client.requestSignal(
         isTyping ? 'typing' : 'save',
         doc.uri.fsPath, 
         inlineContent,
@@ -104,14 +103,14 @@ export class PerceptionController {
         hash,
         cursorOffset
       );
-      const normalized = this.normalizePerception(state);
+      const normalized = this.normalizeSignal(state);
 
       // 2. Selective Emission Gate
       const shouldEmit = this.shouldEmit(this.lastState, normalized) || forceEmit;
 
       if (shouldEmit) {
-        const formatted = this.formatPerception(normalized);
-        console.log(`[Nervous System] EMITTING X-RAY SIGNAL (v${normalized.version} [EID:${eventId}]):\n${formatted}`);
+        const formatted = this.formatSignal(normalized);
+        console.log(`[X-ray Signal] EMITTING X-RAY SIGNAL (v${normalized.version} [EID:${eventId}]):\n${formatted}`);
         
         this.lastState = normalized;
         this.lensProvider.setState(normalized);
@@ -144,11 +143,11 @@ export class PerceptionController {
         if (editor && editor.document.uri.fsPath === doc.uri.fsPath) {
             this.decorations.clear(editor);
         }
-        console.log(`[Nervous System] SILENT UPDATE (v${normalized.version} [EID:${eventId}]) - Context stable.`);
+        console.log(`[X-ray Signal] SILENT UPDATE (v${normalized.version} [EID:${eventId}]) - Context stable.`);
       }
       
     } catch (e) {
-      console.error('[Nervous System] Perception failure', e);
+      console.error('[X-ray Signal] Signal failure', e);
     }
   }
 
@@ -167,7 +166,7 @@ export class PerceptionController {
     return false;
   }
 
-  private normalizePerception(state: any): any {
+  private normalizeSignal(state: any): any {
     const risk = state?.insight?.risk || 'low';
     const confidence = state?.insight?.confidence ?? state?.confidence ?? 0;
     return {
@@ -183,9 +182,9 @@ export class PerceptionController {
 
   /**
    * [AMBIENT FORMATTER]
-   * Translates PerceptionState into an infrastructure-for-thought presence.
+   * Translates X-ray state into an infrastructure-for-thought presence.
    */
-  private formatPerception(state: any): string {
+  private formatSignal(state: any): string {
     const lines: string[] = [];
 
     // --- V31.5: Corrected Urgency Section ---
@@ -194,13 +193,13 @@ export class PerceptionController {
       const planned = state.predicted.filter((s: any) => s.urgency === 'Plan');
 
       if (critical.length > 0) {
-        lines.push("PREVENTIVE PERCEPTION (CRITICAL - ACT NOW):");
+        lines.push("X-RAY PREDICTION (CRITICAL - ACT NOW):");
         critical.forEach((s: any) => lines.push(`- ${s.intent}: ${s.explanation}`));
         lines.push("");
       }
 
       if (planned.length > 0) {
-        lines.push("PREVENTIVE PERCEPTION (PLAN FOR THIS):");
+        lines.push("X-RAY PREDICTION (PLAN FOR THIS):");
         planned.forEach((s: any) => lines.push(`- ${s.intent}: ${s.explanation}`));
         lines.push("");
       }

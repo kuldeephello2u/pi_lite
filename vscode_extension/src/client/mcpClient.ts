@@ -16,8 +16,8 @@ type PendingRequest = {
 };
 
 /**
- * MCPClient: The "Synapse" connecting the IDE to the Brain.
- * Uses persistent WebSockets for low-latency perception streams.
+ * MCPClient: The "Signal Bridge" connecting the IDE to the Substrate.
+ * Uses persistent WebSockets for low-latency X-ray signal streams.
  * WITH: Exponential backoff, rate-limit handling, and backpressure management
  */
 export class MCPClient {
@@ -261,7 +261,7 @@ export class MCPClient {
     });
   }
 
-  async perceive(intent: string, file: string, content?: string, eventId?: number, hash?: string, cursorOffset?: number) {
+  async requestSignal(intent: string, file: string, content?: string, eventId?: number, hash?: string, cursorOffset?: number) {
     const editor = vscode.window.activeTextEditor;
     const cursor_offset = cursorOffset !== undefined ? cursorOffset : ((editor && editor.document.uri.fsPath === file) 
       ? editor.document.offsetAt(editor.selection.active)

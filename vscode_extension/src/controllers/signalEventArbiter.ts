@@ -1,28 +1,28 @@
-import { CyberneticScheduler, Priority, PIEvent, PIExecutor } from './cyberneticScheduler';
+import { SignalEventScheduler, Priority, SignalEvent, SignalEventExecutor } from './signalEventScheduler';
 
 /**
- * PerceptionArbiter: V35 Cybernetic Upgrade.
+ * SignalEventArbiter: V35 Signal Regulation.
  * Regulates the flow of IDE events into the PI Engine using 
- * Priority Scheduling, Token Bucket backpressure, and PID self-tuning.
+ * Priority Scheduling, Token Bucket backpressure, and signal coalescing.
  */
 export { Priority as EventPriority };
-export interface PerceptionEvent extends PIEvent {}
+export interface XraySignalEvent extends SignalEvent {}
 
-export class PerceptionArbiter {
-    private scheduler: CyberneticScheduler;
-    private executor: PIExecutor;
+export class SignalEventArbiter {
+    private scheduler: SignalEventScheduler;
+    private executor: SignalEventExecutor;
 
     constructor() {
-        this.scheduler = new CyberneticScheduler();
-        this.executor = new PIExecutor(this.scheduler);
+        this.scheduler = new SignalEventScheduler();
+        this.executor = new SignalEventExecutor(this.scheduler);
         this.executor.start().catch(e => console.error('[Arbiter] Executor crashed:', e));
     }
 
     /**
-     * Enqueue a new perception event.
+     * Enqueue a new signal event.
      * Handles deduplication and priority-based scheduling.
      */
-    public enqueue(event: PerceptionEvent) {
+    public enqueue(event: XraySignalEvent) {
         this.scheduler.enqueue(
             event.file || 'unknown',
             event.priority as unknown as Priority,
