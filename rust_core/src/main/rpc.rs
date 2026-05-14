@@ -128,9 +128,9 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
             (Some(serde_json::json!({
                 "status": "ok",
                 "file": path,
-                "insight": { "risk": "low", "confidence": 1.0 },
-                "summary": "Advisory context stable.",
-                "meta": { "version": graph_version }
+                "insight": { "risk": "unknown", "confidence": 0.0 },
+                "summary": "Compatibility signal only; use inspect_file or analyze_impact for structural detail.",
+                "meta": { "version": graph_version, "compatibility_only": true }
             })), None)
         }
         "simulate" => {
@@ -157,7 +157,12 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
             }
         }
         "set_branch" => {
-            (Some(serde_json::json!({"status": "ok", "context": "branch_updated"})), None)
+            (Some(serde_json::json!({
+                "status": "ok",
+                "context": "branch_observed",
+                "persisted": false,
+                "advisory": "Branch name observed for IDE context; graph semantics are unchanged."
+            })), None)
         }
         _ => (None, Some(format!("Unknown method: {}", req.method))),
     };
@@ -184,10 +189,7 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
         }),
     };
 
-    // Export status to file for dashboard
     let _ = export_status(&state).await;
-    
-    // Log MCP call to JSONL
     let _ = log_mcp_call(&state, &req, &response, elapsed_ms).await;
 
     response
@@ -204,10 +206,7 @@ async fn log_mcp_call(state: &Arc<ServerState>, req: &Request, res: &Response, l
         "tool": req.method,
         "latency_ms": latency_ms,
         "success": res.status == "ok",
-        "result_size_bytes": serde_json::to_vec(&res.result).unwrap_or_default().len(),
-        "abandoned": false,
-        "followed_by_edit": false,
-        "used_by_agent": true
+        "result_size_bytes": serde_json::to_vec(&res.result).unwrap_or_default().len()
     });
 
     use std::io::Write;
