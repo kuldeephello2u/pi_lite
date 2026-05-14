@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Pi Lite Dashboard</title>
+  <title>Pi Lite Telemetry Dashboard</title>
   <style>
     :root {
       --bg: #030712;
@@ -86,7 +86,7 @@
 </head>
 <body>
   <header>
-    <h1>Pi Lite Agent Observability</h1>
+    <h1>Pi Lite Telemetry Dashboard</h1>
     <div style="display: flex; gap: 16px; align-items: center;">
       <a href="/api/export" style="background: var(--primary); color: #000; padding: 6px 12px; border-radius: 6px; font-size: 12px; font-weight: 700; text-decoration: none;">EXPORT BUNDLE</a>
       <div id="updated">Syncing...</div>
@@ -116,7 +116,7 @@
       </section>
 
       <section style="grid-column: span 2">
-        <h2>Tool Effectiveness</h2>
+        <h2>MCP Tool Telemetry</h2>
         <table>
           <thead>
             <tr>
@@ -127,7 +127,7 @@
               <th>Abandoned</th>
               <th>Latency</th>
               <th>Edits</th>
-              <th>Signal</th>
+              <th>Telemetry</th>
             </tr>
           </thead>
           <tbody id="toolRows"></tbody>
@@ -276,7 +276,7 @@
         row('Sources', security.sources ?? security.source_count ?? '—'),
         row('Sinks', security.sinks ?? security.sink_count ?? '—'),
         row('Flows', security.flows ?? security.flow_count ?? '—'),
-        row('Boundary violations', security.boundary_violations ?? security.boundary_violation_count ?? '—')
+        row('Boundary observations', security.boundary_violations ?? security.boundary_violation_count ?? '—')
       ].join('');
     }
 
@@ -312,7 +312,7 @@
     function renderContext(data) {
       const ctx = data.context || {};
       if (ctx.project_name) {
-        document.querySelector('h1').textContent = `Pi Lite: ${ctx.project_name}`;
+        document.querySelector('h1').textContent = `Pi Lite Telemetry: ${ctx.project_name}`;
       }
       
       const started = ctx.started_at ? new Date(ctx.started_at) : null;
