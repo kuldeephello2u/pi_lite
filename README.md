@@ -4,6 +4,36 @@
 
 Pi Lite does **not** decide what the agent should do. It exposes fast, structured truth about the repository: symbols, dependencies, cross-service paths, impact radius, likely breakage, system hotspots, and topology.
 
+## Quickstart
+
+Validate the repository before running Pi Lite:
+
+```bash
+bash scripts/smoke_release.sh
+```
+
+Start Pi Lite against a target repository:
+
+```bash
+cargo build --workspace
+bash pi_lite_start.sh --root /path/to/repo
+```
+
+Then open:
+
+```text
+Dashboard:  http://localhost:8765
+MCP SSE:    http://localhost:8000/sse
+Socket:     ~/.pi_lite/active_rpc.sock
+```
+
+For release preparation, see:
+
+- `docs/release_checklist.md`
+- `docs/known_limitations.md`
+- `docs/mcp_contracts.md`
+- `docs/runtime_method_matrix.md`
+
 ## Product Role
 
 ```text
@@ -77,6 +107,9 @@ Thin Python orchestration layer. Starts and supervises the Rust process, exposes
 
 ### `vscode_extension/`
 Advisory IDE integration surface for diagnostics, dashboards, and live X-ray signals. Antigravity remains the intended reasoning/editing agent.
+
+### `dashboard/`
+Read-only telemetry dashboard for runtime health, MCP usage, topology visibility, and export bundles.
 
 ### `pi_shared/`
 Shared Rust contracts and data structures.
