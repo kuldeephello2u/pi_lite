@@ -14,7 +14,7 @@ from typing import Any, Iterable
 
 IGNORE_DIRS = {
     ".git", "target", "node_modules", ".pi_lite", "venv", ".venv",
-    "__pycache__", "dist", "build", ".pytest_cache", "coverage", "tmp", "logs",
+    "__pycache__", "dist", "build", ".pytest_cache", "coverage", "logs",
 }
 SOURCE_EXTS = {".py", ".js", ".jsx", ".ts", ".tsx", ".go", ".rs"}
 CONTRACT_EXTS = {".proto", ".graphql", ".gql", ".json", ".yaml", ".yml"}
