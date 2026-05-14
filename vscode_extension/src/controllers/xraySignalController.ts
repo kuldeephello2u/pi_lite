@@ -130,7 +130,7 @@ export class XraySignalController {
             this.diagnostics.flush(doc.uri);
         }
 
-        // Self-healing interventions removed (Advisory only)
+        // Automatic remediation interventions removed (Advisory only)
 
         // --- DECORATIONS (V52) ---
         const editor = vscode.window.activeTextEditor;

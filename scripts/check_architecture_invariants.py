@@ -63,6 +63,9 @@ def should_scan(path: Path) -> bool:
     rel_parts = set(path.relative_to(ROOT).parts)
     if rel_parts & SKIP_DIRS:
         return False
+    rel = path.relative_to(ROOT).as_posix()
+    if rel == "scripts/check_architecture_invariants.py":
+        return False
     if path.suffix in SKIP_SUFFIXES:
         return False
     if path.suffix not in SOURCE_SUFFIXES:
