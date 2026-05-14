@@ -1,6 +1,7 @@
 fastmcp
 pydantic
 watchdog
+websockets
 # pi_core_lite will be installed from the built wheel
 python-dotenv
 msgpack
