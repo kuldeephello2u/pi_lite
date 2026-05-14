@@ -16,25 +16,24 @@ type PendingRequest = {
 };
 
 /**
- * MCPClient: The "Signal Bridge" connecting the IDE to the Substrate.
- * Uses persistent WebSockets for low-latency X-ray signal streams.
- * WITH: Exponential backoff, rate-limit handling, and backpressure management
+ * MCPClient connects the IDE to the Pi Lite substrate.
+ * Uses WebSockets for bridge traffic and DirectSocket for local hot-path signals.
  */
 export class MCPClient {
   private ws: WebSocket | null = null;
   private requestId = 0;
   private pending = new Map<number, PendingRequest>();
   private reconnectTimeout: NodeJS.Timeout | null = null;
-  private _reconnectBackoff = 500; // [L-7] Start at 500ms backoff
-  private maxRetryBackoff = 5000; // 5 seconds max
+  private _reconnectBackoff = 500;
+  private maxRetryBackoff = 5000;
   private readonly maxPending = 128;
   private readonly maxBacklogBytes = 65536;
   private circuitOpenUntil = 0;
   private consecutiveTimeouts = 0;
   private disposed = false;
-  private rateLimitRemaining = 1000; // Track rate limit tokens
-  private rateLimitReset = Date.now() + 60000; // Reset every 60s
-  private _streamCursor = 0; // [V2.0] Continuity Cursor
+  private rateLimitRemaining = 1000;
+  private rateLimitReset = Date.now() + 60000;
+  private _streamCursor = 0;
   private socketClient: DirectSocketClient | null = null;
   private currentSocketPath: string | null = null;
   private currentGenerationId: string | null = null;
@@ -42,24 +41,19 @@ export class MCPClient {
   public onNotification: (msg: any) => void = (_msg) => {};
 
   constructor(private url: string = vscode.workspace.getConfiguration('piLite').get<string>('mcpUrl') || "ws://localhost:9841") {
-    // [V3.0] Try to discover and activate DirectSocket immediately (bypasses WebSocket)
     this.tryDiscoverDirectSocket();
-    
-    // WebSocket connection is optional - it's a fallback for cold-path tools
     this.connect();
   }
 
   private tryDiscoverDirectSocket() {
     try {
-      // Try environment variable first
-      const socketPath = process.env.PI_LITE_SOCKET || 
-                        process.env.HOME ? `${process.env.HOME}/.pi_lite/active_rpc.sock` : null;
+      const socketPath = process.env.PI_LITE_SOCKET ||
+        (process.env.HOME ? `${process.env.HOME}/.pi_lite/active_rpc.sock` : null);
       
       if (socketPath) {
         console.log(`[PI_LITE] Attempting direct socket discovery at ${socketPath}...`);
         this.socketClient = new DirectSocketClient(socketPath);
         
-        // Try to connect immediately
         this.socketClient.connect()
           .then(() => {
             this.currentSocketPath = socketPath;
@@ -111,10 +105,9 @@ export class MCPClient {
         clearTimeout(this.reconnectTimeout);
         this.reconnectTimeout = null;
       }
-      this._reconnectBackoff = 500; // [L-7] Reset backoff on success
+      this._reconnectBackoff = 500;
       this.onReconnect();
 
-      // [V3.0] Request initialize to get socket_path (provides redundancy if direct socket fails)
       this.request('initialize', { 
         project_root: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "" 
       }).catch(err => console.warn("[PI_LITE] Initialize via WebSocket failed (expected if no server): ", err));
@@ -124,7 +117,6 @@ export class MCPClient {
       try {
         const msg: any = JSON.parse(data.toString());
         
-        // Handle rate-limit headers
         if (msg.headers) {
           const remaining = parseInt(msg.headers['x-ratelimit-remaining'] || '1000');
           const reset = parseInt(msg.headers['x-ratelimit-reset'] || Date.now().toString());
@@ -135,7 +127,6 @@ export class MCPClient {
           }
         }
         
-        // [V2.0] Track sequence ID for continuity
         if (msg.seq !== undefined) {
           this._streamCursor = Math.max(this._streamCursor, msg.seq);
         }
@@ -145,7 +136,6 @@ export class MCPClient {
           this.pending.delete(msg.id);
           this.consecutiveTimeouts = 0;
           
-          // Check for error responses (including 429)
           if (msg.error) {
             if (msg.error.code === 429 || msg.error.status === 'RESOURCE_EXHAUSTED') {
               console.warn(`[PI_LITE] Rate limited (429): ${msg.error.message}`);
@@ -156,13 +146,11 @@ export class MCPClient {
           } else {
             pending.resolve(msg.result);
             
-            // [V3.0] Auto-Discovery: Check for direct transport handover
             if (msg.result?.status === 'initialized' && msg.result.socket_path) {
               this.setupDirectSocket(msg.result);
             }
           }
         } else {
-          // Push notification (no ID)
           this.onNotification(msg);
         }
       } catch (err) {
@@ -174,35 +162,30 @@ export class MCPClient {
       if (this.disposed) {
         return;
       }
-      // [FIX] Only log warning if we had a successful connection before
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
         console.warn("[PI_LITE] WebSocket disconnected. Relying on direct socket if available.");
       } else {
         console.debug("[PI_LITE] WebSocket never connected (expected if server unavailable)");
       }
       
-      // [V1.9] Drain all pending promises to prevent memory leaks and UI hangs
       this.pending.forEach((pending) => {
         pending.resolve({ error: { message: "WebSocket disconnected, using direct socket", code: "TRANSPORT_ERROR" } });
       });
       this.pending.clear();
       
-      // [FIX] Graceful reconnection with longer backoff
       if (!this.reconnectTimeout) {
         this.reconnectTimeout = setTimeout(() => {
           this.reconnectTimeout = null;
           if (!this.disposed) {
             this.connect();
           }
-        }, Math.min(30000, this._reconnectBackoff)); // Cap at 30s
+        }, Math.min(30000, this._reconnectBackoff));
         this._reconnectBackoff = Math.min(30000, this._reconnectBackoff * 1.5);
       }
     });
 
     this.ws.on("error", (err) => {
-      // [FIX] Don't spam console if WebSocket server isn't running
       console.debug("[PI_LITE] WebSocket error (expected if no server running):", (err as any).message);
-      // DirectSocket will handle requests if available
     });
   }
 
@@ -218,19 +201,18 @@ export class MCPClient {
       this.socketClient = new DirectSocketClient(socket_path);
       try {
         await this.socketClient.connect();
-        console.log(`[PI_LITE] Direct Isolated Link established at ${generation_id}`);
+        console.log(`[PI_LITE] Direct link established at ${generation_id}`);
       } catch (e) {
-        console.error(`[PI_LITE] Direct Isolated Link failed: ${e}`);
+        console.error(`[PI_LITE] Direct link failed: ${e}`);
         this.socketClient = null;
       }
     }
   }
 
   /**
-   * [LIVE SYNAPSE] Dispatches intent to the reasoning kernel via DirectSocket or WebSocket.
+   * Requests an advisory structural evaluation for a file snapshot.
    */
   async evaluate(file: string, content?: string) {
-    // [FIX] Try DirectSocket first (hot path), fall back to WebSocket
     if (this.socketClient && this.socketClient.isConnected()) {
       try {
         return await this.socketClient.call('evaluate', {
@@ -267,7 +249,6 @@ export class MCPClient {
       ? editor.document.offsetAt(editor.selection.active)
       : undefined);
 
-    // [V3.0] Hybrid Router: Prefer Direct Socket for Hot Path
     if (this.socketClient && this.socketClient.isConnected()) {
       try {
         const res = await this.socketClient.call('perceive', {
@@ -279,18 +260,15 @@ export class MCPClient {
           cursor_offset
         });
 
-        // Xray Continuity Negotiation
         if (res.generation_id !== this.currentGenerationId) {
-          console.warn(`[PI_LITE] Substrate Generation Shift: ${this.currentGenerationId} -> ${res.generation_id}`);
+          console.warn(`[PI_LITE] Substrate generation shift: ${this.currentGenerationId} -> ${res.generation_id}`);
           this.currentGenerationId = res.generation_id;
-          // Result is still valid as perceive_v2 handles auto-recreation
         }
 
-        // Add transport indicator for epistemic honesty
         res.meta = { ...(res.meta || {}), transport_mode: 'direct_uds' };
         return res;
       } catch (e) {
-        console.warn(`[PI_LITE] Direct perception failed, falling back to bridge: ${e}`);
+        console.warn(`[PI_LITE] Direct signal request failed, falling back to bridge: ${e}`);
       }
     }
 
@@ -311,11 +289,8 @@ export class MCPClient {
   }
 
   public async request(method: string, params: any, retries: number = 3, currentBackoff: number = 100): Promise<any> {
-    // [FIX] WebSocket is optional - if it's not connected, return graceful error
-    // The caller (perceive/evaluate/simulate) will have already tried DirectSocket
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       console.debug(`[PI_LITE] WebSocket not available for ${method}, returning neutral response`);
-      // Return neutral responses that don't block the user (Advisory mode)
       return {
         status: "offline",
         reason: "Bridge unavailable",
@@ -328,7 +303,6 @@ export class MCPClient {
       return { error: { message: `Circuit open: ${method}`, code: "CIRCUIT_OPEN" } };
     }
 
-    // [M-4] Use Node.js native send-buffer backlog (_socket.writableLength)
     const backlog = (this.ws as any)._socket?.writableLength || 0;
     if (backlog > this.maxBacklogBytes) {
       console.warn(`[PI_LITE] WebSocket buffer full (${backlog} bytes), shedding request ${method}`);
@@ -355,7 +329,6 @@ export class MCPClient {
         }
       };
 
-      // Adaptive timeout based on backoff state
       const timeoutMs = 5000 + currentBackoff;
       
       timeout = setTimeout(() => {
@@ -382,7 +355,6 @@ export class MCPClient {
         resolve: (res) => {
           cleanup();
 
-          // Check for rate-limiting or retryable errors
           if (res && res.error && res.retryable && retries > 0) {
             const nextBackoff = this.increaseBackoff(currentBackoff);
             setTimeout(() => {
@@ -407,10 +379,6 @@ export class MCPClient {
 
   private increaseBackoff(current: number): number {
     return Math.min(this.maxRetryBackoff, current * 1.5);
-  }
-
-  private sleep(ms: number): Promise<void> {
-    return new Promise(resolve => setTimeout(resolve, ms));
   }
 
   private shedOldestPending() {
@@ -463,7 +431,6 @@ export class MCPClient {
   }
 
   async simulate(file: string, content: string) {
-    // [FIX] Try DirectSocket first (hot path), fall back to WebSocket
     if (this.socketClient && this.socketClient.isConnected()) {
       try {
         return await this.socketClient.call('simulate', {
@@ -488,7 +455,6 @@ export class MCPClient {
   }
 
   async simulateAction(action: any) { 
-    // [V3.0] Map simulateAction to standard simulation pipeline
     if (this.socketClient && this.socketClient.isConnected()) {
         try {
             return await this.socketClient.call('simulate', { 
