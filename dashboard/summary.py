@@ -25,6 +25,23 @@ OUTCOMES = [
     BASE / "reports" / "agent_outcomes.jsonl",
 ]
 
+TOOL_LATENCY_THRESHOLDS_MS = {
+    "perceive": 100,
+    "evaluate": 100,
+    "simulate": 150,
+    "set_branch": 100,
+    "record_outcome": 100,
+    "inspect_file": 250,
+    "analyze_impact": 250,
+    "get_operational_stats": 250,
+    "status": 250,
+    "check_architecture": 750,
+    "scan_topology": 1500,
+    "trace_service_flow": 1500,
+}
+DEFAULT_LATENCY_THRESHOLD_MS = 250
+HOT_PATH_TOOLS = {"perceive", "evaluate", "simulate", "set_branch", "record_outcome"}
+
 def get_telemetry_logs():
     paths = list(LOGS)
     telemetry_root = BASE / "telemetry"
@@ -121,17 +138,27 @@ def percentile(values, pct):
     return float(values[idx])
 
 
-def effectiveness(calls, failures, retries, avg_latency, abandoned, used, edits):
+def latency_threshold_for(tool: str) -> int:
+    return TOOL_LATENCY_THRESHOLDS_MS.get(tool, DEFAULT_LATENCY_THRESHOLD_MS)
+
+
+def effectiveness(tool, calls, failures, retries, avg_latency, abandoned, used, edits):
     if calls == 0:
         return "no data"
-    if failures / calls > 0.10:
+
+    failure_rate = failures / calls
+    retry_rate = retries / calls
+    abandon_rate = abandoned / calls
+    latency_threshold = latency_threshold_for(tool)
+
+    if failure_rate > 0.10:
         return "needs attention: high failure rate"
-    if retries / calls > 0.25:
+    if tool in HOT_PATH_TOOLS and retry_rate > 0.25:
         return "needs attention: high retry loop"
-    if abandoned / calls > 0.25:
+    if abandon_rate > 0.25:
         return "needs attention: abandoned often"
-    if avg_latency > 250:
-        return "needs attention: slow"
+    if avg_latency > latency_threshold:
+        return f"needs attention: slow over {latency_threshold}ms budget"
     if used or edits:
         return "useful signal observed"
     return "usage only; outcome signal missing"
@@ -180,10 +207,10 @@ def correlate_outcomes(calls, outcomes):
             outcome_counts[kind] += 1
             if kind in {"used", "used_by_agent", "referenced"}:
                 row["used_by_agent"] = True
-            elif kind in {"edit", "followed_by_edit", "patch", "commit"}:
-                row["followed_by_edit"] = True
+            elif kind in {"edit", "edit_completed", "followed_by_edit", "patch", "commit", "commit_created"}:
+                row["followed_by_edit"] = "edit" in kind or "patch" in kind
                 row["used_by_agent"] = True
-            elif kind in {"abandoned", "ignored", "not_used"}:
+            elif kind in {"abandoned", "task_abandoned", "ignored", "not_used"}:
                 row["abandoned"] = True
             elif kind in {"failed_task", "misleading"}:
                 row["abandoned"] = True
@@ -233,6 +260,7 @@ def summarize_tools(rows):
         all_latencies.extend(vals)
         avg = statistics.mean(vals) if vals else 0.0
         count = calls[tool]
+        latency_budget_ms = latency_threshold_for(tool)
 
         result.append({
             "tool": tool,
@@ -242,11 +270,13 @@ def summarize_tools(rows):
             "retry_rate": round(retries[tool] / count, 4),
             "avg_latency_ms": round(avg, 3),
             "p95_latency_ms": round(percentile(vals, 95), 3),
+            "latency_budget_ms": latency_budget_ms,
             "abandoned": abandoned[tool],
             "abandonment_rate": round(abandoned[tool] / count, 4),
             "used_followups": used[tool],
             "edit_followups": edits[tool],
             "effectiveness_signal": effectiveness(
+                tool,
                 count,
                 failures[tool],
                 retries[tool],
