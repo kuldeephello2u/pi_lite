@@ -110,54 +110,28 @@ export class PerceptionController {
       const shouldEmit = this.shouldEmit(this.lastState, normalized) || forceEmit;
 
       if (shouldEmit) {
-        // --- DECISION DIFFING (V50.4) ---
-        const hasChanged = !this.lastState || 
-            this.lastState.decision !== normalized.decision || 
-            this.lastState.reason !== normalized.reason ||
-            this.lastState.insight?.risk !== normalized.insight?.risk;
-
-        if (!hasChanged && !forceEmit) return;
-
         const formatted = this.formatPerception(normalized);
-        console.log(`[Nervous System] EMITTING PERCEPTION (v${normalized.version} [EID:${eventId}]):\n${formatted}`);
+        console.log(`[Nervous System] EMITTING X-RAY SIGNAL (v${normalized.version} [EID:${eventId}]):\n${formatted}`);
         
         this.lastState = normalized;
         this.lensProvider.setState(normalized);
 
-        // --- FILTER: Only show meaningful interventions ---
-        const isMeaningful = normalized.decision !== 'ALLOW' || normalized.insight?.risk !== 'low';
+        // --- FILTER: Only show meaningful signals ---
+        const isMeaningful = normalized.insight?.risk !== 'low';
 
         if (isMeaningful) {
             const confidenceStr = normalized.confidence ? ` (Conf: ${Math.round(normalized.confidence * 100)}%)` : '';
             
-            if (normalized.decision === 'WARN') {
-                this.diagnostics.add(doc.uri, {
-                    line: 1, 
-                    message: `[X-RAY WARNING] ${normalized.reason}${confidenceStr}`,
-                    severity: normalized.insight?.risk === 'high' ? 'Error' : 'Warning',
-                    type: 'xray_warning'
-                });
-                this.diagnostics.flush(doc.uri);
-            }
-        }
-
-        // --- SELF-HEALING (V30) ---
-        if (normalized.data?.self_healing?.path_suggestions) {
-            normalized.data.self_healing.path_suggestions.forEach((ps: any) => {
-                if (ps.suggestions) {
-                    ps.suggestions.forEach((s: any) => {
-                        this.diagnostics.add(doc.uri, {
-                            line: 1, 
-                            message: `💡 Suggested Fix: ${s.fix} (Reason: ${s.reason})`,
-                            severity: 'Information',
-                            type: 'self_healing_fix',
-                            data: s
-                        });
-                    });
-                }
+            this.diagnostics.add(doc.uri, {
+                line: 1, 
+                message: `[X-RAY SIGNAL] ${normalized.reason}${confidenceStr}`,
+                severity: normalized.insight?.risk === 'high' ? 'Error' : 'Warning',
+                type: 'xray_signal'
             });
             this.diagnostics.flush(doc.uri);
         }
+
+        // Self-healing interventions removed (Advisory only)
 
         // --- DECORATIONS (V52) ---
         const editor = vscode.window.activeTextEditor;
@@ -178,14 +152,11 @@ export class PerceptionController {
     }
   }
 
-  /**
-   * [GATE] Determines if the update warrants an agent interruption.
-   */
   private shouldEmit(oldState: any, newState: any): boolean {
     if (!oldState) return true;
     
-    // 1. Decision Change (ALLOW -> WARN/BLOCK)
-    if (oldState.decision !== newState.decision) return true;
+    // 1. Risk Change
+    if (oldState.insight?.risk !== newState.insight?.risk) return true;
 
     // 2. Critical Prediction detected
     if (newState.predicted && newState.predicted.some((p: any) => p.urgency === 'Critical')) {
@@ -193,20 +164,14 @@ export class PerceptionController {
         if (!oldHasCritical) return true; // New critical risk!
     }
 
-    // 3. Root Cause Discovery
-    if (!oldState.root_cause && newState.root_cause) return true;
-    if (oldState.root_cause && newState.root_cause && oldState.root_cause.violation !== newState.root_cause.violation) return true;
-
     return false;
   }
 
   private normalizePerception(state: any): any {
     const risk = state?.insight?.risk || 'low';
-    const decision = state?.data?.decision || (risk === 'low' ? 'ALLOW' : 'WARN');
     const confidence = state?.insight?.confidence ?? state?.confidence ?? 0;
     return {
       ...state,
-      decision,
       reason: state?.summary || state?.reason || 'No summary available.',
       confidence,
       impact: state?.data?.impact?.blast_radius ?? state?.impact ?? 0,
@@ -241,8 +206,7 @@ export class PerceptionController {
       }
     }
 
-    lines.push(`PERCEPTION (LIVE v${state.version}):`);
-    lines.push(`- Decision: ${state.decision}`);
+    lines.push(`X-RAY SIGNAL (LIVE v${state.version}):`);
     lines.push(`- Summary: ${state.reason}`);
     lines.push(`- Risk: ${state.insight?.risk || 'low'} (${Math.round((state.confidence || 0) * 100)}% confidence)`);
     lines.push(`- Signals: ${state.signals.length > 0 ? state.signals.map((s: any) => s.kind).join(', ') : 'None detected'}`);

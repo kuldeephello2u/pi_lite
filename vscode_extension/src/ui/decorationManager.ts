@@ -19,38 +19,19 @@ export class DecorationManager {
     public render(editor: vscode.TextEditor, state: any) {
         const decorations: vscode.DecorationOptions[] = [];
         
-        // 1. X-ray warnings
-        if (state.decision === 'WARN' || state.decision === 'REVIEW') {
-            const range = new vscode.Range(0, 0, 0, 0); // Always at top for now, or use cursor?
+        // 1. X-ray risk signals
+        if (state.insight?.risk !== 'low') {
+            const range = new vscode.Range(0, 0, 0, 0); 
             const icon = state.insight?.risk === 'high' ? '⚠️' : 'ⓘ';
-            const reason = state.reason || state.summary || 'Review recommended';
+            const reason = state.reason || state.summary || 'Structural insight available';
             decorations.push({
                 range: range,
                 renderOptions: {
                     after: {
-                        contentText: `${icon} X-ray: ${reason.substring(0, 50)}...`
+                        contentText: `${icon} X-ray Signal: ${reason.substring(0, 50)}...`
                     }
                 },
-                hoverMessage: `**PI Lite X-ray**\n\nRisk: ${state.insight?.risk || 'unknown'}\nSummary: ${reason}`
-            });
-        }
-
-        // 2. Self-Healing Suggestions
-        if (state.data?.self_healing?.path_suggestions) {
-            state.data.self_healing.path_suggestions.forEach((ps: any) => {
-                ps.suggestions?.forEach((s: any) => {
-                    // Ideally we'd map this to a specific line, but for now we'll put it near the top
-                    const range = new vscode.Range(0, 0, 0, 0);
-                    decorations.push({
-                        range: range,
-                        renderOptions: {
-                            after: {
-                                contentText: `💡 Fix: ${(s.fix || '').substring(0, 30)}... (${Math.round(state.confidence * 100 || 0)}%)`
-                            }
-                        },
-                        hoverMessage: `**Suggested Fix**\n\n${s.fix}\n\nReasoning: ${s.reason}`
-                    });
-                });
+                hoverMessage: `**PI Lite X-ray Signal**\n\nRisk: ${state.insight?.risk || 'unknown'}\nSummary: ${reason}`
             });
         }
 

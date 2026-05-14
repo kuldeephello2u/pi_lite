@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { MCPClient } from '../client/mcpClient';
 
 /**
- * XrayLensProvider displays advisory X-ray signals above code.
+ * XrayLensProvider injects actionable X-ray xray directly above code.
  */
 export class XrayLensProvider implements vscode.CodeLensProvider {
   private _onDidChangeCodeLenses: vscode.EventEmitter<void> = new vscode.EventEmitter<void>();
@@ -18,31 +18,29 @@ export class XrayLensProvider implements vscode.CodeLensProvider {
   }
 
   provideCodeLenses(_document: vscode.TextDocument): vscode.CodeLens[] {
-    if (!this.lastState) {
+    if (!this.lastState || this.lastState.insight?.risk === 'low') {
       return [];
     }
 
-    const risk = String(this.lastState.insight?.risk || this.lastState.risk || '').toLowerCase();
-    const severity = String(this.lastState.severity || this.lastState.insight?.severity || '').toLowerCase();
-    const hasSignals = Array.isArray(this.lastState.signals) && this.lastState.signals.length > 0;
-
-    if (!hasSignals && (risk === '' || risk === 'low') && (severity === '' || severity === 'low')) {
-      return [];
-    }
-
+    const lenses: vscode.CodeLens[] = [];
     const range = new vscode.Range(0, 0, 0, 0);
-    const confidenceValue = this.lastState.insight?.confidence ?? this.lastState.confidence;
-    const confidence = confidenceValue !== undefined ? ` [${Math.round(confidenceValue * 100)}% Conf]` : '';
-    const label = risk || severity || 'signal';
-    const title = `PI Lite X-ray signal: ${label.toUpperCase()} - ${this.lastState.reason || this.lastState.summary || 'Structural review suggested'}${confidence}`;
+    const confidence = this.lastState.confidence ? ` [${Math.round(this.lastState.confidence * 100)}% Conf]` : '';
+    const risk = (this.lastState.insight?.risk || 'unknown').toUpperCase();
+    const title = `PI Lite X-ray: ${risk} SIGNAL - ${this.lastState.reason || 'Architectural insight available'}${confidence}`;
+    
+    lenses.push(new vscode.CodeLens(range, {
+      title,
+      command: 'piLite.explainXraySignal',
+      arguments: [this.lastState]
+    }));
 
-    return [
-      new vscode.CodeLens(range, {
-        title,
-        command: 'piLite.explainSignal',
-        arguments: [this.lastState]
-      })
-    ];
+    lenses.push(new vscode.CodeLens(range, {
+      title: `View Structural Detail${confidence}`,
+      command: 'piLite.explainXraySignal',
+      arguments: [this.lastState]
+    }));
+
+    return lenses;
   }
 
   dispose() {

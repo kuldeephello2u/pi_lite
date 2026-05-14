@@ -42,7 +42,39 @@ export class MCPClient {
   public onNotification: (msg: any) => void = (_msg) => {};
 
   constructor(private url: string = vscode.workspace.getConfiguration('piLite').get<string>('mcpUrl') || "ws://localhost:9841") {
+    // [V3.0] Try to discover and activate DirectSocket immediately (bypasses WebSocket)
+    this.tryDiscoverDirectSocket();
+    
+    // WebSocket connection is optional - it's a fallback for cold-path tools
     this.connect();
+  }
+
+  private tryDiscoverDirectSocket() {
+    try {
+      // Try environment variable first
+      const socketPath = process.env.PI_LITE_SOCKET || 
+                        process.env.HOME ? `${process.env.HOME}/.pi_lite/active_rpc.sock` : null;
+      
+      if (socketPath) {
+        console.log(`[PI_LITE] Attempting direct socket discovery at ${socketPath}...`);
+        this.socketClient = new DirectSocketClient(socketPath);
+        
+        // Try to connect immediately
+        this.socketClient.connect()
+          .then(() => {
+            this.currentSocketPath = socketPath;
+            this.currentGenerationId = "DIRECT_DISCOVERY";
+            console.log(`[PI_LITE] Direct socket activated: ${socketPath}`);
+            this.onReconnect();
+          })
+          .catch(err => {
+            console.warn(`[PI_LITE] Direct socket discovery failed: ${err}`);
+            this.socketClient = null;
+          });
+      }
+    } catch (err) {
+      console.warn(`[PI_LITE] Socket discovery error: ${err}`);
+    }
   }
 
   public reconnect() {
@@ -62,6 +94,7 @@ export class MCPClient {
       }
     }
     this.url = vscode.workspace.getConfiguration('piLite').get<string>('mcpUrl') || this.url;
+    this.tryDiscoverDirectSocket();
     this.connect();
   }
 
@@ -69,11 +102,11 @@ export class MCPClient {
     if (this.disposed) {
       return;
     }
-    console.log(`[PI_LITE] Connecting to MCP at ${this.url}...`);
+    console.log(`[PI_LITE] Attempting WebSocket connection to ${this.url}...`);
     this.ws = new WebSocket(this.url);
 
     this.ws.on("open", () => {
-      console.log("[PI_LITE] Connected to MCP Brain (V50.4)");
+      console.log("[PI_LITE] Connected to MCP Bridge (WebSocket)");
       if (this.reconnectTimeout) {
         clearTimeout(this.reconnectTimeout);
         this.reconnectTimeout = null;
@@ -81,10 +114,10 @@ export class MCPClient {
       this._reconnectBackoff = 500; // [L-7] Reset backoff on success
       this.onReconnect();
 
-      // [V3.0] Explicit Isolation Handshake: Ensure UDS discovery
+      // [V3.0] Request initialize to get socket_path (provides redundancy if direct socket fails)
       this.request('initialize', { 
         project_root: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "" 
-      }).catch(err => console.error("[PI_LITE] Initial handshake failed:", err));
+      }).catch(err => console.warn("[PI_LITE] Initialize via WebSocket failed (expected if no server): ", err));
     });
 
     this.ws.on("message", (data: WebSocket.RawData) => {
@@ -97,7 +130,6 @@ export class MCPClient {
           const reset = parseInt(msg.headers['x-ratelimit-reset'] || Date.now().toString());
           this.rateLimitRemaining = remaining;
           this.rateLimitReset = reset;
-          
           if (remaining < 10) {
             console.warn(`[PI_LITE] Rate limit warning: ${remaining} requests remaining`);
           }
@@ -142,24 +174,35 @@ export class MCPClient {
       if (this.disposed) {
         return;
       }
-      console.warn("[PI_LITE] MCP disconnected. Reconnecting...");
+      // [FIX] Only log warning if we had a successful connection before
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        console.warn("[PI_LITE] WebSocket disconnected. Relying on direct socket if available.");
+      } else {
+        console.debug("[PI_LITE] WebSocket never connected (expected if server unavailable)");
+      }
+      
       // [V1.9] Drain all pending promises to prevent memory leaks and UI hangs
       this.pending.forEach((pending) => {
-        pending.resolve({ error: { message: "Transport reconnecting", code: "TRANSPORT_ERROR" } });
+        pending.resolve({ error: { message: "WebSocket disconnected, using direct socket", code: "TRANSPORT_ERROR" } });
       });
       this.pending.clear();
+      
+      // [FIX] Graceful reconnection with longer backoff
       if (!this.reconnectTimeout) {
         this.reconnectTimeout = setTimeout(() => {
           this.reconnectTimeout = null;
-          this.connect();
-        }, this._reconnectBackoff);
-        // [L-7] Exponential backoff for reconnect attempts
-        this._reconnectBackoff = Math.min(this.maxRetryBackoff, this._reconnectBackoff * 1.5);
+          if (!this.disposed) {
+            this.connect();
+          }
+        }, Math.min(30000, this._reconnectBackoff)); // Cap at 30s
+        this._reconnectBackoff = Math.min(30000, this._reconnectBackoff * 1.5);
       }
     });
 
     this.ws.on("error", (err) => {
-      console.error("[PI_LITE] MCP Transport Error:", err);
+      // [FIX] Don't spam console if WebSocket server isn't running
+      console.debug("[PI_LITE] WebSocket error (expected if no server running):", (err as any).message);
+      // DirectSocket will handle requests if available
     });
   }
 
@@ -184,11 +227,24 @@ export class MCPClient {
   }
 
   /**
-   * [LIVE SYNAPSE] Dispatches intent to the reasoning kernel via WebSocket.
+   * [LIVE SYNAPSE] Dispatches intent to the reasoning kernel via DirectSocket or WebSocket.
    */
   async evaluate(file: string, content?: string) {
+    // [FIX] Try DirectSocket first (hot path), fall back to WebSocket
+    if (this.socketClient && this.socketClient.isConnected()) {
+      try {
+        return await this.socketClient.call('evaluate', {
+          file_path: file,
+          content: content || '',
+          timestamp_ms: Date.now()
+        });
+      } catch (e) {
+        console.warn(`[PI_LITE] Direct evaluation failed, falling back to bridge: ${e}`);
+      }
+    }
+
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      throw new Error("MCP Transport Offline");
+      return { status: "offline", reason: "Bridge unavailable", advisory: "X-ray evaluation unavailable" };
     }
 
     return this.request('evaluate', {
@@ -239,7 +295,7 @@ export class MCPClient {
     }
 
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      return { decision: "REVIEW", reason: "Transport Disconnected" };
+      return { status: "offline", reason: "Transport Disconnected" };
     }
 
     return this.request('perceive', {
@@ -255,12 +311,21 @@ export class MCPClient {
   }
 
   public async request(method: string, params: any, retries: number = 3, currentBackoff: number = 100): Promise<any> {
+    // [FIX] WebSocket is optional - if it's not connected, return graceful error
+    // The caller (perceive/evaluate/simulate) will have already tried DirectSocket
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      throw new Error("MCP Transport Offline");
+      console.debug(`[PI_LITE] WebSocket not available for ${method}, returning neutral response`);
+      // Return neutral responses that don't block the user (Advisory mode)
+      return {
+        status: "offline",
+        reason: "Bridge unavailable",
+        transport_mode: "offline",
+        advisory: "X-ray analysis unavailable"
+      };
     }
 
     if (Date.now() < this.circuitOpenUntil) {
-      throw new Error(`MCP circuit open: ${method}`);
+      return { error: { message: `Circuit open: ${method}`, code: "CIRCUIT_OPEN" } };
     }
 
     // [M-4] Use Node.js native send-buffer backlog (_socket.writableLength)
@@ -393,13 +458,26 @@ export class MCPClient {
     }
   }
 
-  async getDecisionHistory(): Promise<any[]> {
+  async getSignalHistory(): Promise<any[]> {
     return [];
   }
 
   async simulate(file: string, content: string) {
+    // [FIX] Try DirectSocket first (hot path), fall back to WebSocket
+    if (this.socketClient && this.socketClient.isConnected()) {
+      try {
+        return await this.socketClient.call('simulate', {
+          file_path: file,
+          content: content,
+          timestamp_ms: Date.now()
+        });
+      } catch (e) {
+        console.warn(`[PI_LITE] Direct simulation failed, falling back to bridge: ${e}`);
+      }
+    }
+
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      throw new Error("MCP Transport Offline");
+      return { status: "offline", reason: "Bridge unavailable", advisory: "X-ray simulation unavailable" };
     }
 
     return this.request('simulate', {
@@ -409,7 +487,25 @@ export class MCPClient {
     });
   }
 
-  async simulateAction(_action: any) { return { decision: "ALLOW", reason: "Simulated success" }; }
+  async simulateAction(action: any) { 
+    // [V3.0] Map simulateAction to standard simulation pipeline
+    if (this.socketClient && this.socketClient.isConnected()) {
+        try {
+            return await this.socketClient.call('simulate', { 
+                action, 
+                timestamp_ms: Date.now() 
+            });
+        } catch (e) {
+            console.warn(`[PI_LITE] Direct simulateAction failed: ${e}`);
+        }
+    }
+    
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        return { status: "offline", reason: "Simulation offline (advisory mode)" };
+    }
+
+    return this.request('simulate', { action, timestamp_ms: Date.now() }); 
+  }
   
   async setBranch(branchName: string) {
     if (this.socketClient && this.socketClient.isConnected()) {
@@ -421,14 +517,15 @@ export class MCPClient {
     }
 
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      throw new Error("MCP Transport Offline");
+      console.debug("[PI_LITE] WebSocket unavailable for set_branch, skipping");
+      return { status: "offline", message: "Bridge unavailable" };
     }
 
     return this.request('set_branch', { branch: branchName });
   }
 
-  async simulateRefactor(_proposal: any) {
-    return { success: true, regressions: [] };
+  async simulateStructuralChange(_proposal: any) {
+    return { success: true, signals: [] };
   }
 
   async shutdownServer(reason: string = "ide_deactivate") {

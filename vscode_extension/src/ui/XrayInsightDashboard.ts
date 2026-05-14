@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { MCPClient } from '../client/mcpClient';
 
-export class AdaptationDashboard {
+export class XrayInsightDashboard {
     public static readonly viewType = 'piLite.xrayDashboard';
     private _panel: vscode.WebviewPanel | undefined;
     private _poller: NodeJS.Timeout | undefined;
@@ -15,7 +15,7 @@ export class AdaptationDashboard {
         }
 
         this._panel = vscode.window.createWebviewPanel(
-            AdaptationDashboard.viewType,
+            XrayInsightDashboard.viewType,
             'PI Lite: X-ray Dashboard',
             vscode.ViewColumn.Two,
             {
