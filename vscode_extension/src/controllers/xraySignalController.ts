@@ -7,11 +7,10 @@ import { DecorationManager } from '../ui/decorationManager';
 import * as crypto from 'crypto';
 
 /**
- * XraySignalController: The advisory signal layer.
- * Listens to IDE events and maintains a continuous X-ray signal pipeline.
+ * XraySignalController is the advisory signal layer.
+ * It listens to IDE events and maintains a continuous X-ray signal pipeline.
  */
 export class XraySignalController {
-  private lastAbortController: AbortController | null = null;
   private lastState: any = null;
   private eventCounter = 0;
   private arbiter: SignalEventArbiter;
@@ -27,8 +26,8 @@ export class XraySignalController {
   }
 
   /**
-   * [INGESTION BUFFER] Primary entrypoint for X-ray signals.
-   * Handles classification and semantic coalescing.
+   * Primary entrypoint for X-ray signals.
+   * Handles event coalescing before dispatching to the signal arbiter.
    */
   public onEdit(doc: vscode.TextDocument, priority: EventPriority = EventPriority.SAVE, forceEmit: boolean = false) {
     if (doc.uri.scheme !== 'file') return;
@@ -38,13 +37,11 @@ export class XraySignalController {
 
     if (existing) {
         clearTimeout(existing.timer);
-        // Upgrade priority if needed
         if (priority < existing.priority) {
             existing.priority = priority;
         }
     }
 
-    // Window: 0ms for IMMEDIATE, 50ms for SAVE, 300ms for TYPING
     const window = (priority === EventPriority.IMMEDIATE) ? 0 : (priority === EventPriority.SAVE) ? 50 : 300;
 
     const timer = setTimeout(() => {
@@ -80,11 +77,7 @@ export class XraySignalController {
   }
 
   private async processXraySignal(doc: vscode.TextDocument, forceEmit: boolean, eventId: number) {
-    // Sequential Gate: Skip if a newer event already processed for this file
-    // (Handled by Arbiter deduplication, but additional safety here)
-    
     try {
-      // 1. Substrate Sync
       const content = doc.getText();
       const hash = crypto.createHash('sha256').update(content).digest('hex').substring(0, 8);
       const isTyping = !forceEmit;
@@ -105,7 +98,6 @@ export class XraySignalController {
       );
       const normalized = this.normalizeSignal(state);
 
-      // 2. Selective Emission Gate
       const shouldEmit = this.shouldEmit(this.lastState, normalized) || forceEmit;
 
       if (shouldEmit) {
@@ -115,7 +107,6 @@ export class XraySignalController {
         this.lastState = normalized;
         this.lensProvider.setState(normalized);
 
-        // --- FILTER: Only show meaningful signals ---
         const isMeaningful = normalized.insight?.risk !== 'low';
 
         if (isMeaningful) {
@@ -130,18 +121,15 @@ export class XraySignalController {
             this.diagnostics.flush(doc.uri);
         }
 
-        // Automatic remediation interventions removed (Advisory only)
-
-        // --- DECORATIONS (V52) ---
-        const editor = vscode.window.activeTextEditor;
-        if (editor && editor.document.uri.fsPath === doc.uri.fsPath) {
-            this.decorations.render(editor, normalized);
+        const activeEditor = vscode.window.activeTextEditor;
+        if (activeEditor && activeEditor.document.uri.fsPath === doc.uri.fsPath) {
+            this.decorations.render(activeEditor, normalized);
         }
       } else {
         this.diagnostics.clear(doc.uri);
-        const editor = vscode.window.activeTextEditor;
-        if (editor && editor.document.uri.fsPath === doc.uri.fsPath) {
-            this.decorations.clear(editor);
+        const activeEditor = vscode.window.activeTextEditor;
+        if (activeEditor && activeEditor.document.uri.fsPath === doc.uri.fsPath) {
+            this.decorations.clear(activeEditor);
         }
         console.log(`[X-ray Signal] SILENT UPDATE (v${normalized.version} [EID:${eventId}]) - Context stable.`);
       }
@@ -154,13 +142,11 @@ export class XraySignalController {
   private shouldEmit(oldState: any, newState: any): boolean {
     if (!oldState) return true;
     
-    // 1. Risk Change
     if (oldState.insight?.risk !== newState.insight?.risk) return true;
 
-    // 2. Critical Prediction detected
     if (newState.predicted && newState.predicted.some((p: any) => p.urgency === 'Critical')) {
         const oldHasCritical = oldState.predicted && oldState.predicted.some((p: any) => p.urgency === 'Critical');
-        if (!oldHasCritical) return true; // New critical risk!
+        if (!oldHasCritical) return true;
     }
 
     return false;
@@ -181,13 +167,11 @@ export class XraySignalController {
   }
 
   /**
-   * [AMBIENT FORMATTER]
-   * Translates X-ray state into an infrastructure-for-thought presence.
+   * Formats advisory X-ray state into a compact text summary for logs and messages.
    */
   private formatSignal(state: any): string {
     const lines: string[] = [];
 
-    // --- V31.5: Corrected Urgency Section ---
     if (state.predicted && state.predicted.length > 0) {
       const critical = state.predicted.filter((s: any) => s.urgency === 'Critical');
       const planned = state.predicted.filter((s: any) => s.urgency === 'Plan');
