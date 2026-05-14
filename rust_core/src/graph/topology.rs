@@ -225,7 +225,6 @@ impl GraphEngine {
             self.graph_version += 1;
             self.telemetry.indexing.indexed_edges += 1;
             
-            // Sync with security topology if it's a Call edge
             if metadata.kind == EdgeKind::Call {
                 if let (Some(f), Some(t)) = (self.resolve_node(from), self.resolve_node(to)) {
                     self.security.register_flow_edge(f, t);
@@ -238,10 +237,7 @@ impl GraphEngine {
     pub fn get_edge_count(&self) -> usize { self.graph.edge_count() }
     pub fn symbol_table_len(&self) -> usize { self.symbol_table.len() }
 
-    pub fn inspect_file(&mut self, file_path: &str) -> serde_json::Value {
-        let sw = crate::graph::telemetry::Stopwatch::start();
-        self.telemetry.query.inspect_file_calls += 1;
-
+    pub fn inspect_file_readonly(&self, file_path: &str) -> serde_json::Value {
         let file_key = Self::canonical_file_key(Path::new(file_path));
         let symbol_ids = self.file_symbols.get(&file_key).cloned().unwrap_or_default();
         let mut outgoing_calls = Vec::new();
@@ -261,14 +257,19 @@ impl GraphEngine {
             }
         }
 
-        let res = serde_json::json!({
+        serde_json::json!({
             "file": file_path,
             "file_key": file_key,
             "symbols": symbol_ids,
             "outgoing_calls": outgoing_calls,
             "freshness": self.file_freshness.get(&file_key)
-        });
+        })
+    }
 
+    pub fn inspect_file(&mut self, file_path: &str) -> serde_json::Value {
+        let sw = crate::graph::telemetry::Stopwatch::start();
+        self.telemetry.query.inspect_file_calls += 1;
+        let res = self.inspect_file_readonly(file_path);
         self.telemetry.query.inspect_file_total_ms += sw.elapsed_ms();
         res
     }
@@ -276,16 +277,12 @@ impl GraphEngine {
     pub fn remove_file_nodes(&mut self, file_path: &str) {
         let file_key = Self::canonical_file_key(Path::new(file_path));
 
-        // 1. Remove owned nodes
         if let Some(symbols) = self.file_symbols.remove(&file_key) {
             for symbol_id in symbols {
                 if let Some(node_idx) = self.index.remove(&symbol_id) {
                     self.graph.remove_node(node_idx);
                 }
-                // Mark symbol for cache invalidation (clone for security cleanup)
                 self.impact_cache.invalidate_symbols(&[symbol_id.clone()]);
-                
-                // Cleanup security topology
                 self.security.nodes.remove(&symbol_id);
                 self.security.edges.remove(&symbol_id);
                 for edges in self.security.edges.values_mut() {
@@ -294,29 +291,25 @@ impl GraphEngine {
             }
         }
 
-        // 2. Clear freshness state
         self.file_freshness.remove(&file_key);
-
-        // 3. Trigger transitive invalidation hook
         self.invalidate_dependent_caches(&file_key);
         self.graph_version += 1;
     }
 
-    fn invalidate_dependent_caches(&mut self, _file_key: &str) {
-        // Impact Cache already handled by remove_file_nodes or manual invalidation
-    }
+    fn invalidate_dependent_caches(&mut self, _file_key: &str) {}
 
-    pub fn get_telemetry_snapshot(&mut self) -> TelemetrySnapshot {
+    pub fn get_telemetry_snapshot_readonly(&self) -> TelemetrySnapshot {
         let mut tele = self.telemetry.clone();
         tele.graph_nodes = self.node_count();
         tele.graph_edges = self.get_edge_count();
         tele.symbol_table_size = self.symbol_table_len();
         tele.impact_cache = self.impact_cache.metrics();
-        
-        // RSS reporting
         let metrics = crate::observability::metrics::get_snapshot();
         tele.rss_mb = metrics.resident_set_mb as u64;
-        
         tele
+    }
+
+    pub fn get_telemetry_snapshot(&mut self) -> TelemetrySnapshot {
+        self.get_telemetry_snapshot_readonly()
     }
 }
