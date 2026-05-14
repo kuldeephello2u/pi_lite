@@ -1,14 +1,13 @@
-import asyncio
 import logging
 import os
 import sys
 import json
+from time import perf_counter
 from typing import Any
 from fastmcp import FastMCP
 from mcp_server.rpc_client import RpcClient
 from mcp_server import topology_scanner
 
-# Setup logging
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
@@ -16,56 +15,199 @@ logging.basicConfig(
 )
 logger = logging.getLogger("pi_lite.mcp_server")
 
-# Initialize MCP server
 mcp = FastMCP("pi-lite")
 rpc = RpcClient()
 
 def format_json(data: Any) -> str:
-    return json.dumps(data, indent=2)
+    return json.dumps(data, indent=2, sort_keys=True)
+
+def response_envelope(summary: str, data: Any, *, risk: str = "low", confidence: float = 1.0,
+                      scope: str = "repo", actions: list[str] | None = None,
+                      meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {
+        "summary": summary,
+        "insight": {
+            "risk": risk,
+            "confidence": confidence,
+            "scope": scope,
+        },
+        "data": data,
+        "actions": actions or [],
+        "meta": meta or {},
+    }
+
+def root_dir() -> str:
+    return os.environ.get("PI_LITE_ROOT", os.getcwd())
+
+def elapsed_ms(start: float) -> float:
+    return round((perf_counter() - start) * 1000, 2)
+
+def count_field(value: Any, key: str) -> int:
+    if isinstance(value, dict):
+        item = value.get(key)
+        if isinstance(item, int):
+            return item
+        if isinstance(item, list):
+            return len(item)
+        if isinstance(item, dict):
+            return len(item)
+    return 0
+
+def stats_number(stats: Any, *keys: str) -> int:
+    if not isinstance(stats, dict):
+        return 0
+    for key in keys:
+        value = stats.get(key)
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float):
+            return int(value)
+    return 0
 
 @mcp.tool()
 async def inspect_file(path: str) -> str:
     """Read and summarize a file's structure truth."""
+    start = perf_counter()
     res = await rpc.call("inspect_file", {"path": path})
-    return format_json(res)
+    symbols = count_field(res, "symbols")
+    calls = count_field(res, "outgoing_calls")
+    return format_json(response_envelope(
+        f"Inspected {path}: {symbols} symbols and {calls} outgoing calls found.",
+        res,
+        scope="file",
+        actions=["Use analyze_impact for symbols with broad graph reach."] if symbols else [],
+        meta={"tool": "inspect_file", "latency_ms": elapsed_ms(start)},
+    ))
 
 @mcp.tool()
 async def analyze_impact(symbol: str) -> str:
     """Analyze the impact of a symbol change across the graph."""
+    start = perf_counter()
     res = await rpc.call("analyze_impact", {"symbol": symbol})
-    return format_json(res)
+    impacted = count_field(res, "impact_nodes") or count_field(res, "nodes") or count_field(res, "affected")
+    risk = "high" if impacted >= 25 else "medium" if impacted >= 8 else "low"
+    return format_json(response_envelope(
+        f"Impact analysis for {symbol}: {impacted} impacted graph objects estimated.",
+        res,
+        risk=risk,
+        confidence=0.9,
+        scope="symbol",
+        actions=["Trace dependencies before editing this symbol."] if risk != "low" else [],
+        meta={"tool": "analyze_impact", "latency_ms": elapsed_ms(start)},
+    ))
 
 @mcp.tool()
 async def trace_dependencies(symbol: str, depth: int = 3) -> str:
     """Trace dependencies for a given symbol up to a certain depth."""
-    res = await rpc.call("query_symbol_graph", {"symbol": symbol, "depth": depth})
-    return format_json(res)
+    start = perf_counter()
+    bounded_depth = max(1, min(int(depth), 8))
+    res = await rpc.call("query_symbol_graph", {"symbol": symbol, "depth": bounded_depth})
+    graph_count = count_field(res, "graph")
+    return format_json(response_envelope(
+        f"Traced dependencies for {symbol} to depth {bounded_depth}: {graph_count} nodes returned.",
+        res,
+        risk="medium" if graph_count >= 25 else "low",
+        confidence=0.9,
+        scope="symbol",
+        actions=["Depth was bounded to protect the hot query path."] if bounded_depth != depth else [],
+        meta={"tool": "trace_dependencies", "latency_ms": elapsed_ms(start), "requested_depth": depth, "bounded_depth": bounded_depth},
+    ))
 
 @mcp.tool()
 async def status() -> str:
     """Check the operational status and metrics of the deterministic X-ray engine."""
+    start = perf_counter()
     res = await rpc.call("get_operational_stats", {})
-    return format_json(res)
+    return format_json(response_envelope(
+        "Pi Lite runtime status and graph metrics retrieved.",
+        res,
+        scope="runtime",
+        meta={"tool": "status", "latency_ms": elapsed_ms(start)},
+    ))
 
 @mcp.tool()
 async def check_architecture() -> str:
-    """Analyze the high-level architecture and node counts."""
-    res = await rpc.call("get_operational_stats", {})
-    return format_json(res)
+    """Analyze high-level architecture shape, service topology, and graph health."""
+    start = perf_counter()
+    stats = await rpc.call("get_operational_stats", {})
+    topo = topology_scanner.scan_service_topology(root_dir())
+
+    node_count = stats_number(stats, "graph_nodes", "node_count", "nodes")
+    edge_count = stats_number(stats, "graph_edges", "edge_count", "edges")
+    service_count = len(topo.get("services", []))
+    route_count = len(topo.get("http_routes", []))
+    rpc_count = len(topo.get("proto_rpcs", []))
+    topic_count = len(topo.get("topics", []))
+    deployment_count = len(topo.get("deployments", []))
+    density = round(edge_count / node_count, 3) if node_count else 0
+
+    signals: list[dict[str, str]] = []
+    if node_count == 0:
+        signals.append({"kind": "empty_graph", "severity": "high", "message": "No graph nodes are indexed yet."})
+    if density > 8:
+        signals.append({"kind": "dense_graph", "severity": "medium", "message": "Graph density is high; inspect coupling hotspots."})
+    if service_count > 1 and route_count + rpc_count + topic_count == 0:
+        signals.append({"kind": "service_boundary_unclear", "severity": "medium", "message": "Services were inferred but no API/RPC/topic contracts were detected."})
+    if topo.get("truncated"):
+        signals.append({"kind": "topology_scan_truncated", "severity": "medium", "message": "Topology scan reached its file budget."})
+
+    risk = "high" if any(s["severity"] == "high" for s in signals) else "medium" if signals else "low"
+    data = {
+        "graph": {"nodes": node_count, "edges": edge_count, "density": density},
+        "topology": {
+            "services": service_count,
+            "http_routes": route_count,
+            "proto_rpcs": rpc_count,
+            "topics": topic_count,
+            "deployments": deployment_count,
+            "files_scanned": topo.get("files_scanned", 0),
+            "truncated": bool(topo.get("truncated")),
+        },
+        "signals": signals,
+        "runtime": stats,
+    }
+    return format_json(response_envelope(
+        f"Architecture check: {node_count} graph nodes, {edge_count} edges, {service_count} services, {len(signals)} signals.",
+        data,
+        risk=risk,
+        confidence=0.85,
+        scope="repo",
+        actions=[s["message"] for s in signals],
+        meta={"tool": "check_architecture", "latency_ms": elapsed_ms(start)},
+    ))
 
 @mcp.tool()
 async def scan_topology() -> str:
     """Extract microservice topology: HTTP routes, RPCs, topics, and deployments."""
-    root = os.environ.get("PI_LITE_ROOT", os.getcwd())
-    topo = topology_scanner.scan_service_topology(root)
-    return format_json(topo)
+    start = perf_counter()
+    topo = topology_scanner.scan_service_topology(root_dir())
+    services = len(topo.get("services", []))
+    routes = len(topo.get("http_routes", []))
+    return format_json(response_envelope(
+        f"Scanned topology: {services} services and {routes} HTTP routes detected.",
+        topo,
+        risk="medium" if topo.get("truncated") else "low",
+        confidence=0.85,
+        scope="repo",
+        actions=["Topology scan reached its file budget; narrow PI_LITE_ROOT if needed."] if topo.get("truncated") else [],
+        meta={"tool": "scan_topology", "latency_ms": elapsed_ms(start)},
+    ))
 
 @mcp.tool()
 async def trace_service_flow(service: str) -> str:
     """Trace dependencies and flow for a specific service."""
-    root = os.environ.get("PI_LITE_ROOT", os.getcwd())
-    flow = topology_scanner.trace_service_dependencies(root, service)
-    return format_json(flow)
+    start = perf_counter()
+    flow = topology_scanner.trace_service_dependencies(root_dir(), service)
+    related = sum(len(flow.get(key, [])) for key in ("deployments", "http_routes", "proto_rpcs", "topics"))
+    return format_json(response_envelope(
+        f"Service flow for {service}: {related} related topology objects found.",
+        flow,
+        risk="medium" if related >= 20 else "low",
+        confidence=0.85,
+        scope="service",
+        actions=["Run scan_topology for repository-wide context."] if related == 0 else [],
+        meta={"tool": "trace_service_flow", "latency_ms": elapsed_ms(start)},
+    ))
 
 if __name__ == "__main__":
     transport = os.environ.get("MCP_TRANSPORT", "stdio")
