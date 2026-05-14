@@ -81,8 +81,8 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
             let depth = req.params["depth"].as_u64().unwrap_or(3) as u32;
             let mut budget = pi_core_lite::query::query_budget::QueryBudget::default();
             budget.max_depth = depth;
-            let mut engine = state.engine.write().await;
-            let nodes = engine.get_trace(symbol.to_string(), &budget);
+            let engine = state.engine.read().await;
+            let nodes = engine.get_trace_readonly(symbol.to_string(), &budget);
             graph_version = engine.graph_version;
             (Some(serde_json::json!({"graph": nodes, "symbol": symbol})), None)
         }
@@ -94,8 +94,8 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
             (Some(serde_json::to_value(res).unwrap_or(serde_json::Value::Null)), None)
         }
         "get_operational_stats" => {
-            let mut engine = state.engine.write().await;
-            let tele = engine.get_telemetry_snapshot();
+            let engine = state.engine.read().await;
+            let tele = engine.get_telemetry_snapshot_readonly();
             graph_version = engine.graph_version;
             (Some(serde_json::to_value(tele).unwrap_or(serde_json::Value::Null)), None)
         }
@@ -116,8 +116,8 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
         }
         "inspect_file" => {
             let path = req.params["path"].as_str().unwrap_or("");
-            let mut engine = state.engine.write().await;
-            let inspection = engine.inspect_file(path);
+            let engine = state.engine.read().await;
+            let inspection = engine.inspect_file_readonly(path);
             graph_version = engine.graph_version;
             (Some(serde_json::to_value(inspection).unwrap_or(serde_json::Value::Null)), None)
         }
@@ -183,8 +183,8 @@ async fn log_mcp_call(state: &Arc<ServerState>, req: &Request, res: &Response, l
 }
 
 async fn export_status(state: &Arc<ServerState>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mut engine = state.engine.write().await;
-    let tele = engine.get_telemetry_snapshot();
+    let engine = state.engine.read().await;
+    let tele = engine.get_telemetry_snapshot_readonly();
     
     let snapshot_path = std::path::Path::new(&state.data_dir).join("snapshot.bin");
     let snapshot_size_kb = std::fs::metadata(snapshot_path).map(|m| m.len() / 1024).unwrap_or(0);
