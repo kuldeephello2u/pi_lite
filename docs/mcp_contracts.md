@@ -4,9 +4,21 @@ This document is the source of truth for the current production MCP surface.
 
 Pi Lite is a deterministic, read-only codebase X-ray provider. MCP tools inspect indexed structure and return advisory information for IDE agents.
 
+## Product Boundary
+
+Pi Lite provides structural truth. Antigravity and other IDE agents decide how to use that truth.
+
+The tool surface is grouped into three layers:
+
+1. Core X-ray tools
+2. Runtime and diagnostic tools
+3. IDE compatibility tools
+
+Only the core X-ray tools are the primary product surface. Runtime and IDE compatibility tools exist to support connection health, live editor integration, and observability.
+
 ## Standard Response Envelope
 
-Every production MCP tool should return this shape:
+Every production MCP tool should return this shape when possible:
 
 ```json
 {
@@ -32,7 +44,9 @@ Fields:
 - `actions`: optional suggested checks.
 - `meta`: latency, graph version, generation ID, cache state, budget usage, and transport metadata.
 
-## Canonical Tools
+## Core X-ray Tools
+
+These are the primary Pi Lite product tools. They reveal codebase structure without choosing implementation actions.
 
 ### `inspect_file`
 
@@ -76,34 +90,6 @@ Scope: `symbol`
 
 Depth must be bounded by the server. Traversal order must be deterministic for the same graph version.
 
-### `status`
-
-Return operational status and metrics for the deterministic X-ray engine.
-
-Input:
-
-```json
-{}
-```
-
-Scope: `runtime`
-
-Expected data includes graph size, graph version, snapshot/cache health, watcher/indexing state, memory, and telemetry when available.
-
-### `check_architecture`
-
-Analyze high-level architecture shape from graph and topology signals.
-
-Input:
-
-```json
-{}
-```
-
-Scope: `repo`
-
-Expected data includes node and edge counts, graph density, service count, route/RPC/topic/deployment counts, and advisory structural signals.
-
 ### `scan_topology`
 
 Extract microservice topology such as HTTP routes, RPCs, topics, and deployments.
@@ -132,6 +118,87 @@ Scope: `service`
 
 Expected data includes related deployments, routes, RPCs, and topics.
 
+## Runtime And Diagnostic Tools
+
+These tools support connection setup, runtime health, and operational visibility.
+
+### `initialize`
+
+Initialize or negotiate runtime transport details.
+
+Input:
+
+```json
+{"project_root": "/path/to/repo"}
+```
+
+Scope: `runtime`
+
+Expected data includes runtime status, generation ID, transport details, and socket path when available.
+
+### `status`
+
+Return operational status and metrics for the deterministic X-ray engine.
+
+Input:
+
+```json
+{}
+```
+
+Scope: `runtime`
+
+Expected data includes graph size, graph version, snapshot/cache health, watcher/indexing state, memory, and telemetry when available.
+
+### `check_architecture`
+
+Analyze high-level architecture shape from graph and topology signals.
+
+Input:
+
+```json
+{}
+```
+
+Scope: `repo`
+
+Expected data includes node and edge counts, graph density, service count, route/RPC/topic/deployment counts, and advisory structural signals.
+
+## IDE Compatibility Tools
+
+These tools support live editor integration. They are allowed only as advisory signal and observability paths.
+
+### `perceive`
+
+Return live editor X-ray context for a file edit/open/save event.
+
+### `evaluate`
+
+Return advisory structural evaluation for current file content.
+
+### `simulate`
+
+Return likely structural impact for proposed content or a proposed change. This is advisory simulation, not implementation authority.
+
+### `set_branch`
+
+Set the active Git branch context for graph/worldview selection.
+
+### `record_outcome`
+
+Record optional observability feedback about whether a suggested check or insight was useful.
+
+## Future Friendly Aliases
+
+The following aliases may be introduced later without replacing the canonical tools:
+
+- `get_codebase_xray` -> `scan_topology` plus `status` summary
+- `trace_connection` -> `trace_dependencies` or `trace_service_flow`
+- `get_impact_preview` -> `analyze_impact`
+- `query_symbol_graph` -> `trace_dependencies`
+- `map_service_dependencies` -> `scan_topology`
+- `simulate_change` -> `simulate`
+
 ## Compatibility Rule
 
-Do not rename the canonical tools without a versioned migration. Older or future names may exist as aliases, but these seven tools remain the production surface until this document is explicitly versioned.
+Do not rename the canonical tools without a versioned migration. Aliases may exist, but the grouped tools above define the production boundary.
