@@ -185,6 +185,6 @@ export class SignalEventExecutor {
 }
 
 // Signal monitoring
-export { SignalEventScheduler as CyberneticScheduler };
+export { SignalEventScheduler as AdvisoryScheduler };
 export { SignalEventExecutor as PIExecutor };
 export type PIEvent = SignalEvent;

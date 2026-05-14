@@ -234,6 +234,12 @@ async def scan_topology(
     topo = topology_scanner.scan_service_topology(root_dir())
     services = len(topo.get("services", []))
     routes = len(topo.get("http_routes", []))
+    
+    latency = elapsed_ms(start)
+    res_bytes = len(json.dumps(topo).encode("utf-8"))
+    correlation = filter_correlation(agent, task_id, session_id, workspace, intent)
+    log_python_tool_call("scan_topology", latency, True, res_bytes, correlation)
+
     return format_json(response_envelope(
         f"Scanned topology: {services} services and {routes} HTTP routes detected.",
         topo,
@@ -241,7 +247,7 @@ async def scan_topology(
         confidence=0.85,
         scope="repo",
         actions=["Topology scan reached its file budget; narrow PI_LITE_ROOT if needed."] if topo.get("truncated") else [],
-        meta={"tool": "scan_topology", "latency_ms": elapsed_ms(start)},
+        meta={"tool": "scan_topology", "latency_ms": latency},
     ))
 
 @mcp.tool()
@@ -257,6 +263,12 @@ async def trace_service_flow(
     start = perf_counter()
     flow = topology_scanner.trace_service_dependencies(root_dir(), service)
     related = sum(len(flow.get(key, [])) for key in ("deployments", "http_routes", "proto_rpcs", "topics"))
+    
+    latency = elapsed_ms(start)
+    res_bytes = len(json.dumps(flow).encode("utf-8"))
+    correlation = filter_correlation(agent, task_id, session_id, workspace, intent)
+    log_python_tool_call("trace_service_flow", latency, True, res_bytes, correlation)
+
     return format_json(response_envelope(
         f"Service flow for {service}: {related} related topology objects found.",
         flow,
@@ -264,7 +276,7 @@ async def trace_service_flow(
         confidence=0.85,
         scope="service",
         actions=["Run scan_topology for repository-wide context."] if related == 0 else [],
-        meta={"tool": "trace_service_flow", "latency_ms": elapsed_ms(start)},
+        meta={"tool": "trace_service_flow", "latency_ms": latency},
     ))
 
 @mcp.tool()
@@ -302,6 +314,28 @@ def filter_correlation(agent: str, task_id: str | None, session_id: str | None, 
     if workspace: fields["workspace"] = workspace
     if intent: fields["intent"] = intent
     return fields
+
+def log_python_tool_call(tool: str, latency_ms: float, success: bool, result_size_bytes: int, correlation: dict[str, str]) -> None:
+    try:
+        from datetime import datetime, timezone
+        root = root_dir()
+        log_dir = os.path.join(root, ".pi_lite", "logs")
+        os.makedirs(log_dir, exist_ok=True)
+        log_path = os.path.join(log_dir, "mcp_tools.jsonl")
+        
+        entry = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "tool": tool,
+            "latency_ms": latency_ms,
+            "success": success,
+            "result_size_bytes": result_size_bytes,
+        }
+        entry.update(correlation)
+        
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+    except Exception as e:
+        logger.warning(f"Failed to log Python tool call: {e}")
 
 if __name__ == "__main__":
     transport = os.environ.get("MCP_TRANSPORT", "stdio")

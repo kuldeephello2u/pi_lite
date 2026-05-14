@@ -57,7 +57,7 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    host = "0.0.0.0"
+    host = "127.0.0.1"
     port = 8765
     print(f"Pi Lite dashboard running at http://{host}:{port}")
     ThreadingHTTPServer((host, port), Handler).serve_forever()
