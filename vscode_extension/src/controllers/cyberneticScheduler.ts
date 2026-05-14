@@ -4,7 +4,7 @@ export enum Priority {
   TYPING = 2
 }
 
-export interface PIEvent {
+export interface SignalEvent {
   id: number;
   file: string;
   priority: Priority;
@@ -16,7 +16,7 @@ export interface PIEvent {
 export class TokenBucket {
   capacity: number;
   tokens: number;
-  refillRate: number; // tokens/sec
+  refillRate: number;
   lastRefill: number;
 
   constructor(capacity: number, refillRate: number) {
@@ -43,18 +43,11 @@ export class TokenBucket {
   }
 }
 
-export class PIDController {
-  kp: number;
-  ki: number;
-  kd: number;
-  integral = 0;
-  prevError = 0;
+export class SignalRateController {
+  private integral = 0;
+  private prevError = 0;
 
-  constructor(kp: number, ki: number, kd: number) {
-    this.kp = kp;
-    this.ki = ki;
-    this.kd = kd;
-  }
+  constructor(private kp: number, private ki: number, private kd: number) {}
 
   update(target: number, current: number): number {
     const error = target - current;
@@ -65,11 +58,11 @@ export class PIDController {
   }
 }
 
-export class CyberneticScheduler {
-  private queues: Map<Priority, PIEvent[]> = new Map();
+export class SignalEventScheduler {
+  private queues: Map<Priority, SignalEvent[]> = new Map();
   private buckets: Map<Priority, TokenBucket> = new Map();
-  private pid = new PIDController(0.1, 0.01, 0.05);
-  private targetLatency = 100; // ms
+  private rateController = new SignalRateController(0.1, 0.01, 0.05);
+  private targetLatency = 100;
   private globalId = 0;
 
   constructor() {
@@ -82,8 +75,8 @@ export class CyberneticScheduler {
     this.buckets.set(Priority.TYPING, new TokenBucket(5, 5));
   }
 
-  enqueue(file: string | PIEvent, priority?: Priority, payload?: any, callback?: () => Promise<any>) {
-    let event: PIEvent;
+  enqueue(file: string | SignalEvent, priority?: Priority, payload?: any, callback?: () => Promise<any>) {
+    let event: SignalEvent;
     
     if (typeof file === 'string') {
       event = {
@@ -107,8 +100,7 @@ export class CyberneticScheduler {
     }
   }
 
-  dequeue(): PIEvent | null {
-    // IMMEDIATE bypass
+  dequeue(): SignalEvent | null {
     const immediate = this.queues.get(Priority.IMMEDIATE)!;
     if (immediate.length) return immediate.shift()!;
 
@@ -125,14 +117,12 @@ export class CyberneticScheduler {
   }
 
   adjust(observedLatencyMs: number) {
-    const correction = this.pid.update(this.targetLatency, observedLatencyMs);
+    const correction = this.rateController.update(this.targetLatency, observedLatencyMs);
     const typingBucket = this.buckets.get(Priority.TYPING)!;
-    
-    // Self-tuning: adjust refill rate but keep within bounds [0.5, 50]
     typingBucket.refillRate = Math.min(50, Math.max(0.5, typingBucket.refillRate + correction));
     
     if (correction !== 0) {
-        console.log(`[Cybernetic] PID Adjustment: correction=${correction.toFixed(2)}, new typingRate=${typingBucket.refillRate.toFixed(2)}`);
+      console.log(`[SignalScheduler] Rate adjustment: correction=${correction.toFixed(2)}, typingRate=${typingBucket.refillRate.toFixed(2)}`);
     }
   }
 
@@ -144,12 +134,12 @@ export class CyberneticScheduler {
   }
 }
 
-export class PIExecutor {
+export class SignalEventExecutor {
   private isRunning = false;
-  private errorBackoff = 100; // ms
+  private errorBackoff = 100;
   private maxErrorBackoff = 5000;
 
-  constructor(private scheduler: CyberneticScheduler) {}
+  constructor(private scheduler: SignalEventScheduler) {}
 
   async start() {
     if (this.isRunning) return;
@@ -168,25 +158,20 @@ export class PIExecutor {
         await event.callback();
         const latency = Date.now() - start;
         this.scheduler.adjust(latency);
-        // Reset backoff on success
         this.errorBackoff = 100;
       } catch (e: any) {
         const latency = Date.now() - start;
-        console.error(`[Executor] Event ${event.id} failed (${latency}ms):`, e);
+        console.error(`[SignalExecutor] Event ${event.id} failed (${latency}ms):`, e);
         
-        // Check if error is retryable (not rate-limit or server errors)
         const isRetryable = e.message && !e.message.includes('Transport Offline');
         
         if (isRetryable && this.errorBackoff < this.maxErrorBackoff) {
-          // Back off and re-enqueue the event for retry
           this.errorBackoff = Math.min(this.maxErrorBackoff, this.errorBackoff * 1.5);
-          console.warn(`[Executor] Backing off ${this.errorBackoff.toFixed(0)}ms before retry...`);
-          
+          console.warn(`[SignalExecutor] Backing off ${this.errorBackoff.toFixed(0)}ms before retry...`);
           await new Promise(resolve => setTimeout(resolve, this.errorBackoff));
-          // Re-enqueue the event
           this.scheduler.enqueue(event);
         } else if (!isRetryable) {
-          console.error(`[Executor] Non-retryable error, dropping event ${event.id}`);
+          console.error(`[SignalExecutor] Non-retryable error, dropping event ${event.id}`);
         }
         
         this.scheduler.adjust(latency + this.errorBackoff);
@@ -198,3 +183,8 @@ export class PIExecutor {
     this.isRunning = false;
   }
 }
+
+// Backward-compatible exports for older imports. New code should use SignalEvent* names.
+export { SignalEventScheduler as CyberneticScheduler };
+export { SignalEventExecutor as PIExecutor };
+export type PIEvent = SignalEvent;
