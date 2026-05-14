@@ -42,6 +42,8 @@ TOOL_LATENCY_THRESHOLDS_MS = {
 DEFAULT_LATENCY_THRESHOLD_MS = 250
 HOT_PATH_TOOLS = {"perceive", "evaluate", "simulate", "set_branch", "record_outcome"}
 MIN_RATE_WARNING_CALLS = 5
+TASK_LEVEL_OUTCOMES = {"task_started", "task_completed", "task_abandoned", "tests_run", "edit_completed", "commit_created"}
+TOOL_LEVEL_OUTCOMES = {"used", "used_by_agent", "referenced", "followed_by_edit", "patch", "abandoned", "ignored", "not_used", "failed_task", "misleading"}
 
 def get_telemetry_logs():
     paths = list(LOGS)
@@ -153,6 +155,8 @@ def effectiveness(tool, calls, failures, retries, avg_latency, abandoned, used, 
     latency_threshold = latency_threshold_for(tool)
     enough_samples = calls >= MIN_RATE_WARNING_CALLS
 
+    if tool == "record_outcome":
+        return "telemetry event recorded"
     if enough_samples and failure_rate > 0.10:
         return "needs attention: high failure rate"
     if failures:
@@ -184,15 +188,30 @@ def load_outcomes():
     return rows, sources
 
 
+def outcome_kind(outcome):
+    return str(outcome.get("event") or outcome.get("outcome") or "used").lower()
+
+
 def outcome_applies(call, outcome):
     call_id = call.get("call_id") or call.get("id")
     outcome_call_id = outcome.get("call_id") or outcome.get("mcp_call_id")
-    if call_id and outcome_call_id and str(call_id) == str(outcome_call_id):
-        return True
+    if call_id and outcome_call_id:
+        return str(call_id) == str(outcome_call_id)
 
     tool = str(call.get("tool") or call.get("name") or "")
     outcome_tool = outcome.get("tool")
-    if outcome_tool and str(outcome_tool) != tool:
+    if outcome_tool:
+        return str(outcome_tool) == tool
+
+    kind = outcome_kind(outcome)
+    if kind in TASK_LEVEL_OUTCOMES:
+        return False
+    if kind not in TOOL_LEVEL_OUTCOMES:
+        return False
+
+    call_task = call.get("task_id")
+    outcome_task = outcome.get("task_id")
+    if call_task and outcome_task and str(call_task) != str(outcome_task):
         return False
 
     call_ts = parse_ts(call.get("timestamp"))
@@ -207,18 +226,20 @@ def outcome_applies(call, outcome):
 def correlate_outcomes(calls, outcomes):
     enriched = []
     outcome_counts = Counter()
+    for outcome in outcomes:
+        outcome_counts[outcome_kind(outcome)] += 1
+
     for call in calls:
         row = dict(call)
         matches = [o for o in outcomes if outcome_applies(call, o)]
         for outcome in matches:
-            kind = str(outcome.get("event") or outcome.get("outcome") or "used")
-            outcome_counts[kind] += 1
+            kind = outcome_kind(outcome)
             if kind in {"used", "used_by_agent", "referenced"}:
                 row["used_by_agent"] = True
-            elif kind in {"edit", "edit_completed", "followed_by_edit", "patch", "commit", "commit_created"}:
-                row["followed_by_edit"] = "edit" in kind or "patch" in kind
+            elif kind in {"followed_by_edit", "patch"}:
+                row["followed_by_edit"] = True
                 row["used_by_agent"] = True
-            elif kind in {"abandoned", "task_abandoned", "ignored", "not_used"}:
+            elif kind in {"abandoned", "ignored", "not_used"}:
                 row["abandoned"] = True
             elif kind in {"failed_task", "misleading"}:
                 row["abandoned"] = True
@@ -333,7 +354,7 @@ def summarize_tasks(rows, outcomes):
         tid = o.get("task_id")
         if not tid:
             continue
-        event = str(o.get("event") or "").lower()
+        event = outcome_kind(o)
         if "edit" in event:
             tasks_followed_by_edit.add(tid)
         if "commit" in event:
