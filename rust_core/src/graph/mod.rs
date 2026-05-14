@@ -1,3 +1,6 @@
+//! Graph owns deterministic symbol topology, cache state, invalidation, and telemetry snapshots.
+//! Treat exported graph types as substrate contracts; avoid schema changes without migration.
+
 pub mod topology;
 pub mod symbol_ids;
 pub mod invalidation;
