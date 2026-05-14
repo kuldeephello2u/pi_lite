@@ -122,42 +122,86 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
             (Some(serde_json::to_value(inspection).unwrap_or(serde_json::Value::Null)), None)
         }
         "perceive" => {
-            let symbol = req.params["file_path"].as_str().unwrap_or("");
+            let file_path = req.params["file_path"].as_str().unwrap_or("");
             let mut engine = state.engine.write().await;
-            let res = engine.analyze_impact_deterministic(symbol, 3);
+            
+            let file_key = pi_core_lite::graph::GraphEngine::canonical_file_key(std::path::Path::new(file_path));
+            let symbols = engine.file_symbols.get(&file_key).cloned().unwrap_or_default();
+            
+            let mut aggregated_nodes = Vec::new();
+            let mut max_risk = 0.0f32;
+            
+            for symbol in symbols {
+                let res = engine.analyze_impact_deterministic(&symbol, 3);
+                max_risk = max_risk.max(res.risk_score);
+                aggregated_nodes.extend(res.impacted_nodes);
+            }
+            
+            // Dedup impacted nodes
+            aggregated_nodes.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+            aggregated_nodes.dedup_by(|a, b| a.symbol == b.symbol);
+            
             graph_version = engine.graph_version;
             
-            let decision = if res.risk_score > 0.8 { "BLOCK" } else if res.risk_score > 0.4 { "WARN" } else { "ALLOW" };
+            let decision = if max_risk > 0.8 { "BLOCK" } else if max_risk > 0.4 { "WARN" } else { "ALLOW" };
             (Some(serde_json::json!({
                 "decision": decision,
-                "reason": format!("Impact analysis score: {:.2}", res.risk_score),
+                "reason": format!("Aggregate impact risk: {:.2}", max_risk),
                 "confidence": 0.9,
-                "impact_nodes": res.impacted_nodes.len(),
+                "impact_nodes": aggregated_nodes.len(),
                 "generation_id": state.generation_id
             })), None)
         }
         "evaluate" => {
-            let symbol = req.params["file_path"].as_str().unwrap_or("");
+            let file_path = req.params["file_path"].as_str().unwrap_or("");
             let mut engine = state.engine.write().await;
-            let res = engine.analyze_impact_deterministic(symbol, 2);
+            
+            let file_key = pi_core_lite::graph::GraphEngine::canonical_file_key(std::path::Path::new(file_path));
+            let symbols = engine.file_symbols.get(&file_key).cloned().unwrap_or_default();
+            
+            let mut max_risk = 0.0f32;
+            for symbol in symbols {
+                let res = engine.analyze_impact_deterministic(&symbol, 2);
+                max_risk = max_risk.max(res.risk_score);
+            }
+            
             graph_version = engine.graph_version;
             
-            let decision = if res.risk_score > 0.7 { "BLOCK" } else { "ALLOW" };
+            let decision = if max_risk > 0.7 { "BLOCK" } else { "ALLOW" };
             (Some(serde_json::json!({
                 "decision": decision,
-                "risk_score": res.risk_score,
+                "risk_score": max_risk,
                 "violations": []
             })), None)
         }
         "simulate" => {
-            let symbol = req.params["file_path"].as_str().unwrap_or("");
+            let file_path = req.params["file_path"].as_str().unwrap_or("");
             let mut engine = state.engine.write().await;
-            let res = engine.analyze_impact_deterministic(symbol, 5);
+            
+            let file_key = pi_core_lite::graph::GraphEngine::canonical_file_key(std::path::Path::new(file_path));
+            let symbols = engine.file_symbols.get(&file_key).cloned().unwrap_or_default();
+            
+            let mut aggregated_nodes = Vec::new();
+            let mut max_risk = 0.0f32;
+            
+            for symbol in symbols {
+                let res = engine.analyze_impact_deterministic(&symbol, 5);
+                max_risk = max_risk.max(res.risk_score);
+                aggregated_nodes.extend(res.impacted_nodes);
+            }
+            
+            aggregated_nodes.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+            aggregated_nodes.dedup_by(|a, b| a.symbol == b.symbol);
+            
             graph_version = engine.graph_version;
             
             (Some(serde_json::json!({
-                "impact": res,
-                "severity": if res.risk_score > 0.5 { "high" } else { "low" }
+                "impact": {
+                    "symbol_id": file_path,
+                    "risk_score": max_risk,
+                    "impacted_nodes": aggregated_nodes
+                },
+                "severity": if max_risk > 0.5 { "high" } else { "low" }
             })), None)
         }
         "set_branch" => {

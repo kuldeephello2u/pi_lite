@@ -115,7 +115,7 @@ export class DirectSocketClient {
                 if (res.status === 'error') {
                     reject(new Error(res.error?.message || 'Unknown substrate error'));
                 } else {
-                    resolve(res);
+                    resolve(res.result);
                 }
             });
 
