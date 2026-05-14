@@ -164,6 +164,13 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
                 "advisory": "Branch name observed for IDE context; graph semantics are unchanged."
             })), None)
         }
+        "record_outcome" => {
+            if let Err(e) = log_agent_outcome(&state, &req).await {
+                (None, Some(format!("Failed to record outcome: {}", e)))
+            } else {
+                (Some(serde_json::json!({"status": "ok", "message": "Outcome recorded"})), None)
+            }
+        }
         _ => (None, Some(format!("Unknown method: {}", req.method))),
     };
 
@@ -200,7 +207,7 @@ async fn log_mcp_call(state: &Arc<ServerState>, req: &Request, res: &Response, l
     let _ = std::fs::create_dir_all(&telemetry_dir);
     let log_path = telemetry_dir.join("mcp_tools.jsonl");
 
-    let log_entry = serde_json::json!({
+    let mut log_entry = serde_json::json!({
         "timestamp": chrono::Utc::now().to_rfc3339(),
         "context": state.telemetry,
         "tool": req.method,
@@ -208,6 +215,44 @@ async fn log_mcp_call(state: &Arc<ServerState>, req: &Request, res: &Response, l
         "success": res.status == "ok",
         "result_size_bytes": serde_json::to_vec(&res.result).unwrap_or_default().len()
     });
+
+    // Correlation fields
+    if let Some(obj) = log_entry.as_object_mut() {
+        for field in &["agent", "task_id", "session_id", "workspace", "intent"] {
+            if let Some(val) = req.params.get(*field) {
+                obj.insert(field.to_string(), val.clone());
+            }
+        }
+    }
+
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)?;
+    
+    writeln!(file, "{}", serde_json::to_string(&log_entry)?)?;
+    Ok(())
+}
+
+async fn log_agent_outcome(state: &Arc<ServerState>, req: &Request) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let telemetry_dir = state.telemetry.get_telemetry_path(&state.data_dir);
+    let _ = std::fs::create_dir_all(&telemetry_dir);
+    let log_path = telemetry_dir.join("agent_outcomes.jsonl");
+
+    let mut log_entry = serde_json::json!({
+        "timestamp": chrono::Utc::now().to_rfc3339(),
+        "context": state.telemetry,
+        "event": req.params.get("event").and_then(|v| v.as_str()).unwrap_or("unknown"),
+    });
+
+    if let Some(obj) = log_entry.as_object_mut() {
+        for field in &["agent", "task_id", "session_id", "workspace", "intent", "tool", "success"] {
+            if let Some(val) = req.params.get(*field) {
+                obj.insert(field.to_string(), val.clone());
+            }
+        }
+    }
 
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new()

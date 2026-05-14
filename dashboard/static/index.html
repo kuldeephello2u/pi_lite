@@ -111,6 +111,11 @@
       </section>
 
       <section>
+        <h2>Antigravity Task Usage</h2>
+        <div id="antigravity"></div>
+      </section>
+
+      <section>
         <h2>Warnings</h2>
         <div id="warnings"></div>
       </section>
@@ -327,15 +332,40 @@
       ].join('');
     }
 
+    function renderAntigravity(data) {
+      const ag = data.antigravity || {};
+      $('antigravity').innerHTML = [
+        row('Tasks observed', ag.total_tasks ?? 0),
+        row('Tasks using Pi Lite', ag.tasks_using_pi_lite ?? 0),
+        row('Pi Lite usage rate', pct(ag.pi_lite_usage_rate ?? 0)),
+        row('Avg calls per task', ag.avg_pi_lite_calls_per_task ?? 0),
+        row('Followed by edit', ag.tasks_followed_by_edit ?? 0),
+        row('Followed by commit', ag.tasks_followed_by_commit ?? 0),
+        row('Tasks abandoned', ag.tasks_abandoned_after_pi_lite ?? 0),
+      ].join('');
+    }
+
+    let currentAbortController = null;
     async function load() {
+      if (currentAbortController) {
+        currentAbortController.abort();
+      }
+      currentAbortController = new AbortController();
+      const { signal } = currentAbortController;
+
       try {
-        const res = await fetch('/api/summary', { cache:'no-store' });
+        const res = await fetch('/api/summary', { cache:'no-store', signal });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ error: res.statusText }));
+          throw new Error(err.error || `HTTP ${res.status}`);
+        }
         const data = await res.json();
         const x = normalize(data);
-        renderKpis(x); renderWarnings(x); renderSystem(x); renderToolEffectiveness(x); renderCache(x); renderInvalidation(x); renderSecurity(x); renderRecent(x); renderProvenance(data); renderContext(data);
+        renderKpis(x); renderWarnings(x); renderSystem(x); renderAntigravity(data); renderToolEffectiveness(x); renderCache(x); renderInvalidation(x); renderSecurity(x); renderRecent(x); renderProvenance(data); renderContext(data);
         $('raw').textContent = JSON.stringify(data, null, 2);
         $('updated').textContent = `Updated ${new Date().toLocaleTimeString()}`;
       } catch (e) {
+        if (e.name === 'AbortError') return;
         $('warnings').innerHTML = `<div class="warning">Dashboard error: ${e.message}</div>`;
         $('updated').textContent = 'Error';
       }

@@ -65,10 +65,20 @@ def stats_number(stats: Any, *keys: str) -> int:
     return 0
 
 @mcp.tool()
-async def inspect_file(path: str) -> str:
+async def inspect_file(
+    path: str,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None
+) -> str:
     """Read and summarize a file's structure truth."""
     start = perf_counter()
-    res = await rpc.call("inspect_file", {"path": path})
+    params = {"path": path}
+    params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
+    
+    res = await rpc.call("inspect_file", params)
     symbols = count_field(res, "symbols")
     calls = count_field(res, "outgoing_calls")
     return format_json(response_envelope(
@@ -80,10 +90,20 @@ async def inspect_file(path: str) -> str:
     ))
 
 @mcp.tool()
-async def analyze_impact(symbol: str) -> str:
+async def analyze_impact(
+    symbol: str,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None
+) -> str:
     """Analyze the impact of a symbol change across the graph."""
     start = perf_counter()
-    res = await rpc.call("analyze_impact", {"symbol": symbol})
+    params = {"symbol": symbol}
+    params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
+    
+    res = await rpc.call("analyze_impact", params)
     impacted = count_field(res, "impact_nodes") or count_field(res, "nodes") or count_field(res, "affected")
     risk = "high" if impacted >= 25 else "medium" if impacted >= 8 else "low"
     return format_json(response_envelope(
@@ -97,11 +117,22 @@ async def analyze_impact(symbol: str) -> str:
     ))
 
 @mcp.tool()
-async def trace_dependencies(symbol: str, depth: int = 3) -> str:
+async def trace_dependencies(
+    symbol: str,
+    depth: int = 3,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None
+) -> str:
     """Trace dependencies for a given symbol up to a certain depth."""
     start = perf_counter()
     bounded_depth = max(1, min(int(depth), 8))
-    res = await rpc.call("query_symbol_graph", {"symbol": symbol, "depth": bounded_depth})
+    params = {"symbol": symbol, "depth": bounded_depth}
+    params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
+    
+    res = await rpc.call("query_symbol_graph", params)
     graph_count = count_field(res, "graph")
     return format_json(response_envelope(
         f"Traced dependencies for {symbol} to depth {bounded_depth}: {graph_count} nodes returned.",
@@ -114,10 +145,17 @@ async def trace_dependencies(symbol: str, depth: int = 3) -> str:
     ))
 
 @mcp.tool()
-async def status() -> str:
+async def status(
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None
+) -> str:
     """Check the operational status and metrics of the deterministic X-ray engine."""
     start = perf_counter()
-    res = await rpc.call("get_operational_stats", {})
+    params = filter_correlation(agent, task_id, session_id, workspace, intent)
+    res = await rpc.call("get_operational_stats", params)
     return format_json(response_envelope(
         "Pi Lite runtime status and graph metrics retrieved.",
         res,
@@ -126,10 +164,17 @@ async def status() -> str:
     ))
 
 @mcp.tool()
-async def check_architecture() -> str:
+async def check_architecture(
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None
+) -> str:
     """Analyze high-level architecture shape, service topology, and graph health."""
     start = perf_counter()
-    stats = await rpc.call("get_operational_stats", {})
+    params = filter_correlation(agent, task_id, session_id, workspace, intent)
+    stats = await rpc.call("get_operational_stats", params)
     topo = topology_scanner.scan_service_topology(root_dir())
 
     node_count = stats_number(stats, "graph_nodes", "node_count", "nodes")
@@ -177,7 +222,13 @@ async def check_architecture() -> str:
     ))
 
 @mcp.tool()
-async def scan_topology() -> str:
+async def scan_topology(
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None
+) -> str:
     """Extract microservice topology: HTTP routes, RPCs, topics, and deployments."""
     start = perf_counter()
     topo = topology_scanner.scan_service_topology(root_dir())
@@ -194,7 +245,14 @@ async def scan_topology() -> str:
     ))
 
 @mcp.tool()
-async def trace_service_flow(service: str) -> str:
+async def trace_service_flow(
+    service: str,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None
+) -> str:
     """Trace dependencies and flow for a specific service."""
     start = perf_counter()
     flow = topology_scanner.trace_service_dependencies(root_dir(), service)
@@ -208,6 +266,42 @@ async def trace_service_flow(service: str) -> str:
         actions=["Run scan_topology for repository-wide context."] if related == 0 else [],
         meta={"tool": "trace_service_flow", "latency_ms": elapsed_ms(start)},
     ))
+
+@mcp.tool()
+async def record_outcome(
+    event: str,
+    tool: str | None = None,
+    success: bool = True,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None
+) -> str:
+    """Record an agent outcome or task event for telemetry correlation."""
+    start = perf_counter()
+    params = {
+        "event": event,
+        "tool": tool,
+        "success": success
+    }
+    params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
+    
+    res = await rpc.call("record_outcome", params)
+    return format_json(response_envelope(
+        f"Recorded agent event: {event}",
+        res,
+        scope="runtime",
+        meta={"tool": "record_outcome", "latency_ms": elapsed_ms(start)},
+    ))
+
+def filter_correlation(agent: str, task_id: str | None, session_id: str | None, workspace: str | None, intent: str | None) -> dict[str, str]:
+    fields = {"agent": agent}
+    if task_id: fields["task_id"] = task_id
+    if session_id: fields["session_id"] = session_id
+    if workspace: fields["workspace"] = workspace
+    if intent: fields["intent"] = intent
+    return fields
 
 if __name__ == "__main__":
     transport = os.environ.get("MCP_TRANSPORT", "stdio")

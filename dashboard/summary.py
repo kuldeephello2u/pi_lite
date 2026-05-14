@@ -269,6 +269,65 @@ def summarize_tools(rows):
     }
 
 
+def summarize_tasks(rows, outcomes):
+    task_ids = set()
+    pi_lite_task_ids = set()
+    
+    for r in rows:
+        tid = r.get("task_id")
+        if tid:
+            task_ids.add(tid)
+            pi_lite_task_ids.add(tid)
+            
+    for o in outcomes:
+        tid = o.get("task_id")
+        if tid:
+            task_ids.add(tid)
+
+    total_tasks = len(task_ids)
+    tasks_using_pi_lite = len(pi_lite_task_ids)
+    
+    tasks_followed_by_edit = set()
+    tasks_followed_by_commit = set()
+    tasks_abandoned = set()
+    
+    for o in outcomes:
+        tid = o.get("task_id")
+        if not tid:
+            continue
+        event = str(o.get("event") or "").lower()
+        if "edit" in event:
+            tasks_followed_by_edit.add(tid)
+        if "commit" in event:
+            tasks_followed_by_commit.add(tid)
+        if "abandoned" in event:
+            tasks_abandoned.add(tid)
+
+    tool_use_per_task = defaultdict(set)
+    for r in rows:
+        tid = r.get("task_id")
+        tool = r.get("tool")
+        if tid and tool:
+            tool_use_per_task[tool].add(tid)
+            
+    top_tools = sorted(
+        [{"tool": t, "tasks": len(tasks)} for t, tasks in tool_use_per_task.items()],
+        key=lambda x: x["tasks"],
+        reverse=True
+    )
+
+    return {
+        "total_tasks": total_tasks,
+        "tasks_using_pi_lite": tasks_using_pi_lite,
+        "pi_lite_usage_rate": round(tasks_using_pi_lite / total_tasks, 4) if total_tasks > 0 else 0,
+        "avg_pi_lite_calls_per_task": round(len(rows) / tasks_using_pi_lite, 2) if tasks_using_pi_lite > 0 else 0,
+        "tasks_followed_by_edit": len(tasks_followed_by_edit),
+        "tasks_followed_by_commit": len(tasks_followed_by_commit),
+        "tasks_abandoned_after_pi_lite": len(tasks_abandoned),
+        "top_tools_by_task": top_tools[:5],
+    }
+
+
 def detect_mock_signals(rows, outcomes, reports):
     signals = []
     if any("sample" in str(r.get("_source", "")).lower() or "mock" in str(r.get("_source", "")).lower() for r in rows + outcomes):
@@ -357,6 +416,7 @@ def build_summary():
             "total": len(outcomes),
             "counts": outcome_counts,
         },
+        "antigravity": summarize_tasks(rows, outcomes),
         "reports": reports,
         "tool_usage": tools,
         "recent": rows[-100:],

@@ -239,7 +239,8 @@ export class MCPClient {
         graph_confidence: 1.0,
         current_mode: "Hard",
         override_requested: false,
-        stream_cursor: this._streamCursor
+        stream_cursor: this._streamCursor,
+        ...this.getCorrelationFields()
     });
   }
 
@@ -284,7 +285,8 @@ export class MCPClient {
         event_type: intent === 'typing' ? 'typing' : 'save',
         version: eventId,
         stream_cursor: this._streamCursor,
-        cursor_offset
+        cursor_offset,
+        ...this.getCorrelationFields()
     });
   }
 
@@ -446,14 +448,20 @@ export class MCPClient {
     return this.request('simulate', {
       file_path: file,
       content,
-      timestamp_ms: Date.now()
+      timestamp_ms: Date.now(),
+      ...this.getCorrelationFields()
     });
   }
   
   async setBranch(branchName: string) {
+    const params = { 
+        branch: branchName,
+        ...this.getCorrelationFields()
+    };
+
     if (this.socketClient && this.socketClient.isConnected()) {
       try {
-        return await this.socketClient.call('set_branch', { branch: branchName });
+        return await this.socketClient.call('set_branch', params);
       } catch (e) {
         console.warn(`[PI_LITE] Direct branch set failed, falling back to bridge: ${e}`);
       }
@@ -464,7 +472,49 @@ export class MCPClient {
       return { status: "offline", message: "Bridge unavailable" };
     }
 
-    return this.request('set_branch', { branch: branchName });
+    return this.request('set_branch', params);
+  }
+
+  async recordOutcome(outcome: {
+    event: string;
+    tool?: string;
+    success?: boolean;
+    task_id?: string;
+    session_id?: string;
+    intent?: string;
+  }) {
+    const params = {
+        ...outcome,
+        ...this.getCorrelationFields()
+    };
+
+    if (this.socketClient && this.socketClient.isConnected()) {
+        try {
+            return await this.socketClient.call('record_outcome', params);
+        } catch (e) {
+            console.warn(`[PI_LITE] Direct outcome record failed, falling back to bridge: ${e}`);
+        }
+    }
+
+    return this.request('record_outcome', params);
+  }
+
+  private getCorrelationFields(): any {
+    const config = vscode.workspace.getConfiguration('antigravity');
+    const fields: any = {};
+    
+    // Check environment variables first (most common for agents)
+    if (process.env.ANTIGRAVITY_TASK_ID) fields.task_id = process.env.ANTIGRAVITY_TASK_ID;
+    if (process.env.ANTIGRAVITY_SESSION_ID) fields.session_id = process.env.ANTIGRAVITY_SESSION_ID;
+    if (process.env.ANTIGRAVITY_AGENT) fields.agent = process.env.ANTIGRAVITY_AGENT;
+    if (process.env.ANTIGRAVITY_INTENT) fields.intent = process.env.ANTIGRAVITY_INTENT;
+
+    // Fallback to workspace config if available
+    if (!fields.task_id) fields.task_id = config.get('taskId');
+    if (!fields.session_id) fields.session_id = config.get('sessionId');
+    if (!fields.agent) fields.agent = config.get('agentName') || 'antigravity';
+
+    return fields;
   }
 
   async shutdownServer(reason: string = "ide_deactivate") {
