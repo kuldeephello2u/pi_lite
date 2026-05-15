@@ -99,6 +99,17 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
             graph_version = engine.graph_version;
             (Some(serde_json::to_value(tele).unwrap_or(serde_json::Value::Null)), None)
         }
+        "scan_topology" => {
+            let path = req.params["root"].as_str().unwrap_or(&state.root);
+            let topology = pi_core_lite::topology::scan_service_topology(path);
+            (Some(serde_json::to_value(topology).unwrap_or(serde_json::Value::Null)), None)
+        }
+        "trace_service_flow" => {
+            let path = req.params["root"].as_str().unwrap_or(&state.root);
+            let service = req.params["service"].as_str();
+            let flow = pi_core_lite::topology::trace_service_flow(path, service);
+            (Some(serde_json::to_value(flow).unwrap_or(serde_json::Value::Null)), None)
+        }
         "index_directory" => {
             let path = req.params["path"].as_str().unwrap_or(&state.root);
             let mut engine = state.engine.write().await;
@@ -216,7 +227,6 @@ async fn log_mcp_call(state: &Arc<ServerState>, req: &Request, res: &Response, l
         "result_size_bytes": serde_json::to_vec(&res.result).unwrap_or_default().len()
     });
 
-    // Correlation fields
     if let Some(obj) = log_entry.as_object_mut() {
         for field in &["agent", "task_id", "session_id", "workspace", "intent"] {
             if let Some(val) = req.params.get(*field) {
@@ -267,6 +277,7 @@ async fn log_agent_outcome(state: &Arc<ServerState>, req: &Request) -> Result<()
 async fn export_status(state: &Arc<ServerState>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let engine = state.engine.read().await;
     let tele = engine.get_telemetry_snapshot_readonly();
+    let topology = pi_core_lite::topology::scan_service_topology(&state.root);
     
     let snapshot_path = std::path::Path::new(&state.data_dir).join("snapshot.bin");
     let snapshot_size_kb = std::fs::metadata(snapshot_path).map(|m| m.len() / 1024).unwrap_or(0);
@@ -280,6 +291,7 @@ async fn export_status(state: &Arc<ServerState>) -> Result<(), Box<dyn std::erro
         "graph_nodes": engine.node_count(),
         "graph_edges": engine.get_edge_count(),
         "graph_version": engine.graph_version,
+        "topology": topology,
         "rss_mb": tele.rss_mb,
         "snapshot_size_kb": snapshot_size_kb,
         "impact_cache": tele.impact_cache,
