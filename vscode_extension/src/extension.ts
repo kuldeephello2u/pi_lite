@@ -9,14 +9,11 @@ import { HealthDashboard } from './ui/HealthDashboard';
 import { XrayLensProvider } from './providers/xrayLensProvider';
 import { DecorationManager } from './ui/decorationManager';
 
-const DEBUG = false;
 let shuttingDown = false;
 const disposables: vscode.Disposable[] = [];
 let shutdownRuntime: (() => Promise<void>) | null = null;
 
 export async function activate(context: vscode.ExtensionContext) {
-  if (DEBUG) console.log('PI Lite X-ray Signal Provider active.');
-
   const client = new MCPClient();
   const diagnostics = new DiagnosticManager();
   const lensProvider = new XrayLensProvider(client);
@@ -75,12 +72,11 @@ export async function activate(context: vscode.ExtensionContext) {
             );
             const branch = repo?.state.HEAD?.name;
             if (branch) {
-                if (DEBUG) console.log(`[PI_LITE] Observed active branch: ${branch}`);
                 await client.setBranch(branch);
             }
         }
-    } catch (err) {
-        if (DEBUG) console.error(`[PI_LITE] Branch sync failed: ${err}`);
+    } catch {
+        // Branch context is advisory only; failures must not interrupt editing.
     }
   };
 
@@ -115,5 +111,4 @@ export async function deactivate() {
         shutdownRuntime = null;
     }
     for (const d of disposables) d.dispose();
-    if (DEBUG) console.log("[PI Lite] Extension deactivating. Silencing all future state flushes.");
 }
