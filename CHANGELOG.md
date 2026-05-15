@@ -2,6 +2,43 @@
 
 All notable changes to Pi Lite will be documented in this file.
 
+## [0.1.1] - 2026-05-15
+
+### Added
+
+- Rust-native production topology engine for `scan_topology` and `trace_service_flow`.
+- In-process Rust topology cache keyed by repository root.
+- Cache invalidation using candidate file count, total bytes, and latest modified time.
+- `cached` telemetry signal for topology RPC responses and tool logs.
+- Direct Rust topology benchmark script: `scripts/benchmark_topology_rpc.py`.
+- Antigravity workflow guide for target-repository usage: `docs/antigravity_workflow.md`.
+- Rust topology ownership note: `docs/rust_topology_ownership.md`.
+- Patch release notes: `docs/release_notes_v0.1.1.md`.
+
+### Changed
+
+- `scan_topology`, `trace_service_flow`, and topology portions of `check_architecture` now use Rust RPC topology output.
+- Topology MCP tools now respect the provided `workspace` root and include `topology_root` in response metadata.
+- Dashboard topology now reads Rust-exported `latest_status.json` topology instead of scanning in Python.
+- Repeated topology and service-flow queries now use warm-cache paths when candidate files are unchanged.
+- MCP RPC client now reports clearer substrate-offline recovery guidance.
+
+### Fixed
+
+- Prevented topology tools from accidentally scanning the Pi Lite repository when Antigravity is working on another target workspace.
+- Removed split-brain behavior between Python topology scanning and Rust graph analysis.
+- Preserved task/tool telemetry accuracy for cached topology calls.
+
+### Removed
+
+- Deleted Python production topology scanner: `mcp_server/topology_scanner.py`.
+- Deleted obsolete Python topology scanner tests: `tests/test_topology_scanner.py`.
+- Removed production/test references to Python topology fallback paths.
+
+### Notes
+
+Pi Lite remains advisory-only. Rust owns production analysis. Python remains a thin MCP/dashboard wrapper and must not reintroduce production topology fallback logic.
+
 ## [0.1.0] - 2026-05-15
 
 ### Added
