@@ -128,7 +128,7 @@ impl GraphEngine {
            s.contains("/tmp/") || s.contains("/logs/") {
             return false;
         }
-        matches!(path.extension().and_then(|e| e.to_str()), Some("rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "go"))
+        matches!(path.extension().and_then(|e| e.to_str()), Some("rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "go" | "dart"))
     }
 
     pub fn new(root: PathBuf, data_dir: PathBuf) -> Self {
