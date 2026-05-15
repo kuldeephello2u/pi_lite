@@ -7,6 +7,11 @@ from typing import Optional, Any, Dict
 
 logger = logging.getLogger('pi_lite_rpc')
 
+OFFLINE_GUIDANCE = (
+    "Pi Lite substrate is offline or unreachable. "
+    "Start it with: bash pi_lite_start.sh --root <target-repo>"
+)
+
 class RpcClient:
     def __init__(self, socket_path: str = "/tmp/pi_lite_xray.sock"):
         self.socket_path = socket_path
@@ -17,6 +22,12 @@ class RpcClient:
         self._req_counter = 0
         self._futures: Dict[int, asyncio.Future] = {}
         self._reader_task: Optional[asyncio.Task] = None
+
+    def _offline_error(self, cause: Exception | None = None) -> RuntimeError:
+        details = f" Socket: {self.socket_path}."
+        if cause:
+            details += f" Cause: {cause}"
+        return RuntimeError(f"{OFFLINE_GUIDANCE}{details}")
 
     async def _read_loop(self):
         try:
@@ -40,7 +51,7 @@ class RpcClient:
             self._connected = False
             for fut in self._futures.values():
                 if not fut.done():
-                    fut.set_exception(RuntimeError("Connection lost"))
+                    fut.set_exception(self._offline_error())
             self._futures.clear()
 
     async def connect(self):
@@ -59,7 +70,7 @@ class RpcClient:
                 logger.info(f"Connected to substrate at {self.socket_path}")
             except Exception as e:
                 logger.error(f"Failed to connect to RPC: {e}")
-                raise
+                raise self._offline_error(e)
 
     async def call(self, method: str, params: dict = None, timeout: float = 10.0) -> Any:
         if not self._connected:
@@ -67,7 +78,7 @@ class RpcClient:
             
         async with self._lock:
             if not self._connected or not self.writer:
-                raise RuntimeError("RPC connection lost")
+                raise self._offline_error()
 
             self._req_counter += 1
             req_id = self._req_counter
@@ -84,10 +95,10 @@ class RpcClient:
             try:
                 self.writer.write(struct.pack(">I", len(payload)) + payload)
                 await self.writer.drain()
-            except Exception:
+            except Exception as e:
                 self._futures.pop(req_id, None)
                 self._connected = False
-                raise
+                raise self._offline_error(e)
         
         try:
             response = await asyncio.wait_for(fut, timeout=timeout)
@@ -95,6 +106,9 @@ class RpcClient:
                 err = response.get("error", {})
                 raise RuntimeError(f"Substrate error: {err.get('message')}")
             return response.get("result")
+        except asyncio.TimeoutError as e:
+            self._futures.pop(req_id, None)
+            raise RuntimeError(f"Pi Lite substrate timed out during {method}. {OFFLINE_GUIDANCE}") from e
         except Exception:
             self._futures.pop(req_id, None)
             raise
