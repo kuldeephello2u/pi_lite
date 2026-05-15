@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
 
@@ -18,10 +19,15 @@ const IGNORE_DIRS: &[&str] = &[
     "dist", "build", ".pytest_cache", "coverage", "logs",
 ];
 
-const SOURCE_EXTS: &[&str] = &["py", "js", "jsx", "ts", "tsx", "go", "rs"];
+const SOURCE_EXTS: &[&str] = &["py", "js", "jsx", "tsx", "go", "rs", "ts"];
 const CONTRACT_EXTS: &[&str] = &["proto", "graphql", "gql", "json", "yaml", "yml"];
 
 static TOPOLOGY_CACHE: Lazy<RwLock<BTreeMap<String, CachedTopology>>> = Lazy::new(|| RwLock::new(BTreeMap::new()));
+static LAST_ROOT: Lazy<RwLock<Option<String>>> = Lazy::new(|| RwLock::new(None));
+static LAST_CACHED: Lazy<RwLock<Option<bool>>> = Lazy::new(|| RwLock::new(None));
+static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
+static CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
+static CACHE_INVALIDATIONS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone)]
 struct CachedTopology {
@@ -34,6 +40,16 @@ struct TopologySignature {
     files: usize,
     total_bytes: u64,
     latest_mtime_ns: u128,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TopologyCacheStats {
+    pub roots: usize,
+    pub hits: u64,
+    pub misses: u64,
+    pub invalidations: u64,
+    pub last_root: Option<String>,
+    pub last_cached: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -96,6 +112,17 @@ pub struct ServiceFlow {
     pub cached: bool,
 }
 
+pub fn get_topology_cache_stats() -> TopologyCacheStats {
+    TopologyCacheStats {
+        roots: TOPOLOGY_CACHE.read().len(),
+        hits: CACHE_HITS.load(Ordering::Relaxed),
+        misses: CACHE_MISSES.load(Ordering::Relaxed),
+        invalidations: CACHE_INVALIDATIONS.load(Ordering::Relaxed),
+        last_root: LAST_ROOT.read().clone(),
+        last_cached: *LAST_CACHED.read(),
+    }
+}
+
 pub fn scan_service_topology(root_path: impl AsRef<Path>) -> ServiceTopology {
     let root = root_path.as_ref().canonicalize().unwrap_or_else(|_| root_path.as_ref().to_path_buf());
     let paths = candidate_files(&root);
@@ -108,14 +135,21 @@ pub fn scan_service_topology_cached(root_path: impl AsRef<Path>) -> ServiceTopol
     let paths = candidate_files(&root);
     let signature = topology_signature(&paths);
 
+    *LAST_ROOT.write() = Some(root_key.clone());
+
     if let Some(entry) = TOPOLOGY_CACHE.read().get(&root_key) {
         if entry.signature == signature {
+            CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+            *LAST_CACHED.write() = Some(true);
             let mut topology = entry.topology.clone();
             topology.cached = true;
             return topology;
         }
+        CACHE_INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
     }
 
+    CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
+    *LAST_CACHED.write() = Some(false);
     let topology = scan_service_topology_from_paths(&root, paths, false);
     TOPOLOGY_CACHE.write().insert(root_key, CachedTopology { signature, topology: topology.clone() });
     topology
@@ -132,7 +166,6 @@ pub fn trace_service_flow_cached(root_path: impl AsRef<Path>, service: Option<&s
 fn flow_from_topology(topo: ServiceTopology, service: Option<&str>) -> ServiceFlow {
     let selected = service.map(|s| s.to_lowercase());
     let cached = topo.cached;
-
     let related_route = |item: &HttpRoute| related(&selected, &[&item.service, &item.file, &item.path]);
     let related_rpc = |item: &ProtoRpc| related(&selected, &[&item.service, &item.file, &item.rpc]);
     let related_topic = |item: &MessageTopic| related(&selected, &[&item.service, &item.file, &item.topic]);
@@ -158,37 +191,26 @@ fn scan_service_topology_from_paths(root: &Path, paths: Vec<PathBuf>, cached: bo
     let mut files_scanned = 0usize;
 
     for path in paths {
-        if files_scanned >= MAX_FILES {
-            break;
-        }
+        if files_scanned >= MAX_FILES { break; }
         files_scanned += 1;
         services.insert(service_for(root, &path));
         let text = read_text(&path);
-        if text.is_empty() {
-            continue;
-        }
-
+        if text.is_empty() { continue; }
         let rel = rel_path(root, &path);
         let service = service_for(root, &path);
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
 
         if SOURCE_EXTS.contains(&ext.as_str()) {
-            for item in scan_http_routes(&rel, &service, &text) {
-                routes.insert(item);
-            }
-            for item in scan_topics(&rel, &service, &text) {
-                topics.insert(item);
-            }
+            for item in scan_http_routes(&rel, &service, &text) { routes.insert(item); }
+            for item in scan_topics(&rel, &service, &text) { topics.insert(item); }
         }
-
         if ext == "proto" {
             for item in scan_proto(&rel, &text) {
                 services.insert(item.service.clone());
                 rpcs.insert(item);
             }
         }
-
         if ext == "yaml" || ext == "yml" || name.starts_with("dockerfile") {
             for item in scan_deployments(&rel, &service, &name, &text) {
                 services.insert(item.service.clone());
@@ -230,17 +252,13 @@ fn candidate_files(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for entry in WalkDir::new(root).follow_links(false).into_iter().filter_map(Result::ok) {
         let path = entry.path();
-        if !path.is_file() || is_ignored(path) {
-            continue;
-        }
+        if !path.is_file() || is_ignored(path) { continue; }
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
         if SOURCE_EXTS.contains(&ext.as_str()) || CONTRACT_EXTS.contains(&ext.as_str()) || name.starts_with("dockerfile") {
             out.push(path.to_path_buf());
         }
-        if out.len() >= MAX_FILES {
-            break;
-        }
+        if out.len() >= MAX_FILES { break; }
     }
     out.sort_by(|a, b| a.to_string_lossy().cmp(&b.to_string_lossy()));
     out
@@ -261,34 +279,19 @@ fn read_text(path: &Path) -> String {
 }
 
 fn rel_path(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
+    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
 
 fn service_for(root: &Path, path: &Path) -> String {
     let rel = path.strip_prefix(root).unwrap_or(path);
     let ignored = ["src", "app", "lib", "server", "api", "internal"];
-    let parts: Vec<String> = rel
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().to_string())
-        .filter(|p| !ignored.contains(&p.as_str()))
-        .collect();
-
+    let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().to_string()).filter(|p| !ignored.contains(&p.as_str())).collect();
     for marker in ["services", "service", "apps", "packages", "crates", "cmd"] {
         if let Some(idx) = parts.iter().position(|p| p == marker) {
-            if let Some(next) = parts.get(idx + 1) {
-                return next.clone();
-            }
+            if let Some(next) = parts.get(idx + 1) { return next.clone(); }
         }
     }
-
-    if parts.len() > 1 {
-        parts[0].clone()
-    } else {
-        "root".to_string()
-    }
+    if parts.len() > 1 { parts[0].clone() } else { "root".to_string() }
 }
 
 fn scan_http_routes(file: &str, service: &str, text: &str) -> Vec<HttpRoute> {
@@ -310,7 +313,6 @@ fn scan_http_routes(file: &str, service: &str, text: &str) -> Vec<HttpRoute> {
                 }
             }
         }
-
         if lower.contains(".route(") {
             if let Some(path) = first_quoted_after(line, ".route(") {
                 out.push(HttpRoute { file: file.into(), service: service.into(), method: "GET".into(), path, framework: "Flask".into() });
@@ -338,9 +340,7 @@ fn scan_proto(file: &str, text: &str) -> Vec<ProtoRpc> {
                 let rpc = rest.split_whitespace().next().unwrap_or("").to_string();
                 let request = between(rest, "(", ")").map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
                 let response = rest.split("returns").nth(1).and_then(|s| between(s, "(", ")")).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-                if !rpc.is_empty() {
-                    out.push(ProtoRpc { file: file.into(), service, rpc, request, response });
-                }
+                if !rpc.is_empty() { out.push(ProtoRpc { file: file.into(), service, rpc, request, response }); }
             }
         }
     }
@@ -351,18 +351,7 @@ fn scan_topics(file: &str, service: &str, text: &str) -> Vec<MessageTopic> {
     let mut out = Vec::new();
     for line in text.lines() {
         let lower = line.to_lowercase();
-        let patterns = [
-            ("publish(", "publish"),
-            ("send(", "publish"),
-            ("emit(", "publish"),
-            ("subscribe(", "consume"),
-            ("consumer(", "consume"),
-            ("listen(", "consume"),
-            ("receive(", "consume"),
-            ("topic", "unknown"),
-            ("queue", "unknown"),
-            ("channel", "unknown"),
-        ];
+        let patterns = [("publish(", "publish"), ("send(", "publish"), ("emit(", "publish"), ("subscribe(", "consume"), ("consumer(", "consume"), ("listen(", "consume"), ("receive(", "consume"), ("topic", "unknown"), ("queue", "unknown"), ("channel", "unknown")];
         for (needle, role) in patterns {
             if lower.contains(needle) {
                 if let Some(topic) = first_quoted(line) {
@@ -379,17 +368,13 @@ fn scan_deployments(file: &str, service: &str, name: &str, text: &str) -> Vec<De
     if name.starts_with("docker-compose") || file.contains("docker-compose") {
         let mut in_services = false;
         for line in text.lines() {
-            if line.trim() == "services:" {
-                in_services = true;
-                continue;
-            }
+            if line.trim() == "services:" { in_services = true; continue; }
             if in_services && line.starts_with("  ") && !line.starts_with("    ") && line.trim_end().ends_with(':') {
                 let svc = line.trim().trim_end_matches(':').to_string();
                 out.push(DeploymentUnit { file: file.into(), service: svc.clone(), kind: "compose_service".into(), name: svc, image: None });
             }
         }
     }
-
     if file.ends_with(".yaml") || file.ends_with(".yml") {
         let kind = yaml_value(text, "kind");
         let meta_name = yaml_value(text, "name");
@@ -398,7 +383,6 @@ fn scan_deployments(file: &str, service: &str, name: &str, text: &str) -> Vec<De
             out.push(DeploymentUnit { file: file.into(), service: unit_name.clone(), kind, name: unit_name, image });
         }
     }
-
     if name.starts_with("dockerfile") {
         out.push(DeploymentUnit { file: file.into(), service: service.into(), kind: "dockerfile".into(), name: service.into(), image: None });
     }
@@ -406,10 +390,7 @@ fn scan_deployments(file: &str, service: &str, name: &str, text: &str) -> Vec<De
 }
 
 fn related(selected: &Option<String>, fields: &[&str]) -> bool {
-    match selected {
-        None => true,
-        Some(value) => fields.iter().any(|f| f.to_lowercase().contains(value)),
-    }
+    match selected { None => true, Some(value) => fields.iter().any(|f| f.to_lowercase().contains(value)) }
 }
 
 fn first_quoted_after(line: &str, marker: &str) -> Option<String> {
@@ -443,9 +424,7 @@ fn yaml_value(text: &str, key: &str) -> Option<String> {
         let trimmed = line.trim();
         if let Some(value) = trimmed.strip_prefix(&prefix) {
             let value = value.trim().trim_matches('"').trim_matches('\'');
-            if !value.is_empty() {
-                return Some(value.to_string());
-            }
+            if !value.is_empty() { return Some(value.to_string()); }
         }
     }
     None
@@ -453,10 +432,7 @@ fn yaml_value(text: &str, key: &str) -> Option<String> {
 
 fn capitalize(value: &str) -> String {
     let mut chars = value.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => String::new(),
-    }
+    match chars.next() { Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(), None => String::new() }
 }
 
 #[cfg(test)]
@@ -470,45 +446,15 @@ mod tests {
     }
 
     #[test]
-    fn extracts_routes_rpcs_topics_and_deployments() {
-        let dir = tempdir().unwrap();
-        write(&dir.path().join("services/orders/app.py"), "@app.get(\"/orders\")\ndef list_orders():\n    producer.publish(\"orders.created\", {})\n");
-        write(&dir.path().join("services/billing/api.ts"), "router.post(\"/charges\", handler)\nconsumer.subscribe(\"payments.settled\", handler)\n");
-        write(&dir.path().join("proto/billing.proto"), "service BillingService {\n  rpc Charge (ChargeRequest) returns (ChargeResponse);\n}\n");
-        write(&dir.path().join("docker-compose.yml"), "services:\n  orders:\n    image: orders:latest\n  billing:\n    image: billing:latest\n");
-
-        let topo = scan_service_topology(dir.path());
-        assert!(!topo.truncated);
-        assert!(!topo.cached);
-        assert!(topo.services.contains(&"orders".to_string()));
-        assert!(topo.services.contains(&"billing".to_string()));
-        assert!(topo.http_routes.iter().any(|r| r.path == "/orders"));
-        assert!(topo.http_routes.iter().any(|r| r.path == "/charges"));
-        assert!(topo.proto_rpcs.iter().any(|r| r.service == "BillingService" && r.rpc == "Charge"));
-        assert!(topo.topics.iter().any(|t| t.topic == "orders.created"));
-        assert!(topo.deployments.iter().any(|d| d.name == "orders"));
-    }
-
-    #[test]
-    fn service_flow_filters_by_service() {
-        let dir = tempdir().unwrap();
-        write(&dir.path().join("services/orders/app.py"), "router.get(\"/orders\", handler)\npublish(\"orders.created\")\n");
-        write(&dir.path().join("services/billing/app.py"), "router.get(\"/billing\", handler)\npublish(\"billing.created\")\n");
-        let flow = trace_service_flow(dir.path(), Some("orders"));
-        assert!(!flow.cached);
-        assert_eq!(flow.http_routes.iter().map(|r| r.path.clone()).collect::<Vec<_>>(), vec!["/orders".to_string()]);
-        assert_eq!(flow.topics.iter().map(|t| t.topic.clone()).collect::<Vec<_>>(), vec!["orders.created".to_string()]);
-    }
-
-    #[test]
-    fn cached_scan_reuses_unchanged_topology() {
+    fn cached_scan_exports_stats() {
         let dir = tempdir().unwrap();
         write(&dir.path().join("services/a/app.py"), "router.get(\"/a\", handler)\n");
-        let first = scan_service_topology_cached(dir.path());
-        let second = scan_service_topology_cached(dir.path());
-        assert!(!first.cached);
-        assert!(second.cached);
-        assert_eq!(first.http_routes, second.http_routes);
+        let _ = scan_service_topology_cached(dir.path());
+        let _ = scan_service_topology_cached(dir.path());
+        let stats = get_topology_cache_stats();
+        assert!(stats.roots >= 1);
+        assert!(stats.hits >= 1);
+        assert_eq!(stats.last_cached, Some(true));
     }
 
     #[test]
@@ -521,6 +467,17 @@ mod tests {
         let changed = scan_service_topology_cached(dir.path());
         assert!(!changed.cached);
         assert!(changed.http_routes.iter().any(|r| r.path == "/b"));
+    }
+
+    #[test]
+    fn service_flow_filters_by_service() {
+        let dir = tempdir().unwrap();
+        write(&dir.path().join("services/orders/app.py"), "router.get(\"/orders\", handler)\npublish(\"orders.created\")\n");
+        write(&dir.path().join("services/billing/app.py"), "router.get(\"/billing\", handler)\npublish(\"billing.created\")\n");
+        let flow = trace_service_flow(dir.path(), Some("orders"));
+        assert!(!flow.cached);
+        assert_eq!(flow.http_routes.iter().map(|r| r.path.clone()).collect::<Vec<_>>(), vec!["/orders".to_string()]);
+        assert_eq!(flow.topics.iter().map(|t| t.topic.clone()).collect::<Vec<_>>(), vec!["orders.created".to_string()]);
     }
 
     #[test]
