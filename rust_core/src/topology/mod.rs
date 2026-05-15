@@ -19,7 +19,8 @@ const IGNORE_DIRS: &[&str] = &[
     "dist", "build", ".pytest_cache", "coverage", "logs",
 ];
 
-const SOURCE_EXTS: &[&str] = &["py", "js", "jsx", "tsx", "go", "rs", "ts"];
+const SOURCE_EXTS: &[&str] = &["py", "js", "jsx", "tsx", "go", "rs", "ts", "dart"];
+const CLIENT_EXTS: &[&str] = &["js", "jsx", "ts", "tsx", "dart"];
 const CONTRACT_EXTS: &[&str] = &["proto", "graphql", "gql", "json", "yaml", "yml"];
 
 static TOPOLOGY_CACHE: Lazy<RwLock<BTreeMap<String, CachedTopology>>> = Lazy::new(|| RwLock::new(BTreeMap::new()));
@@ -62,6 +63,28 @@ pub struct HttpRoute {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ClientApiCall {
+    pub file: String,
+    pub service: String,
+    pub method: String,
+    pub path: String,
+    pub framework: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RouteLink {
+    pub client_file: String,
+    pub client_service: String,
+    pub client_method: String,
+    pub client_path: String,
+    pub server_file: String,
+    pub server_service: String,
+    pub server_method: String,
+    pub server_path: String,
+    pub confidence: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ProtoRpc {
     pub file: String,
     pub service: String,
@@ -93,6 +116,8 @@ pub struct ServiceTopology {
     pub root: String,
     pub services: Vec<String>,
     pub http_routes: Vec<HttpRoute>,
+    pub client_calls: Vec<ClientApiCall>,
+    pub route_links: Vec<RouteLink>,
     pub proto_rpcs: Vec<ProtoRpc>,
     pub topics: Vec<MessageTopic>,
     pub deployments: Vec<DeploymentUnit>,
@@ -107,6 +132,8 @@ pub struct ServiceFlow {
     pub service: Option<String>,
     pub deployments: Vec<DeploymentUnit>,
     pub http_routes: Vec<HttpRoute>,
+    pub client_calls: Vec<ClientApiCall>,
+    pub route_links: Vec<RouteLink>,
     pub proto_rpcs: Vec<ProtoRpc>,
     pub topics: Vec<MessageTopic>,
     pub cached: bool,
@@ -167,6 +194,8 @@ fn flow_from_topology(topo: ServiceTopology, service: Option<&str>) -> ServiceFl
     let selected = service.map(|s| s.to_lowercase());
     let cached = topo.cached;
     let related_route = |item: &HttpRoute| related(&selected, &[&item.service, &item.file, &item.path]);
+    let related_client = |item: &ClientApiCall| related(&selected, &[&item.service, &item.file, &item.path]);
+    let related_link = |item: &RouteLink| related(&selected, &[&item.client_service, &item.client_file, &item.client_path, &item.server_service, &item.server_file, &item.server_path]);
     let related_rpc = |item: &ProtoRpc| related(&selected, &[&item.service, &item.file, &item.rpc]);
     let related_topic = |item: &MessageTopic| related(&selected, &[&item.service, &item.file, &item.topic]);
     let related_deployment = |item: &DeploymentUnit| related(&selected, &[&item.service, &item.file, &item.name]);
@@ -176,6 +205,8 @@ fn flow_from_topology(topo: ServiceTopology, service: Option<&str>) -> ServiceFl
         service: service.map(|s| s.to_string()),
         deployments: topo.deployments.into_iter().filter(related_deployment).collect(),
         http_routes: topo.http_routes.into_iter().filter(related_route).collect(),
+        client_calls: topo.client_calls.into_iter().filter(related_client).collect(),
+        route_links: topo.route_links.into_iter().filter(related_link).collect(),
         proto_rpcs: topo.proto_rpcs.into_iter().filter(related_rpc).collect(),
         topics: topo.topics.into_iter().filter(related_topic).collect(),
         cached,
@@ -185,6 +216,7 @@ fn flow_from_topology(topo: ServiceTopology, service: Option<&str>) -> ServiceFl
 fn scan_service_topology_from_paths(root: &Path, paths: Vec<PathBuf>, cached: bool) -> ServiceTopology {
     let mut services = BTreeSet::new();
     let mut routes = BTreeSet::new();
+    let mut client_calls = BTreeSet::new();
     let mut rpcs = BTreeSet::new();
     let mut topics = BTreeSet::new();
     let mut deployments = BTreeSet::new();
@@ -203,6 +235,7 @@ fn scan_service_topology_from_paths(root: &Path, paths: Vec<PathBuf>, cached: bo
 
         if SOURCE_EXTS.contains(&ext.as_str()) {
             for item in scan_http_routes(&rel, &service, &text) { routes.insert(item); }
+            for item in scan_client_api_calls(&rel, &service, &ext, &text) { client_calls.insert(item); }
             for item in scan_topics(&rel, &service, &text) { topics.insert(item); }
         }
         if ext == "proto" {
@@ -219,10 +252,14 @@ fn scan_service_topology_from_paths(root: &Path, paths: Vec<PathBuf>, cached: bo
         }
     }
 
+    let route_links = link_client_calls(&client_calls, &routes);
+
     ServiceTopology {
         root: root.to_string_lossy().to_string(),
         services: services.into_iter().collect(),
         http_routes: routes.into_iter().collect(),
+        client_calls: client_calls.into_iter().collect(),
+        route_links: route_links.into_iter().collect(),
         proto_rpcs: rpcs.into_iter().collect(),
         topics: topics.into_iter().collect(),
         deployments: deployments.into_iter().collect(),
@@ -348,6 +385,145 @@ fn scan_http_routes(file: &str, service: &str, text: &str) -> Vec<HttpRoute> {
         }
     }
     out
+}
+
+fn scan_client_api_calls(file: &str, service: &str, ext: &str, text: &str) -> Vec<ClientApiCall> {
+    if !CLIENT_EXTS.contains(&ext) {
+        return Vec::new();
+    }
+
+    let mut out = BTreeSet::new();
+    let framework = match ext {
+        "dart" => "Dart/Flutter",
+        "tsx" | "jsx" => "React",
+        "ts" => "TypeScript",
+        "js" => "JavaScript",
+        _ => "Client",
+    };
+
+    for line in text.lines() {
+        let clean = line.split_once("//").map(|(head, _)| head).unwrap_or(line);
+        let lower = clean.to_lowercase();
+
+        if lower.contains("fetch(") {
+            if let Some(path) = first_quoted_after(clean, "fetch(").and_then(|p| api_path_from_literal(&p)) {
+                let method = client_method_from_line(&lower).unwrap_or("GET");
+                out.insert(ClientApiCall { file: file.into(), service: service.into(), method: method.into(), path, framework: framework.into() });
+            }
+        }
+
+        for method in ["get", "post", "put", "patch", "delete", "head", "options"] {
+            let marker = format!(".{method}(");
+            if lower.contains(&marker) {
+                if let Some(path) = first_quoted_after(clean, &marker).and_then(|p| api_path_from_literal(&p)) {
+                    out.insert(ClientApiCall { file: file.into(), service: service.into(), method: method.to_uppercase(), path, framework: framework.into() });
+                }
+            }
+        }
+
+        if lower.contains("websocketchannel.connect(") || lower.contains("websocket.connect(") || lower.contains("new websocket(") {
+            if let Some(path) = first_quoted(clean).and_then(|p| api_path_from_literal(&p)) {
+                out.insert(ClientApiCall { file: file.into(), service: service.into(), method: "WEBSOCKET".into(), path, framework: framework.into() });
+            }
+        }
+    }
+
+    out.into_iter().collect()
+}
+
+fn link_client_calls(client_calls: &BTreeSet<ClientApiCall>, routes: &BTreeSet<HttpRoute>) -> BTreeSet<RouteLink> {
+    let mut links = BTreeSet::new();
+    for client in client_calls {
+        for route in routes {
+            if !methods_compatible(&client.method, &route.method) {
+                continue;
+            }
+            if let Some(confidence) = route_match_confidence(&client.path, &route.path) {
+                links.insert(RouteLink {
+                    client_file: client.file.clone(),
+                    client_service: client.service.clone(),
+                    client_method: client.method.clone(),
+                    client_path: client.path.clone(),
+                    server_file: route.file.clone(),
+                    server_service: route.service.clone(),
+                    server_method: route.method.clone(),
+                    server_path: route.path.clone(),
+                    confidence,
+                });
+            }
+        }
+    }
+    links
+}
+
+fn methods_compatible(client: &str, server: &str) -> bool {
+    client.eq_ignore_ascii_case(server) || server == "ANY" || client == "ANY"
+}
+
+fn route_match_confidence(client_path: &str, server_path: &str) -> Option<u8> {
+    let client = strip_query(client_path).trim_end_matches('/');
+    let server = strip_query(server_path).trim_end_matches('/');
+    if client == server {
+        return Some(100);
+    }
+
+    let client_parts = client.trim_matches('/').split('/').collect::<Vec<_>>();
+    let server_parts = server.trim_matches('/').split('/').collect::<Vec<_>>();
+    if client_parts.len() != server_parts.len() {
+        return None;
+    }
+
+    let mut dynamic_segments = 0u8;
+    for (c, s) in client_parts.iter().zip(server_parts.iter()) {
+        let server_dynamic = (s.starts_with('{') && s.ends_with('}')) || s.starts_with(':');
+        if c == s {
+            continue;
+        }
+        if server_dynamic {
+            dynamic_segments += 1;
+            continue;
+        }
+        return None;
+    }
+
+    Some(92u8.saturating_sub(dynamic_segments.saturating_mul(5)))
+}
+
+fn strip_query(path: &str) -> &str {
+    path.split(['?', '#']).next().unwrap_or(path)
+}
+
+fn client_method_from_line(lower: &str) -> Option<&'static str> {
+    if lower.contains("method") {
+        for method in ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] {
+            if lower.contains(&method.to_lowercase()) {
+                return Some(method);
+            }
+        }
+    }
+    None
+}
+
+fn api_path_from_literal(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let raw_path = if trimmed.starts_with("http://") || trimmed.starts_with("https://") || trimmed.starts_with("ws://") || trimmed.starts_with("wss://") {
+        let after_scheme = trimmed.split_once("://")?.1;
+        let slash = after_scheme.find('/')?;
+        &after_scheme[slash..]
+    } else if trimmed.starts_with('/') {
+        trimmed
+    } else if let Some(idx) = trimmed.find("/api/") {
+        &trimmed[idx..]
+    } else {
+        return None;
+    };
+
+    let path = normalize_path(strip_query(raw_path));
+    if path.is_empty() { None } else { Some(path) }
 }
 
 fn fastapi_router_prefixes(text: &str) -> BTreeMap<String, String> {
@@ -609,6 +785,61 @@ def delete_session():
         let mut paths = routes.iter().map(|r| format!("{} {}", r.method, r.path)).collect::<Vec<_>>();
         paths.sort();
         assert_eq!(paths, vec!["DELETE /api/admin/sessions/{id}".to_string(), "POST /api/live/ingest".to_string()]);
+    }
+
+    #[test]
+    fn links_flutter_client_call_to_backend_route() {
+        let dir = tempdir().unwrap();
+        write(
+            &dir.path().join("backend/api/live.py"),
+            r#"
+from fastapi import APIRouter
+router = APIRouter(prefix="/api/live")
+
+@router.get("/chain")
+def chain():
+    pass
+"#,
+        );
+        write(
+            &dir.path().join("flutter_app/lib/services/option_api.dart"),
+            r#"
+import 'package:http/http.dart' as http;
+Future<void> load() async {
+  await http.get(Uri.parse('/api/live/chain'));
+}
+"#,
+        );
+        let topo = scan_service_topology(dir.path());
+        assert!(topo.client_calls.iter().any(|c| c.method == "GET" && c.path == "/api/live/chain"));
+        assert!(topo.route_links.iter().any(|l| l.client_path == "/api/live/chain" && l.server_path == "/api/live/chain" && l.confidence == 100));
+    }
+
+    #[test]
+    fn links_websocket_client_call_to_backend_route() {
+        let dir = tempdir().unwrap();
+        write(
+            &dir.path().join("backend/ws_routes.py"),
+            r#"
+from fastapi import APIRouter
+router = APIRouter()
+
+@router.websocket("/ws/chain")
+async def chain(ws):
+    pass
+"#,
+        );
+        write(
+            &dir.path().join("flutter_app/lib/services/ws_client.dart"),
+            r#"
+void connect() {
+  WebSocketChannel.connect(Uri.parse('ws://localhost:8000/ws/chain'));
+}
+"#,
+        );
+        let topo = scan_service_topology(dir.path());
+        assert!(topo.client_calls.iter().any(|c| c.method == "WEBSOCKET" && c.path == "/ws/chain"));
+        assert!(topo.route_links.iter().any(|l| l.client_method == "WEBSOCKET" && l.server_method == "WEBSOCKET" && l.client_path == "/ws/chain"));
     }
 
     #[test]
