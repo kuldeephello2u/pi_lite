@@ -8,6 +8,7 @@ pub mod traversal;
 pub mod storage;
 pub mod query;
 pub mod observability;
+pub mod topology;
 pub mod ast_utils;
 pub mod types;
 
@@ -34,9 +35,7 @@ impl PyEngine {
     }
 
     pub fn index_directory(&mut self, path: String) -> PyResult<()> {
-        self.inner
-            .index_directory(&path)
-            .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e))
+        self.inner.index_directory(&path).map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e))
     }
 
     pub fn analyze_impact(&mut self, symbol_id: String) -> PyResult<String> {
@@ -50,14 +49,10 @@ impl PyEngine {
         Ok(self.inner.get_trace(symbol_id, &budget))
     }
 
-    pub fn node_count(&self) -> usize {
-        self.inner.node_count()
-    }
+    pub fn node_count(&self) -> usize { self.inner.node_count() }
 
     #[getter]
-    pub fn get_edge_count(&self) -> usize {
-        self.inner.get_edge_count()
-    }
+    pub fn get_edge_count(&self) -> usize { self.inner.get_edge_count() }
 }
 
 #[pymodule]
