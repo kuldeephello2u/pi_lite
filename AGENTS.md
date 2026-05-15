@@ -83,6 +83,22 @@ Canonical MCP tools should return:
 }
 ```
 
+## Outcome Correlation Protocol
+
+Use `docs/antigravity_outcome_protocol.md` as the source of truth for task outcome telemetry.
+
+For every real Antigravity task:
+
+```text
+task_started
+  -> one or more Pi Lite analysis tools
+  -> edit_completed, tests_run, commit_created, or task_abandoned
+```
+
+`task_started` starts correlation but does not close the loop. A loop-closing outcome is required to avoid `usage only; outcome signal missing`.
+
+Outcome signals show correlation with usefulness, not absolute proof. Do not fabricate outcomes; missing telemetry is better than fake telemetry.
+
 ## Runtime Compatibility Methods
 
 These methods are compatibility/runtime paths and must remain advisory or lifecycle-only:
