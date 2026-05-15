@@ -1,10 +1,13 @@
 //! Rust-native service topology scanner for production MCP and dashboard paths.
 //! Python must not provide production topology fallback logic.
 
+use once_cell::sync::Lazy;
+use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
 
 const MAX_FILE_BYTES: u64 = 1_000_000;
@@ -17,6 +20,21 @@ const IGNORE_DIRS: &[&str] = &[
 
 const SOURCE_EXTS: &[&str] = &["py", "js", "jsx", "ts", "tsx", "go", "rs"];
 const CONTRACT_EXTS: &[&str] = &["proto", "graphql", "gql", "json", "yaml", "yml"];
+
+static TOPOLOGY_CACHE: Lazy<RwLock<BTreeMap<String, CachedTopology>>> = Lazy::new(|| RwLock::new(BTreeMap::new()));
+
+#[derive(Debug, Clone)]
+struct CachedTopology {
+    signature: TopologySignature,
+    topology: ServiceTopology,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TopologySignature {
+    files: usize,
+    total_bytes: u64,
+    latest_mtime_ns: u128,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct HttpRoute {
@@ -64,6 +82,7 @@ pub struct ServiceTopology {
     pub deployments: Vec<DeploymentUnit>,
     pub files_scanned: usize,
     pub truncated: bool,
+    pub cached: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -74,10 +93,63 @@ pub struct ServiceFlow {
     pub http_routes: Vec<HttpRoute>,
     pub proto_rpcs: Vec<ProtoRpc>,
     pub topics: Vec<MessageTopic>,
+    pub cached: bool,
 }
 
 pub fn scan_service_topology(root_path: impl AsRef<Path>) -> ServiceTopology {
     let root = root_path.as_ref().canonicalize().unwrap_or_else(|_| root_path.as_ref().to_path_buf());
+    let paths = candidate_files(&root);
+    scan_service_topology_from_paths(&root, paths, false)
+}
+
+pub fn scan_service_topology_cached(root_path: impl AsRef<Path>) -> ServiceTopology {
+    let root = root_path.as_ref().canonicalize().unwrap_or_else(|_| root_path.as_ref().to_path_buf());
+    let root_key = root.to_string_lossy().to_string();
+    let paths = candidate_files(&root);
+    let signature = topology_signature(&paths);
+
+    if let Some(entry) = TOPOLOGY_CACHE.read().get(&root_key) {
+        if entry.signature == signature {
+            let mut topology = entry.topology.clone();
+            topology.cached = true;
+            return topology;
+        }
+    }
+
+    let topology = scan_service_topology_from_paths(&root, paths, false);
+    TOPOLOGY_CACHE.write().insert(root_key, CachedTopology { signature, topology: topology.clone() });
+    topology
+}
+
+pub fn trace_service_flow(root_path: impl AsRef<Path>, service: Option<&str>) -> ServiceFlow {
+    flow_from_topology(scan_service_topology(root_path), service)
+}
+
+pub fn trace_service_flow_cached(root_path: impl AsRef<Path>, service: Option<&str>) -> ServiceFlow {
+    flow_from_topology(scan_service_topology_cached(root_path), service)
+}
+
+fn flow_from_topology(topo: ServiceTopology, service: Option<&str>) -> ServiceFlow {
+    let selected = service.map(|s| s.to_lowercase());
+    let cached = topo.cached;
+
+    let related_route = |item: &HttpRoute| related(&selected, &[&item.service, &item.file, &item.path]);
+    let related_rpc = |item: &ProtoRpc| related(&selected, &[&item.service, &item.file, &item.rpc]);
+    let related_topic = |item: &MessageTopic| related(&selected, &[&item.service, &item.file, &item.topic]);
+    let related_deployment = |item: &DeploymentUnit| related(&selected, &[&item.service, &item.file, &item.name]);
+
+    ServiceFlow {
+        root: topo.root,
+        service: service.map(|s| s.to_string()),
+        deployments: topo.deployments.into_iter().filter(related_deployment).collect(),
+        http_routes: topo.http_routes.into_iter().filter(related_route).collect(),
+        proto_rpcs: topo.proto_rpcs.into_iter().filter(related_rpc).collect(),
+        topics: topo.topics.into_iter().filter(related_topic).collect(),
+        cached,
+    }
+}
+
+fn scan_service_topology_from_paths(root: &Path, paths: Vec<PathBuf>, cached: bool) -> ServiceTopology {
     let mut services = BTreeSet::new();
     let mut routes = BTreeSet::new();
     let mut rpcs = BTreeSet::new();
@@ -85,19 +157,19 @@ pub fn scan_service_topology(root_path: impl AsRef<Path>) -> ServiceTopology {
     let mut deployments = BTreeSet::new();
     let mut files_scanned = 0usize;
 
-    for path in candidate_files(&root) {
+    for path in paths {
         if files_scanned >= MAX_FILES {
             break;
         }
         files_scanned += 1;
-        services.insert(service_for(&root, &path));
+        services.insert(service_for(root, &path));
         let text = read_text(&path);
         if text.is_empty() {
             continue;
         }
 
-        let rel = rel_path(&root, &path);
-        let service = service_for(&root, &path);
+        let rel = rel_path(root, &path);
+        let service = service_for(root, &path);
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
 
@@ -134,26 +206,24 @@ pub fn scan_service_topology(root_path: impl AsRef<Path>) -> ServiceTopology {
         deployments: deployments.into_iter().collect(),
         files_scanned,
         truncated: files_scanned >= MAX_FILES,
+        cached,
     }
 }
 
-pub fn trace_service_flow(root_path: impl AsRef<Path>, service: Option<&str>) -> ServiceFlow {
-    let topo = scan_service_topology(root_path);
-    let selected = service.map(|s| s.to_lowercase());
-
-    let related_route = |item: &HttpRoute| related(&selected, &[&item.service, &item.file, &item.path]);
-    let related_rpc = |item: &ProtoRpc| related(&selected, &[&item.service, &item.file, &item.rpc]);
-    let related_topic = |item: &MessageTopic| related(&selected, &[&item.service, &item.file, &item.topic]);
-    let related_deployment = |item: &DeploymentUnit| related(&selected, &[&item.service, &item.file, &item.name]);
-
-    ServiceFlow {
-        root: topo.root,
-        service: service.map(|s| s.to_string()),
-        deployments: topo.deployments.into_iter().filter(related_deployment).collect(),
-        http_routes: topo.http_routes.into_iter().filter(related_route).collect(),
-        proto_rpcs: topo.proto_rpcs.into_iter().filter(related_rpc).collect(),
-        topics: topo.topics.into_iter().filter(related_topic).collect(),
+fn topology_signature(paths: &[PathBuf]) -> TopologySignature {
+    let mut total_bytes = 0u64;
+    let mut latest_mtime_ns = 0u128;
+    for path in paths {
+        if let Ok(meta) = fs::metadata(path) {
+            total_bytes = total_bytes.saturating_add(meta.len());
+            if let Ok(modified) = meta.modified() {
+                if let Ok(delta) = modified.duration_since(UNIX_EPOCH) {
+                    latest_mtime_ns = latest_mtime_ns.max(delta.as_nanos());
+                }
+            }
+        }
     }
+    TopologySignature { files: paths.len(), total_bytes, latest_mtime_ns }
 }
 
 fn candidate_files(root: &Path) -> Vec<PathBuf> {
@@ -409,6 +479,7 @@ mod tests {
 
         let topo = scan_service_topology(dir.path());
         assert!(!topo.truncated);
+        assert!(!topo.cached);
         assert!(topo.services.contains(&"orders".to_string()));
         assert!(topo.services.contains(&"billing".to_string()));
         assert!(topo.http_routes.iter().any(|r| r.path == "/orders"));
@@ -424,8 +495,32 @@ mod tests {
         write(&dir.path().join("services/orders/app.py"), "router.get(\"/orders\", handler)\npublish(\"orders.created\")\n");
         write(&dir.path().join("services/billing/app.py"), "router.get(\"/billing\", handler)\npublish(\"billing.created\")\n");
         let flow = trace_service_flow(dir.path(), Some("orders"));
+        assert!(!flow.cached);
         assert_eq!(flow.http_routes.iter().map(|r| r.path.clone()).collect::<Vec<_>>(), vec!["/orders".to_string()]);
         assert_eq!(flow.topics.iter().map(|t| t.topic.clone()).collect::<Vec<_>>(), vec!["orders.created".to_string()]);
+    }
+
+    #[test]
+    fn cached_scan_reuses_unchanged_topology() {
+        let dir = tempdir().unwrap();
+        write(&dir.path().join("services/a/app.py"), "router.get(\"/a\", handler)\n");
+        let first = scan_service_topology_cached(dir.path());
+        let second = scan_service_topology_cached(dir.path());
+        assert!(!first.cached);
+        assert!(second.cached);
+        assert_eq!(first.http_routes, second.http_routes);
+    }
+
+    #[test]
+    fn cached_scan_invalidates_after_file_change() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("services/a/app.py");
+        write(&path, "router.get(\"/a\", handler)\n");
+        let _ = scan_service_topology_cached(dir.path());
+        write(&path, "router.get(\"/b\", handler)\n");
+        let changed = scan_service_topology_cached(dir.path());
+        assert!(!changed.cached);
+        assert!(changed.http_routes.iter().any(|r| r.path == "/b"));
     }
 
     #[test]
