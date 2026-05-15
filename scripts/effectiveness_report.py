@@ -50,6 +50,7 @@ def build_effectiveness(summary: dict[str, Any]) -> dict[str, Any]:
     outcomes = summary.get("outcomes") or {}
     provenance = summary.get("provenance") or {}
     warnings = summary.get("warnings") or []
+    route_links = summary.get("route_link_summary") or {}
 
     total_tasks = as_int(antigravity.get("total_tasks"))
     tasks_using_pi_lite = as_int(antigravity.get("tasks_using_pi_lite"))
@@ -102,6 +103,16 @@ def build_effectiveness(summary: dict[str, Any]) -> dict[str, Any]:
             "last_root": topology_cache.get("last_root"),
             "last_cached": topology_cache.get("last_cached"),
         },
+        "route_links": {
+            "client_calls": as_int(route_links.get("client_calls")),
+            "server_routes": as_int(route_links.get("http_routes")),
+            "route_links": as_int(route_links.get("route_links")),
+            "websocket_links": as_int(route_links.get("websocket_links")),
+            "methods": route_links.get("methods") or {},
+            "top_client_services": route_links.get("top_client_services") or [],
+            "top_server_services": route_links.get("top_server_services") or [],
+            "examples": route_links.get("examples") or [],
+        },
         "latency": {
             "avg_ms": as_float(aggregate.get("avg_latency_ms")),
             "p95_ms": as_float(aggregate.get("p95_latency_ms")),
@@ -121,6 +132,7 @@ def pct(value: float) -> str:
 def to_markdown(report: dict[str, Any]) -> str:
     tasks = report["tasks"]
     cache = report["topology_cache"]
+    route_links = report["route_links"]
     latency = report["latency"]
     lines = [
         "# Pi Lite Antigravity Effectiveness Report",
@@ -138,6 +150,35 @@ def to_markdown(report: dict[str, Any]) -> str:
         f"- Followed by commit: **{tasks['followed_by_commit']}**",
         f"- Abandoned: **{tasks['abandoned']}** ({pct(tasks['abandonment_rate'])})",
         "",
+        "## Cross-Layer Route Links",
+        "",
+        f"- Client API calls: **{route_links['client_calls']}**",
+        f"- Server routes: **{route_links['server_routes']}**",
+        f"- Route links: **{route_links['route_links']}**",
+        f"- WebSocket links: **{route_links['websocket_links']}**",
+        f"- Methods: **{route_links.get('methods') or {}}**",
+        "",
+    ]
+
+    examples = route_links.get("examples") or []
+    if examples:
+        lines.extend([
+            "| Client | Server | Confidence |",
+            "|---|---|---:|",
+        ])
+        for item in examples[:10]:
+            lines.append(
+                "| `{client}`<br>`{client_file}` | `{server}`<br>`{server_file}` | {confidence} |".format(
+                    client=item.get("client", "—"),
+                    client_file=item.get("client_file", "—"),
+                    server=item.get("server", "—"),
+                    server_file=item.get("server_file", "—"),
+                    confidence=item.get("confidence", "—"),
+                )
+            )
+        lines.append("")
+
+    lines.extend([
         "## Topology Cache",
         "",
         f"- Hits: **{cache['hits']}**",
@@ -158,7 +199,7 @@ def to_markdown(report: dict[str, Any]) -> str:
         "",
         "| Tool | Calls | Avg ms | P95 ms | Failure | Abandonment | Edits | Signal |",
         "|---|---:|---:|---:|---:|---:|---:|---|",
-    ]
+    ])
     for tool in report["tools"]:
         lines.append(
             "| {tool} | {calls} | {avg:.3f} | {p95:.3f} | {failure} | {abandonment} | {edits} | {signal} |".format(
@@ -183,6 +224,7 @@ def to_markdown(report: dict[str, Any]) -> str:
         "## Interpretation",
         "",
         "A tool with usage but no outcome is not automatically bad. It means Pi Lite saw the agent call the tool, but did not yet see a matching task outcome such as `edit_completed`, `tests_run`, `commit_created`, or `task_abandoned`.",
+        "Route links are deterministic structural matches between literal client API paths and server route paths. They are advisory evidence, not proof of runtime behavior.",
     ])
     return "\n".join(lines) + "\n"
 
