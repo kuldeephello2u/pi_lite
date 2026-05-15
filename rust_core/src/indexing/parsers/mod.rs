@@ -6,6 +6,7 @@ pub mod python;
 pub mod javascript;
 pub mod typescript;
 pub mod go;
+pub mod dart;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdapterCapabilities {
@@ -50,6 +51,7 @@ impl AdapterManager {
             Box::new(javascript::JavascriptAdapter),
             Box::new(typescript::TypescriptAdapter),
             Box::new(go::GoAdapter),
+            Box::new(dart::DartAdapter),
         ];
 
         let planned = vec![
@@ -80,12 +82,6 @@ impl AdapterManager {
             AdapterDescriptor {
                 language: "html",
                 extensions: &["html", "htm"],
-                capabilities: AdapterCapabilities { has_schema: false, has_contracts: false, has_calls: false },
-                enabled: false,
-            },
-            AdapterDescriptor {
-                language: "dart",
-                extensions: &["dart"],
                 capabilities: AdapterCapabilities { has_schema: false, has_contracts: false, has_calls: false },
                 enabled: false,
             },
