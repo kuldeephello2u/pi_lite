@@ -101,9 +101,6 @@ export class XraySignalController {
       const shouldEmit = this.shouldEmit(this.lastState, normalized) || forceEmit;
 
       if (shouldEmit) {
-        const formatted = this.formatSignal(normalized);
-        console.log(`[X-ray Signal] EMITTING X-RAY SIGNAL (v${normalized.version} [EID:${eventId}]):\n${formatted}`);
-        
         this.lastState = normalized;
         this.lensProvider.setState(normalized);
 
@@ -131,11 +128,16 @@ export class XraySignalController {
         if (activeEditor && activeEditor.document.uri.fsPath === doc.uri.fsPath) {
             this.decorations.clear(activeEditor);
         }
-        console.log(`[X-ray Signal] SILENT UPDATE (v${normalized.version} [EID:${eventId}]) - Context stable.`);
       }
       
     } catch (e) {
-      console.error('[X-ray Signal] Signal failure', e);
+      this.diagnostics.add(doc.uri, {
+        line: 1,
+        message: `[X-RAY SIGNAL] Signal unavailable: ${e}`,
+        severity: 'Warning',
+        type: 'xray_signal'
+      });
+      this.diagnostics.flush(doc.uri);
     }
   }
 
@@ -165,44 +167,4 @@ export class XraySignalController {
       version: state?.meta?.version || state?.snapshot_id || state?.version || 0,
     };
   }
-
-  /**
-   * Formats advisory X-ray state into a compact text summary for logs and messages.
-   */
-  private formatSignal(state: any): string {
-    const lines: string[] = [];
-
-    if (state.predicted && state.predicted.length > 0) {
-      const critical = state.predicted.filter((s: any) => s.urgency === 'Critical');
-      const planned = state.predicted.filter((s: any) => s.urgency === 'Plan');
-
-      if (critical.length > 0) {
-        lines.push("X-RAY PREDICTION (CRITICAL - ACT NOW):");
-        critical.forEach((s: any) => lines.push(`- ${s.intent}: ${s.explanation}`));
-        lines.push("");
-      }
-
-      if (planned.length > 0) {
-        lines.push("X-RAY PREDICTION (PLAN FOR THIS):");
-        planned.forEach((s: any) => lines.push(`- ${s.intent}: ${s.explanation}`));
-        lines.push("");
-      }
-    }
-
-    lines.push(`X-RAY SIGNAL (LIVE v${state.version}):`);
-    lines.push(`- Summary: ${state.reason}`);
-    lines.push(`- Risk: ${state.insight?.risk || 'low'} (${Math.round((state.confidence || 0) * 100)}% confidence)`);
-    lines.push(`- Signals: ${state.signals.length > 0 ? state.signals.map((s: any) => s.kind).join(', ') : 'None detected'}`);
-
-    if (state.root_cause) {
-      lines.push("");
-      lines.push("Root Cause Analysis:");
-      lines.push(`- Trigger: ${state.root_cause.trigger}`);
-      lines.push(`- Violation: ${state.root_cause.violation}`);
-      lines.push(`- Broken Invariant: ${state.root_cause.broken_invariant}`);
-    }
-
-    return lines.join("\n");
-  }
-
 }
