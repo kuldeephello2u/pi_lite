@@ -8,7 +8,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import os
-from mcp_server.topology_scanner import scan_service_topology
 
 ROOT = Path(os.environ.get("PI_LITE_ROOT", Path.cwd()))
 BASE = ROOT / ".pi_lite"
@@ -44,12 +43,21 @@ HOT_PATH_TOOLS = {"perceive", "evaluate", "simulate", "set_branch", "record_outc
 MIN_RATE_WARNING_CALLS = 5
 TASK_LEVEL_OUTCOMES = {"task_started", "task_completed", "task_abandoned", "tests_run", "edit_completed", "commit_created"}
 TOOL_LEVEL_OUTCOMES = {"used", "used_by_agent", "referenced", "followed_by_edit", "patch", "abandoned", "ignored", "not_used", "failed_task", "misleading"}
+EMPTY_TOPOLOGY = {
+    "root": str(ROOT),
+    "services": [],
+    "http_routes": [],
+    "proto_rpcs": [],
+    "topics": [],
+    "deployments": [],
+    "files_scanned": 0,
+    "truncated": False,
+}
 
 def get_telemetry_logs():
     paths = list(LOGS)
     telemetry_root = BASE / "telemetry"
     if telemetry_root.exists():
-        # New structure: .pi_lite/telemetry/<project>/<date>/<session>/mcp_tools.jsonl
         paths.extend(telemetry_root.glob("*/*/*/mcp_tools.jsonl"))
     return sorted(paths, key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
 
@@ -304,16 +312,7 @@ def summarize_tools(rows):
             "abandonment_rate": round(abandoned[tool] / count, 4),
             "used_followups": used[tool],
             "edit_followups": edits[tool],
-            "effectiveness_signal": effectiveness(
-                tool,
-                count,
-                failures[tool],
-                retries[tool],
-                avg,
-                abandoned[tool],
-                used[tool],
-                edits[tool],
-            ),
+            "effectiveness_signal": effectiveness(tool, count, failures[tool], retries[tool], avg, abandoned[tool], used[tool], edits[tool]),
         })
 
     return {
@@ -391,11 +390,8 @@ def detect_mock_signals(rows, outcomes, reports):
     signals = []
     if any("sample" in str(r.get("_source", "")).lower() or "mock" in str(r.get("_source", "")).lower() for r in rows + outcomes):
         signals.append("source path contains sample/mock")
-    
-    # Only flag as zero-latency if WE HAVE data and it's all zero
-    if rows and len(rows) > 0 and all(float(r.get("latency_ms", 0) or 0) == 0 for r in rows):
+    if rows and all(float(r.get("latency_ms", 0) or 0) == 0 for r in rows):
         signals.append("all tool latencies are zero")
-        
     status = reports.get("status") or {}
     if status and status.get("uptime_seconds") == 0 and rows:
         signals.append("status uptime is zero despite active logs")
@@ -415,6 +411,13 @@ def build_provenance(rows, outcomes, sources, outcome_sources, reports):
         "mock_or_seeded_signals": mock_signals,
         "data_confidence": "suspect" if mock_signals else ("live" if sources else "missing"),
     }
+
+
+def topology_from_reports(reports):
+    status = reports.get("status")
+    if isinstance(status, dict) and isinstance(status.get("topology"), dict):
+        return status["topology"]
+    return dict(EMPTY_TOPOLOGY)
 
 
 def build_summary():
@@ -437,13 +440,10 @@ def build_summary():
 
     if not sources:
         warnings.append("No MCP tool logs found. Pi Lite usage logging may not be enabled.")
-
     if tools["total_calls"] == 0:
         warnings.append("No tool-call activity recorded.")
-
     if sources and not outcome_sources:
         warnings.append("No agent outcome logs found. Tool usefulness is based on usage only, not edit/abandonment outcomes.")
-
     if provenance["mock_or_seeded_signals"]:
         warnings.append("Telemetry may include seeded/mock/test data: " + "; ".join(provenance["mock_or_seeded_signals"]))
 
@@ -451,14 +451,9 @@ def build_summary():
         if tool["effectiveness_signal"].startswith("needs attention"):
             warnings.append(f"{tool['tool']}: {tool['effectiveness_signal']}")
 
-    # Extract context from latest status or logs
     status_report = reports.get("status")
-    context = None
-    if isinstance(status_report, dict):
-        context = status_report.get("context")
-        
+    context = status_report.get("context") if isinstance(status_report, dict) else None
     if not context and rows:
-        # Try to find context in recent rows
         for r in reversed(rows):
             if "context" in r:
                 context = r["context"]
@@ -467,14 +462,11 @@ def build_summary():
     return {
         "root": str(ROOT),
         "context": context,
-        "topology": scan_service_topology(str(ROOT)),
+        "topology": topology_from_reports(reports),
         "sources": sources,
         "outcome_sources": outcome_sources,
         "provenance": provenance,
-        "outcomes": {
-            "total": len(outcomes),
-            "counts": outcome_counts,
-        },
+        "outcomes": {"total": len(outcomes), "counts": outcome_counts},
         "antigravity": summarize_tasks(rows, outcomes),
         "reports": reports,
         "tool_usage": tools,
