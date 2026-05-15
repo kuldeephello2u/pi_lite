@@ -6,7 +6,6 @@ from time import perf_counter
 from typing import Any
 from fastmcp import FastMCP
 from mcp_server.rpc_client import RpcClient
-from mcp_server import topology_scanner
 
 logging.basicConfig(
     level=logging.INFO,
@@ -77,7 +76,6 @@ async def inspect_file(
     start = perf_counter()
     params = {"path": path}
     params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
-    
     res = await rpc.call("inspect_file", params)
     symbols = count_field(res, "symbols")
     calls = count_field(res, "outgoing_calls")
@@ -102,7 +100,6 @@ async def analyze_impact(
     start = perf_counter()
     params = {"symbol": symbol}
     params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
-    
     res = await rpc.call("analyze_impact", params)
     impacted = count_field(res, "impact_nodes") or count_field(res, "nodes") or count_field(res, "affected")
     risk = "high" if impacted >= 25 else "medium" if impacted >= 8 else "low"
@@ -131,7 +128,6 @@ async def trace_dependencies(
     bounded_depth = max(1, min(int(depth), 8))
     params = {"symbol": symbol, "depth": bounded_depth}
     params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
-    
     res = await rpc.call("query_symbol_graph", params)
     graph_count = count_field(res, "graph")
     return format_json(response_envelope(
@@ -175,15 +171,17 @@ async def check_architecture(
     start = perf_counter()
     params = filter_correlation(agent, task_id, session_id, workspace, intent)
     stats = await rpc.call("get_operational_stats", params)
-    topo = topology_scanner.scan_service_topology(root_dir())
+    topo_params = {"root": root_dir()}
+    topo_params.update(params)
+    topo = await rpc.call("scan_topology", topo_params)
 
     node_count = stats_number(stats, "graph_nodes", "node_count", "nodes")
     edge_count = stats_number(stats, "graph_edges", "edge_count", "edges")
-    service_count = len(topo.get("services", []))
-    route_count = len(topo.get("http_routes", []))
-    rpc_count = len(topo.get("proto_rpcs", []))
-    topic_count = len(topo.get("topics", []))
-    deployment_count = len(topo.get("deployments", []))
+    service_count = len(topo.get("services", [])) if isinstance(topo, dict) else 0
+    route_count = len(topo.get("http_routes", [])) if isinstance(topo, dict) else 0
+    rpc_count = len(topo.get("proto_rpcs", [])) if isinstance(topo, dict) else 0
+    topic_count = len(topo.get("topics", [])) if isinstance(topo, dict) else 0
+    deployment_count = len(topo.get("deployments", [])) if isinstance(topo, dict) else 0
     density = round(edge_count / node_count, 3) if node_count else 0
 
     signals: list[dict[str, str]] = []
@@ -193,7 +191,7 @@ async def check_architecture(
         signals.append({"kind": "dense_graph", "severity": "medium", "message": "Graph density is high; inspect coupling hotspots."})
     if service_count > 1 and route_count + rpc_count + topic_count == 0:
         signals.append({"kind": "service_boundary_unclear", "severity": "medium", "message": "Services were inferred but no API/RPC/topic contracts were detected."})
-    if topo.get("truncated"):
+    if isinstance(topo, dict) and topo.get("truncated"):
         signals.append({"kind": "topology_scan_truncated", "severity": "medium", "message": "Topology scan reached its file budget."})
 
     risk = "high" if any(s["severity"] == "high" for s in signals) else "medium" if signals else "low"
@@ -205,8 +203,8 @@ async def check_architecture(
             "proto_rpcs": rpc_count,
             "topics": topic_count,
             "deployments": deployment_count,
-            "files_scanned": topo.get("files_scanned", 0),
-            "truncated": bool(topo.get("truncated")),
+            "files_scanned": topo.get("files_scanned", 0) if isinstance(topo, dict) else 0,
+            "truncated": bool(topo.get("truncated")) if isinstance(topo, dict) else False,
         },
         "signals": signals,
         "runtime": stats,
@@ -218,7 +216,7 @@ async def check_architecture(
         confidence=0.85,
         scope="repo",
         actions=[s["message"] for s in signals],
-        meta={"tool": "check_architecture", "latency_ms": elapsed_ms(start)},
+        meta={"tool": "check_architecture", "latency_ms": elapsed_ms(start), "topology_source": "rust_rpc"},
     ))
 
 @mcp.tool()
@@ -231,23 +229,19 @@ async def scan_topology(
 ) -> str:
     """Extract microservice topology: HTTP routes, RPCs, topics, and deployments."""
     start = perf_counter()
-    topo = topology_scanner.scan_service_topology(root_dir())
-    services = len(topo.get("services", []))
-    routes = len(topo.get("http_routes", []))
-    
-    latency = elapsed_ms(start)
-    res_bytes = len(json.dumps(topo).encode("utf-8"))
-    correlation = filter_correlation(agent, task_id, session_id, workspace, intent)
-    log_python_tool_call("scan_topology", latency, True, res_bytes, correlation)
-
+    params = {"root": root_dir()}
+    params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
+    topo = await rpc.call("scan_topology", params)
+    services = len(topo.get("services", [])) if isinstance(topo, dict) else 0
+    routes = len(topo.get("http_routes", [])) if isinstance(topo, dict) else 0
     return format_json(response_envelope(
-        f"Scanned topology: {services} services and {routes} HTTP routes detected.",
+        f"Scanned topology via Rust: {services} services and {routes} HTTP routes detected.",
         topo,
-        risk="medium" if topo.get("truncated") else "low",
-        confidence=0.85,
+        risk="medium" if isinstance(topo, dict) and topo.get("truncated") else "low",
+        confidence=0.9,
         scope="repo",
-        actions=["Topology scan reached its file budget; narrow PI_LITE_ROOT if needed."] if topo.get("truncated") else [],
-        meta={"tool": "scan_topology", "latency_ms": latency},
+        actions=["Topology scan reached its file budget; narrow PI_LITE_ROOT if needed."] if isinstance(topo, dict) and topo.get("truncated") else [],
+        meta={"tool": "scan_topology", "latency_ms": elapsed_ms(start), "source": "rust_rpc"},
     ))
 
 @mcp.tool()
@@ -261,22 +255,18 @@ async def trace_service_flow(
 ) -> str:
     """Trace dependencies and flow for a specific service."""
     start = perf_counter()
-    flow = topology_scanner.trace_service_dependencies(root_dir(), service)
-    related = sum(len(flow.get(key, [])) for key in ("deployments", "http_routes", "proto_rpcs", "topics"))
-    
-    latency = elapsed_ms(start)
-    res_bytes = len(json.dumps(flow).encode("utf-8"))
-    correlation = filter_correlation(agent, task_id, session_id, workspace, intent)
-    log_python_tool_call("trace_service_flow", latency, True, res_bytes, correlation)
-
+    params = {"root": root_dir(), "service": service}
+    params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
+    flow = await rpc.call("trace_service_flow", params)
+    related = sum(len(flow.get(key, [])) for key in ("deployments", "http_routes", "proto_rpcs", "topics")) if isinstance(flow, dict) else 0
     return format_json(response_envelope(
-        f"Service flow for {service}: {related} related topology objects found.",
+        f"Service flow for {service}: {related} related topology objects found via Rust.",
         flow,
         risk="medium" if related >= 20 else "low",
-        confidence=0.85,
+        confidence=0.9,
         scope="service",
         actions=["Run scan_topology for repository-wide context."] if related == 0 else [],
-        meta={"tool": "trace_service_flow", "latency_ms": latency},
+        meta={"tool": "trace_service_flow", "latency_ms": elapsed_ms(start), "source": "rust_rpc"},
     ))
 
 @mcp.tool()
@@ -292,13 +282,8 @@ async def record_outcome(
 ) -> str:
     """Record an agent outcome or task event for telemetry correlation."""
     start = perf_counter()
-    params = {
-        "event": event,
-        "tool": tool,
-        "success": success
-    }
+    params = {"event": event, "tool": tool, "success": success}
     params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
-    
     res = await rpc.call("record_outcome", params)
     return format_json(response_envelope(
         f"Recorded agent event: {event}",
@@ -314,28 +299,6 @@ def filter_correlation(agent: str, task_id: str | None, session_id: str | None, 
     if workspace: fields["workspace"] = workspace
     if intent: fields["intent"] = intent
     return fields
-
-def log_python_tool_call(tool: str, latency_ms: float, success: bool, result_size_bytes: int, correlation: dict[str, str]) -> None:
-    try:
-        from datetime import datetime, timezone
-        root = root_dir()
-        log_dir = os.path.join(root, ".pi_lite", "logs")
-        os.makedirs(log_dir, exist_ok=True)
-        log_path = os.path.join(log_dir, "mcp_tools.jsonl")
-        
-        entry = {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "tool": tool,
-            "latency_ms": latency_ms,
-            "success": success,
-            "result_size_bytes": result_size_bytes,
-        }
-        entry.update(correlation)
-        
-        with open(log_path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry) + "\n")
-    except Exception as e:
-        logger.warning(f"Failed to log Python tool call: {e}")
 
 if __name__ == "__main__":
     transport = os.environ.get("MCP_TRANSPORT", "stdio")
