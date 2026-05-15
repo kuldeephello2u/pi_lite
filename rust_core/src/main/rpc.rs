@@ -97,7 +97,14 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
             let engine = state.engine.read().await;
             let tele = engine.get_telemetry_snapshot_readonly();
             graph_version = engine.graph_version;
-            (Some(serde_json::to_value(tele).unwrap_or(serde_json::Value::Null)), None)
+            let mut value = serde_json::to_value(tele).unwrap_or(serde_json::Value::Null);
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert(
+                    "topology_cache".to_string(),
+                    serde_json::to_value(pi_core_lite::topology::get_topology_cache_stats()).unwrap_or(serde_json::Value::Null),
+                );
+            }
+            (Some(value), None)
         }
         "scan_topology" => {
             let path = req.params["root"].as_str().unwrap_or(&state.root);
@@ -149,7 +156,6 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
                 .as_str()
                 .or_else(|| req.params["file_path"].as_str())
                 .unwrap_or("");
-            
             if symbol.is_empty() {
                 (Some(serde_json::json!({
                     "status": "ok",
@@ -239,11 +245,7 @@ async fn log_mcp_call(state: &Arc<ServerState>, req: &Request, res: &Response, l
     }
 
     use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_path)?;
-    
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(log_path)?;
     writeln!(file, "{}", serde_json::to_string(&log_entry)?)?;
     Ok(())
 }
@@ -268,11 +270,7 @@ async fn log_agent_outcome(state: &Arc<ServerState>, req: &Request) -> Result<()
     }
 
     use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_path)?;
-    
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(log_path)?;
     writeln!(file, "{}", serde_json::to_string(&log_entry)?)?;
     Ok(())
 }
@@ -281,10 +279,9 @@ async fn export_status(state: &Arc<ServerState>) -> Result<(), Box<dyn std::erro
     let engine = state.engine.read().await;
     let tele = engine.get_telemetry_snapshot_readonly();
     let topology = pi_core_lite::topology::scan_service_topology_cached(&state.root);
-    
+    let topology_cache = pi_core_lite::topology::get_topology_cache_stats();
     let snapshot_path = std::path::Path::new(&state.data_dir).join("snapshot.bin");
     let snapshot_size_kb = std::fs::metadata(snapshot_path).map(|m| m.len() / 1024).unwrap_or(0);
-    
     let status_report = serde_json::json!({
         "pid": std::process::id(),
         "uptime_seconds": state.start_time.elapsed().as_secs(),
@@ -295,6 +292,7 @@ async fn export_status(state: &Arc<ServerState>) -> Result<(), Box<dyn std::erro
         "graph_edges": engine.get_edge_count(),
         "graph_version": engine.graph_version,
         "topology": topology,
+        "topology_cache": topology_cache,
         "rss_mb": tele.rss_mb,
         "snapshot_size_kb": snapshot_size_kb,
         "impact_cache": tele.impact_cache,
@@ -313,7 +311,6 @@ async fn export_status(state: &Arc<ServerState>) -> Result<(), Box<dyn std::erro
     let reports_dir = std::path::Path::new(&state.data_dir).join("reports");
     let _ = std::fs::create_dir_all(&reports_dir);
     let report_path = reports_dir.join("latest_status.json");
-    
     let mut file = std::fs::File::create(report_path)?;
     file.write_all(serde_json::to_string_pretty(&status_report)?.as_bytes())?;
     Ok(())
