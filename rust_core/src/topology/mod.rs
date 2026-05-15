@@ -606,7 +606,8 @@ def delete_session():
     pass
 "#,
         );
-        let paths = routes.iter().map(|r| format!("{} {}", r.method, r.path)).collect::<Vec<_>>();
+        let mut paths = routes.iter().map(|r| format!("{} {}", r.method, r.path)).collect::<Vec<_>>();
+        paths.sort();
         assert_eq!(paths, vec!["DELETE /api/admin/sessions/{id}".to_string(), "POST /api/live/ingest".to_string()]);
     }
 
