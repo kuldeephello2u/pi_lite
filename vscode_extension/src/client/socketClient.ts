@@ -22,9 +22,7 @@ export class DirectSocketClient {
         if (this.isConnected()) return;
 
         return new Promise((resolve, reject) => {
-            console.log(`[SocketClient] Connecting to ${this.socketPath}...`);
             this.socket = net.createConnection(this.socketPath, () => {
-                console.log(`[SocketClient] Connected to ${this.socketPath}`);
                 resolve();
             });
 
@@ -34,13 +32,11 @@ export class DirectSocketClient {
             });
 
             this.socket.on('error', (err) => {
-                console.error(`[SocketClient] Transport Error: ${err.message}`);
                 this.cleanup();
                 reject(err);
             });
 
             this.socket.on('close', () => {
-                console.log('[SocketClient] Connection closed by substrate');
                 this.cleanup();
             });
             
@@ -81,7 +77,7 @@ export class DirectSocketClient {
                         callback(response);
                     }
                 } catch (e) {
-                    console.error(`[SocketClient] Protocol Corruption: Failed to parse JSON: ${e}`);
+                    // Protocol corruption is intentionally surfaced to callers via timeout/transport errors.
                 }
             } else {
                 break;
