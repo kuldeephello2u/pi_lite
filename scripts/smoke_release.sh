@@ -17,17 +17,17 @@ cargo test --manifest-path rust_core/Cargo.toml --workspace
 echo "\n[3/5] Python syntax"
 python3 -m py_compile \
   mcp_server/server.py \
-  mcp_server/topology_scanner.py \
   dashboard/server.py \
   dashboard/summary.py \
   dashboard/outcome.py \
   dashboard/export_bundle.py
 
-echo "\n[4/5] Topology scanner tests"
-if python3 -m pytest --version >/dev/null 2>&1; then
-  python3 -m pytest tests/test_topology_scanner.py
+echo "\n[4/5] Rust-native topology ownership"
+if grep -R "mcp_server.topology_scanner\|from mcp_server import topology_scanner\|scan_service_topology" mcp_server dashboard tests scripts --exclude-dir=__pycache__ --exclude=smoke_release.sh; then
+  echo "Python topology scanner reference found in runtime/test paths. Topology must be Rust-owned."
+  exit 1
 else
-  echo "pytest not available; skipping topology pytest suite. Install pytest for full release validation."
+  echo "No Python topology scanner runtime references found."
 fi
 
 echo "\n[5/5] VS Code extension compile"
