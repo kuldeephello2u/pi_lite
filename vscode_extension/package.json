@@ -2,7 +2,7 @@
   "name": "pi-lite",
   "displayName": "PI Lite",
   "description": "Language-agnostic codebase X-ray engine for IDE agents.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "pi-lite",
   "engines": {
     "vscode": "^1.80.0"
