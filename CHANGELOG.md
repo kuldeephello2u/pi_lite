@@ -2,6 +2,48 @@
 
 All notable changes to Pi Lite will be documented in this file.
 
+## [0.1.2] - 2026-05-15
+
+### Added
+
+- Rust-exported topology cache statistics in runtime status and `latest_status.json`:
+  - roots
+  - hits
+  - misses
+  - invalidations
+  - last root
+  - last cached state
+- Bridge-only recovery script: `scripts/reboot_bridge.sh`.
+- MCP `reboot_bridge` tool for agent-driven bridge recovery without stopping the Rust substrate.
+- Dashboard `POST /api/reboot` endpoint.
+- Dashboard `REBOOT BRIDGE` button.
+- Dashboard topology-cache visibility for hits, misses, hit rate, invalidations, last root, and last cached state.
+- Antigravity-friendly outcome helper MCP tools:
+  - `task_started`
+  - `edit_completed`
+  - `tests_run`
+  - `commit_created`
+  - `task_abandoned`
+
+### Changed
+
+- `pi_lite_start.sh` now resolves `PI_LITE_HOME` from the script location instead of the caller's current working directory.
+- Startup logs now explicitly print Pi Lite home and target root.
+- Dashboard recent activity now marks cached topology calls.
+- `get_operational_stats` now includes topology cache telemetry.
+- Status export now includes the `topology_cache` object alongside graph and topology metrics.
+
+### Fixed
+
+- Prevented startup from confusing execution directory with the Pi Lite repository directory.
+- Allowed Python bridge/dashboard recovery without losing Rust substrate graph state or topology cache residency.
+- Reduced dashboard cache-stat inference by reading Rust-owned cache state directly.
+- Improved process cleanup for MCP bridge launch patterns and port 8000.
+
+### Notes
+
+Pi Lite remains advisory-only. The Rust substrate remains the production analysis owner. The Python MCP bridge and dashboard are operational wrappers and may be rebooted without discarding the Rust graph state.
+
 ## [0.1.1] - 2026-05-15
 
 ### Added
