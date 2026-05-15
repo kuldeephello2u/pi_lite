@@ -184,8 +184,8 @@ export class MCPClient {
       }
     });
 
-    this.ws.on("error", (err) => {
-      console.debug("[PI_LITE] WebSocket error (expected if no server running):", (err as any).message);
+    this.ws.on("error", (err: any) => {
+      console.debug("[PI_LITE] WebSocket error (expected if no server running):", err.message);
     });
   }
 
