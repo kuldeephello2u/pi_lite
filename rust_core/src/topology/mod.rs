@@ -296,14 +296,18 @@ fn service_for(root: &Path, path: &Path) -> String {
 
 fn scan_http_routes(file: &str, service: &str, text: &str) -> Vec<HttpRoute> {
     let mut out = Vec::new();
+    let router_prefixes = fastapi_router_prefixes(text);
+
     for line in text.lines() {
         let lower = line.to_lowercase();
         for method in ["get", "post", "put", "patch", "delete", "options", "head"] {
             let dot = format!(".{method}(");
             if lower.contains(&dot) {
                 if let Some(path) = first_quoted_after(line, &dot) {
+                    let receiver = receiver_before_dot_call(line, method);
+                    let prefix = receiver.as_ref().and_then(|r| router_prefixes.get(r)).map(String::as_str).unwrap_or("");
                     let framework = if line.trim_start().starts_with('@') { "FastAPI" } else { "Express" };
-                    out.push(HttpRoute { file: file.into(), service: service.into(), method: method.to_uppercase(), path, framework: framework.into() });
+                    out.push(HttpRoute { file: file.into(), service: service.into(), method: method.to_uppercase(), path: join_paths(prefix, &path), framework: framework.into() });
                 }
             }
             let decorator = format!("@{}(", capitalize(method));
@@ -313,9 +317,28 @@ fn scan_http_routes(file: &str, service: &str, text: &str) -> Vec<HttpRoute> {
                 }
             }
         }
+
+        if lower.contains(".websocket(") {
+            if let Some(path) = first_quoted_after(line, ".websocket(") {
+                let receiver = receiver_before_dot_call(line, "websocket");
+                let prefix = receiver.as_ref().and_then(|r| router_prefixes.get(r)).map(String::as_str).unwrap_or("");
+                out.push(HttpRoute { file: file.into(), service: service.into(), method: "WEBSOCKET".into(), path: join_paths(prefix, &path), framework: "FastAPI".into() });
+            }
+        }
+
+        if lower.contains(".websocket_route(") {
+            if let Some(path) = first_quoted_after(line, ".websocket_route(") {
+                let receiver = receiver_before_dot_call(line, "websocket_route");
+                let prefix = receiver.as_ref().and_then(|r| router_prefixes.get(r)).map(String::as_str).unwrap_or("");
+                out.push(HttpRoute { file: file.into(), service: service.into(), method: "WEBSOCKET".into(), path: join_paths(prefix, &path), framework: "Starlette".into() });
+            }
+        }
+
         if lower.contains(".route(") {
             if let Some(path) = first_quoted_after(line, ".route(") {
-                out.push(HttpRoute { file: file.into(), service: service.into(), method: "GET".into(), path, framework: "Flask".into() });
+                let receiver = receiver_before_dot_call(line, "route");
+                let prefix = receiver.as_ref().and_then(|r| router_prefixes.get(r)).map(String::as_str).unwrap_or("");
+                out.push(HttpRoute { file: file.into(), service: service.into(), method: "GET".into(), path: join_paths(prefix, &path), framework: "Flask".into() });
             }
         }
         if lower.contains("handlefunc(") || lower.contains("handle(") {
@@ -325,6 +348,69 @@ fn scan_http_routes(file: &str, service: &str, text: &str) -> Vec<HttpRoute> {
         }
     }
     out
+}
+
+fn fastapi_router_prefixes(text: &str) -> BTreeMap<String, String> {
+    let mut prefixes = BTreeMap::new();
+    prefixes.insert("app".to_string(), String::new());
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.contains("APIRouter(") || !trimmed.contains('=') {
+            continue;
+        }
+        if let Some((lhs, rhs)) = trimmed.split_once('=') {
+            let name = lhs.trim().split_whitespace().last().unwrap_or("");
+            if name.is_empty() {
+                continue;
+            }
+            let prefix = keyword_string_arg(rhs, "prefix").unwrap_or_default();
+            prefixes.insert(name.to_string(), normalize_path(&prefix));
+        }
+    }
+    prefixes
+}
+
+fn keyword_string_arg(text: &str, key: &str) -> Option<String> {
+    let marker = format!("{key}=");
+    let idx = text.find(&marker)? + marker.len();
+    first_quoted(&text[idx..])
+}
+
+fn receiver_before_dot_call(line: &str, method: &str) -> Option<String> {
+    let lower = line.to_lowercase();
+    let marker = format!(".{method}(");
+    let idx = lower.find(&marker)?;
+    let before = line[..idx].trim_end();
+    let receiver = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect::<String>();
+    if receiver.is_empty() { None } else { Some(receiver) }
+}
+
+fn join_paths(prefix: &str, path: &str) -> String {
+    let prefix = normalize_path(prefix);
+    let path = normalize_path(path);
+    if prefix == "/" || prefix.is_empty() {
+        return path;
+    }
+    if path == "/" || path.is_empty() {
+        return prefix;
+    }
+    format!("{}/{}", prefix.trim_end_matches('/'), path.trim_start_matches('/'))
+}
+
+fn normalize_path(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let normalized = format!("/{}", trimmed.trim_matches('/'));
+    if normalized == "/" { "/".to_string() } else { normalized }
 }
 
 fn scan_proto(file: &str, text: &str) -> Vec<ProtoRpc> {
@@ -478,6 +564,50 @@ mod tests {
         assert!(!flow.cached);
         assert_eq!(flow.http_routes.iter().map(|r| r.path.clone()).collect::<Vec<_>>(), vec!["/orders".to_string()]);
         assert_eq!(flow.topics.iter().map(|t| t.topic.clone()).collect::<Vec<_>>(), vec!["orders.created".to_string()]);
+    }
+
+    #[test]
+    fn fastapi_prefix_and_websocket_routes_are_resolved() {
+        let routes = scan_http_routes(
+            "backend/api/live/ws.py",
+            "backend",
+            r#"
+from fastapi import APIRouter
+router = APIRouter(prefix="/api/live")
+
+@router.get("/settings")
+def settings():
+    pass
+
+@router.websocket("/stream")
+async def stream(ws):
+    pass
+"#,
+        );
+        assert!(routes.iter().any(|r| r.method == "GET" && r.path == "/api/live/settings" && r.framework == "FastAPI"));
+        assert!(routes.iter().any(|r| r.method == "WEBSOCKET" && r.path == "/api/live/stream" && r.framework == "FastAPI"));
+    }
+
+    #[test]
+    fn fastapi_multiple_router_prefixes_are_deterministic() {
+        let routes = scan_http_routes(
+            "backend/api/admin/monitoring.py",
+            "backend",
+            r#"
+admin_router = APIRouter(prefix="/api/admin")
+live_router = APIRouter(prefix="/api/live")
+
+@live_router.post("/ingest")
+def ingest():
+    pass
+
+@admin_router.delete("/sessions/{id}")
+def delete_session():
+    pass
+"#,
+        );
+        let paths = routes.iter().map(|r| format!("{} {}", r.method, r.path)).collect::<Vec<_>>();
+        assert_eq!(paths, vec!["DELETE /api/admin/sessions/{id}".to_string(), "POST /api/live/ingest".to_string()]);
     }
 
     #[test]
