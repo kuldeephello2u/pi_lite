@@ -1,3 +1,6 @@
+//! Public Rust library entry for Pi Lite's deterministic X-ray substrate.
+//! Exposes graph, indexing, traversal, topology, observability, and PyO3 bindings.
+
 use pyo3::prelude::*;
 use pyo3::types::PyModule;
 use std::path::PathBuf;
