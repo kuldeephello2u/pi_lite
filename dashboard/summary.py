@@ -47,12 +47,15 @@ EMPTY_TOPOLOGY = {
     "root": str(ROOT),
     "services": [],
     "http_routes": [],
+    "client_calls": [],
+    "route_links": [],
     "proto_rpcs": [],
     "topics": [],
     "deployments": [],
     "files_scanned": 0,
     "truncated": False,
 }
+
 
 def get_telemetry_logs():
     paths = list(LOGS)
@@ -61,12 +64,14 @@ def get_telemetry_logs():
         paths.extend(telemetry_root.glob("*/*/*/mcp_tools.jsonl"))
     return sorted(paths, key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
 
+
 def get_outcome_logs():
     paths = list(OUTCOMES)
     telemetry_root = BASE / "telemetry"
     if telemetry_root.exists():
         paths.extend(telemetry_root.glob("*/*/*/agent_outcomes.jsonl"))
     return sorted(paths, key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+
 
 REPORTS = {
     "status": [BASE / "reports" / "latest_status.json"],
@@ -386,6 +391,43 @@ def summarize_tasks(rows, outcomes):
     }
 
 
+def summarize_route_links(topology):
+    client_calls = topology.get("client_calls") if isinstance(topology, dict) else []
+    route_links = topology.get("route_links") if isinstance(topology, dict) else []
+    http_routes = topology.get("http_routes") if isinstance(topology, dict) else []
+    client_calls = client_calls if isinstance(client_calls, list) else []
+    route_links = route_links if isinstance(route_links, list) else []
+    http_routes = http_routes if isinstance(http_routes, list) else []
+
+    methods = Counter(str(link.get("client_method") or "UNKNOWN") for link in route_links if isinstance(link, dict))
+    clients = Counter(str(call.get("service") or "unknown") for call in client_calls if isinstance(call, dict))
+    servers = Counter(str(link.get("server_service") or "unknown") for link in route_links if isinstance(link, dict))
+    websocket_links = [link for link in route_links if isinstance(link, dict) and str(link.get("client_method") or "").upper() == "WEBSOCKET"]
+
+    examples = []
+    for link in route_links[:10]:
+        if not isinstance(link, dict):
+            continue
+        examples.append({
+            "client": f"{link.get('client_method', 'ANY')} {link.get('client_path', '')}",
+            "server": f"{link.get('server_method', 'ANY')} {link.get('server_path', '')}",
+            "client_file": link.get("client_file"),
+            "server_file": link.get("server_file"),
+            "confidence": link.get("confidence"),
+        })
+
+    return {
+        "client_calls": len(client_calls),
+        "http_routes": len(http_routes),
+        "route_links": len(route_links),
+        "websocket_links": len(websocket_links),
+        "methods": dict(sorted(methods.items())),
+        "top_client_services": [{"service": service, "calls": count} for service, count in clients.most_common(5)],
+        "top_server_services": [{"service": service, "links": count} for service, count in servers.most_common(5)],
+        "examples": examples,
+    }
+
+
 def detect_mock_signals(rows, outcomes, reports):
     signals = []
     if any("sample" in str(r.get("_source", "")).lower() or "mock" in str(r.get("_source", "")).lower() for r in rows + outcomes):
@@ -416,7 +458,9 @@ def build_provenance(rows, outcomes, sources, outcome_sources, reports):
 def topology_from_reports(reports):
     status = reports.get("status")
     if isinstance(status, dict) and isinstance(status.get("topology"), dict):
-        return status["topology"]
+        topology = dict(EMPTY_TOPOLOGY)
+        topology.update(status["topology"])
+        return topology
     return dict(EMPTY_TOPOLOGY)
 
 
@@ -435,6 +479,7 @@ def build_summary():
     rows, outcome_counts = correlate_outcomes(rows, outcomes)
     tools = summarize_tools(rows)
     provenance = build_provenance(rows, outcomes, sources, outcome_sources, reports)
+    topology = topology_from_reports(reports)
 
     warnings = []
 
@@ -462,7 +507,8 @@ def build_summary():
     return {
         "root": str(ROOT),
         "context": context,
-        "topology": topology_from_reports(reports),
+        "topology": topology,
+        "route_link_summary": summarize_route_links(topology),
         "sources": sources,
         "outcome_sources": outcome_sources,
         "provenance": provenance,
