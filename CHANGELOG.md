@@ -2,6 +2,43 @@
 
 All notable changes to Pi Lite will be documented in this file.
 
+## [0.1.3] - 2026-05-16
+
+### Added
+
+- FastAPI `APIRouter(prefix=...)` route-prefix resolution in the Rust topology engine.
+- FastAPI and Starlette WebSocket route extraction with `WEBSOCKET` method classification.
+- Conservative Rust-native Dart/Flutter structural indexing for `.dart` files.
+- Dart symbol extraction for classes, mixins, enums, extensions, functions, and method-like declarations.
+- Dart import IR extraction for package/file dependency visibility.
+- Deterministic client API call detection for Dart/Flutter, JavaScript, TypeScript, React, and related frontend files.
+- Cross-layer route links from literal client API paths to backend HTTP/WebSocket routes.
+- `client_calls` and `route_links` topology fields.
+- Route-link confidence scoring for exact and dynamic-segment matches.
+- `/api/summary.route_link_summary` for dashboard/report consumption.
+- Dashboard Route Links and Route Link Examples panels.
+- Cross-Layer Route Links section in `scripts/effectiveness_report.py` output.
+- Antigravity outcome protocol documentation in `docs/antigravity_outcome_protocol.md`.
+
+### Changed
+
+- Rust topology scanning now includes `.dart` files in the production candidate set.
+- Graph indexing now includes `.dart` files through the production indexing whitelist.
+- Effectiveness reports now include route-link counts, WebSocket-link counts, and example client/server route matches.
+- Dashboard summary now normalizes missing topology fields so older status snapshots remain readable.
+- Dashboard UI now makes frontend-to-backend structural links visible without inspecting raw JSON.
+
+### Fixed
+
+- Prevented URL literals such as `ws://...` and `https://...` from being truncated by naive `//` comment stripping in topology client-call detection.
+- Hardened WebSocket decorator recognition for FastAPI route extraction.
+- Stabilized deterministic topology tests that compare route extraction order.
+- Preserved topology cache behavior while adding client-call and route-link extraction.
+
+### Notes
+
+Pi Lite remains advisory-only. Route links are deterministic structural matches between literal client API paths and server route paths. They are useful evidence for agent planning, but they are not proof of runtime behavior or business correctness.
+
 ## [0.1.2] - 2026-05-15
 
 ### Added
@@ -118,29 +155,3 @@ Pi Lite remains advisory-only. Rust owns production analysis. Python remains a t
 - Improved topology extraction with deterministic file scanning, service attribution, route/RPC/topic/deployment extraction, and service-flow filtering.
 - Improved Rust RPC concurrency by using read locks for read-only query paths.
 - Aligned DirectSocket `simulate` parameters with the VS Code extension contract.
-- Updated DirectSocket compatibility responses to be explicit when they are shallow compatibility signals.
-- Updated `set_branch` to report branch observation without claiming persisted graph semantics.
-
-### Fixed
-
-- DirectSocket RPC response unwrapping.
-- DirectSocket discovery precedence in the VS Code client.
-- Dashboard startup `PYTHONPATH` for importing MCP modules.
-- Release smoke-test cargo paths for the repository structure.
-- Topology scanner test fixture compatibility with temporary directories.
-- Duplicate non-SemVer release notes file.
-
-### Removed
-
-- Legacy save interception path.
-- Gated execution command paths.
-- Stub peer-review command.
-- Misleading default outcome telemetry fields.
-- Unused extension compatibility stubs:
-  - `getSignalHistory`
-  - `simulateAction`
-  - `simulateStructuralChange`
-
-### Notes
-
-Pi Lite remains advisory-only. Risk and impact values are structural signals, not authorization decisions.
