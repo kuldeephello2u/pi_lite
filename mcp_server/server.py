@@ -38,6 +38,10 @@ def response_envelope(summary: str, data: Any, *, risk: str = "low", confidence:
 def root_dir() -> str:
     return os.environ.get("PI_LITE_ROOT", os.getcwd())
 
+def target_root(workspace: str | None = None) -> str:
+    """Return the repository root that topology tools should analyze."""
+    return workspace or root_dir()
+
 def elapsed_ms(start: float) -> float:
     return round((perf_counter() - start) * 1000, 2)
 
@@ -171,7 +175,7 @@ async def check_architecture(
     start = perf_counter()
     params = filter_correlation(agent, task_id, session_id, workspace, intent)
     stats = await rpc.call("get_operational_stats", params)
-    topo_params = {"root": root_dir()}
+    topo_params = {"root": target_root(workspace)}
     topo_params.update(params)
     topo = await rpc.call("scan_topology", topo_params)
 
@@ -216,7 +220,7 @@ async def check_architecture(
         confidence=0.85,
         scope="repo",
         actions=[s["message"] for s in signals],
-        meta={"tool": "check_architecture", "latency_ms": elapsed_ms(start), "topology_source": "rust_rpc"},
+        meta={"tool": "check_architecture", "latency_ms": elapsed_ms(start), "topology_source": "rust_rpc", "topology_root": target_root(workspace)},
     ))
 
 @mcp.tool()
@@ -229,7 +233,7 @@ async def scan_topology(
 ) -> str:
     """Extract microservice topology: HTTP routes, RPCs, topics, and deployments."""
     start = perf_counter()
-    params = {"root": root_dir()}
+    params = {"root": target_root(workspace)}
     params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
     topo = await rpc.call("scan_topology", params)
     services = len(topo.get("services", [])) if isinstance(topo, dict) else 0
@@ -241,7 +245,7 @@ async def scan_topology(
         confidence=0.9,
         scope="repo",
         actions=["Topology scan reached its file budget; narrow PI_LITE_ROOT if needed."] if isinstance(topo, dict) and topo.get("truncated") else [],
-        meta={"tool": "scan_topology", "latency_ms": elapsed_ms(start), "source": "rust_rpc"},
+        meta={"tool": "scan_topology", "latency_ms": elapsed_ms(start), "source": "rust_rpc", "topology_root": target_root(workspace)},
     ))
 
 @mcp.tool()
@@ -255,7 +259,7 @@ async def trace_service_flow(
 ) -> str:
     """Trace dependencies and flow for a specific service."""
     start = perf_counter()
-    params = {"root": root_dir(), "service": service}
+    params = {"root": target_root(workspace), "service": service}
     params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
     flow = await rpc.call("trace_service_flow", params)
     related = sum(len(flow.get(key, [])) for key in ("deployments", "http_routes", "proto_rpcs", "topics")) if isinstance(flow, dict) else 0
@@ -266,7 +270,7 @@ async def trace_service_flow(
         confidence=0.9,
         scope="service",
         actions=["Run scan_topology for repository-wide context."] if related == 0 else [],
-        meta={"tool": "trace_service_flow", "latency_ms": elapsed_ms(start), "source": "rust_rpc"},
+        meta={"tool": "trace_service_flow", "latency_ms": elapsed_ms(start), "source": "rust_rpc", "topology_root": target_root(workspace)},
     ))
 
 @mcp.tool()
