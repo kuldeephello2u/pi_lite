@@ -315,6 +315,31 @@ fn read_text(path: &Path) -> String {
     }
 }
 
+fn strip_comments(line: &str) -> String {
+    let mut out = String::new();
+    let mut in_quote: Option<char> = None;
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = in_quote {
+            if c == q {
+                in_quote = None;
+            }
+            out.push(c);
+        } else if c == '\'' || c == '"' {
+            in_quote = Some(c);
+            out.push(c);
+        } else if c == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+            break;
+        } else {
+            out.push(c);
+        }
+        i += 1;
+    }
+    out
+}
+
 fn rel_path(root: &Path, path: &Path) -> String {
     path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
@@ -336,30 +361,27 @@ fn scan_http_routes(file: &str, service: &str, text: &str) -> Vec<HttpRoute> {
     let router_prefixes = fastapi_router_prefixes(text);
 
     for line in text.lines() {
-        let lower = line.to_lowercase();
-        for method in ["get", "post", "put", "patch", "delete", "options", "head"] {
+        let clean = strip_comments(line);
+        let lower = clean.to_lowercase();
+        for method in ["get", "post", "put", "patch", "delete", "options", "head", "websocket"] {
             let dot = format!(".{method}(");
             if lower.contains(&dot) {
-                if let Some(path) = first_quoted_after(line, &dot) {
-                    let receiver = receiver_before_dot_call(line, method);
+                if let Some(path) = first_quoted_after(&clean, &dot) {
+                    let receiver = receiver_before_dot_call(&clean, method);
                     let prefix = receiver.as_ref().and_then(|r| router_prefixes.get(r)).map(String::as_str).unwrap_or("");
-                    let framework = if line.trim_start().starts_with('@') { "FastAPI" } else { "Express" };
-                    out.push(HttpRoute { file: file.into(), service: service.into(), method: method.to_uppercase(), path: join_paths(prefix, &path), framework: framework.into() });
+                    let framework = if clean.trim_start().starts_with('@') { "FastAPI" } else { "Express" };
+                    let m_upper = method.to_uppercase();
+                    let m = if method == "websocket" { "WEBSOCKET" } else { m_upper.as_str() };
+                    out.push(HttpRoute { file: file.into(), service: service.into(), method: m.to_string(), path: join_paths(prefix, &path), framework: framework.into() });
                 }
             }
-            let decorator = format!("@{}(", capitalize(method));
-            if lower.contains(&decorator.to_lowercase()) {
-                if let Some(path) = first_quoted(line) {
-                    out.push(HttpRoute { file: file.into(), service: service.into(), method: method.to_uppercase(), path, framework: "NestJS".into() });
+            let decorator = format!("@{}(", method); // FastAPI/NestJS decorators are lowercase or mixed
+            if lower.contains(&decorator) {
+                if let Some(path) = first_quoted(&clean) {
+                    let m_upper = method.to_uppercase();
+                    let m = if method == "websocket" { "WEBSOCKET" } else { m_upper.as_str() };
+                    out.push(HttpRoute { file: file.into(), service: service.into(), method: m.to_string(), path, framework: "FastAPI".into() });
                 }
-            }
-        }
-
-        if lower.contains(".websocket(") {
-            if let Some(path) = first_quoted_after(line, ".websocket(") {
-                let receiver = receiver_before_dot_call(line, "websocket");
-                let prefix = receiver.as_ref().and_then(|r| router_prefixes.get(r)).map(String::as_str).unwrap_or("");
-                out.push(HttpRoute { file: file.into(), service: service.into(), method: "WEBSOCKET".into(), path: join_paths(prefix, &path), framework: "FastAPI".into() });
             }
         }
 
@@ -402,11 +424,11 @@ fn scan_client_api_calls(file: &str, service: &str, ext: &str, text: &str) -> Ve
     };
 
     for line in text.lines() {
-        let clean = line.split_once("//").map(|(head, _)| head).unwrap_or(line);
+        let clean = strip_comments(line);
         let lower = clean.to_lowercase();
 
         if lower.contains("fetch(") {
-            if let Some(path) = first_quoted_after(clean, "fetch(").and_then(|p| api_path_from_literal(&p)) {
+            if let Some(path) = first_quoted_after(&clean, "fetch(").and_then(|p| api_path_from_literal(&p)) {
                 let method = client_method_from_line(&lower).unwrap_or("GET");
                 out.insert(ClientApiCall { file: file.into(), service: service.into(), method: method.into(), path, framework: framework.into() });
             }
@@ -415,14 +437,14 @@ fn scan_client_api_calls(file: &str, service: &str, ext: &str, text: &str) -> Ve
         for method in ["get", "post", "put", "patch", "delete", "head", "options"] {
             let marker = format!(".{method}(");
             if lower.contains(&marker) {
-                if let Some(path) = first_quoted_after(clean, &marker).and_then(|p| api_path_from_literal(&p)) {
+                if let Some(path) = first_quoted_after(&clean, &marker).and_then(|p| api_path_from_literal(&p)) {
                     out.insert(ClientApiCall { file: file.into(), service: service.into(), method: method.to_uppercase(), path, framework: framework.into() });
                 }
             }
         }
 
         if lower.contains("websocketchannel.connect(") || lower.contains("websocket.connect(") || lower.contains("new websocket(") {
-            if let Some(path) = first_quoted(clean).and_then(|p| api_path_from_literal(&p)) {
+            if let Some(path) = first_quoted(&clean).and_then(|p| api_path_from_literal(&p)) {
                 out.insert(ClientApiCall { file: file.into(), service: service.into(), method: "WEBSOCKET".into(), path, framework: framework.into() });
             }
         }
@@ -690,11 +712,6 @@ fn yaml_value(text: &str, key: &str) -> Option<String> {
         }
     }
     None
-}
-
-fn capitalize(value: &str) -> String {
-    let mut chars = value.chars();
-    match chars.next() { Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(), None => String::new() }
 }
 
 #[cfg(test)]

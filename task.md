@@ -1,0 +1,19 @@
+- [x] Pull latest main and resolve local conflicts
+- [x] Expose Rust topology cache statistics
+    - [x] Add `LAST_ROOT` and `LAST_CACHED` to `rust_core`
+    - [x] Update `TopologyCacheStats` struct
+    - [x] Export to `latest_status.json`
+- [x] Implement bridge-only restart path
+    - [x] Fix `scripts/reboot_bridge.sh` pathing
+    - [x] Add `reboot_bridge` tool to `mcp_server/server.py`
+    - [x] Add `/api/reboot` to dashboard server
+    - [x] Add "REBOOT BRIDGE" button to UI
+- [x] Harden outcome helper aliases
+    - [x] Update docstrings for `task_started`, `edit_completed`, etc.
+    - [x] Document usage in `AGENTS.md`
+- [x] Verify observability pipeline
+    - [x] Run `cargo test` and `cargo check`
+    - [x] Validate dashboard summary output
+    - [x] Verify substrate persistence during bridge reboot
+    - [x] Restore missing UI mappings for cache stats
+- [x] Final release validation (v0.1.2)
