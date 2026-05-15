@@ -1,6 +1,3 @@
-//! Shared serializable contracts used by Pi Lite Rust crates and PyO3 bindings.
-//! Treat these structs and enums as public schema unless a migration updates every consumer.
-
 use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -10,8 +7,8 @@ use std::collections::HashMap;
 pub enum SymbolKind {
     Function,
     Struct,
+    Trait,
     Module,
-    Variable,
     Unknown,
 }
 
@@ -63,7 +60,7 @@ impl Range {
 }
 
 #[pyclass(get_all, set_all)]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Schema {
     pub fields: HashMap<String, String>,
     pub required: Vec<String>,
@@ -72,22 +69,18 @@ pub struct Schema {
 #[pyclass(get_all, set_all)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteSummary {
-    pub input_constraints_json: String,
-    pub output_exprs_json: String,
-    pub taint_flow_json: String,
-    pub input_schema: Option<Schema>,
-    pub output_schema: Option<Schema>,
+    pub repo_url: String,
+    pub summary: String,
     pub confidence: SummaryConfidence,
+    pub last_updated: u64,
     pub commit_hash: String,
 }
 
 #[pyclass(eq, eq_int)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum ContractKind {
-    Http,
-    Database,
-    Event,
-    UI,
+    Inbound,
+    Outbound,
     Internal,
 }
 
@@ -111,8 +104,10 @@ pub enum Direction {
 #[pyclass(eq, eq_int)]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum Cardinality {
-    Broadcast,
-    Queue,
+    OneToOne,
+    OneToMany,
+    ManyToOne,
+    ManyToMany,
     Unknown,
 }
 
@@ -167,22 +162,22 @@ pub struct Contract {
 #[pyclass(get_all, set_all)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct CalleeRef {
-    pub module: Option<String>,
-    pub symbol: Option<String>,
+    pub id: Option<String>,
+    pub local_name: Option<String>,
+    pub origin_module: Option<String>,
     pub receiver_type: Option<String>,
     pub trait_name: Option<String>,
-    pub namespace: Option<String>,
 }
 
 impl CalleeRef {
     pub fn new(
-        module: Option<String>,
-        symbol: Option<String>,
+        id: Option<String>,
+        local_name: Option<String>,
+        origin_module: Option<String>,
         receiver_type: Option<String>,
         trait_name: Option<String>,
-        namespace: Option<String>,
     ) -> Self {
-        Self { module, symbol, receiver_type, trait_name, namespace }
+        Self { id, local_name, origin_module, receiver_type, trait_name }
     }
 }
 
