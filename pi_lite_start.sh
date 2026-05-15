@@ -3,8 +3,8 @@
 # --- Pi Lite: Isolated Boot Sequence (V10 - Stable) ---
 set -e
 
-PI_LITE_HOME=$(pwd)
-PROJECT_ROOT=$(pwd)
+PI_LITE_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$PWD"
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -38,8 +38,9 @@ mkdir -p "$HOME/.pi_lite"
 echo "🧹 [Phase 1] Cleaning up existing Pi Lite processes..."
 pkill -f "pi_server" 2>/dev/null || true
 pkill -f "mcp_server/server.py" 2>/dev/null || true
+pkill -f "mcp_server.server" 2>/dev/null || true
 pkill -f "dashboard/server.py" 2>/dev/null || true
-fuser -k 8080/tcp 8081/tcp 8501/tcp 8765/tcp 2>/dev/null || true
+fuser -k 8000/tcp 8080/tcp 8081/tcp 8501/tcp 8765/tcp 2>/dev/null || true
 rm -f "$SOCKET_PATH"
 sleep 1
 
@@ -56,7 +57,7 @@ for i in $(seq 1 15); do
         break
     fi
     if [ $i -eq 15 ]; then
-        echo "❌ Substrate failed to start within 15s. Check logs/substrate.log"
+        echo "❌ Substrate failed to start within 15s. Check $LOG_DIR/substrate.log"
         exit 1
     fi
     sleep 1
@@ -78,17 +79,19 @@ MCP_TRANSPORT=sse PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" "$VENV
 MCP_PID=$!
 echo "✅ MCP Bridge started on port 8000 (PID: $MCP_PID)"
 
-# Starting the FastAPI dashboard
-echo "📊 Starting FastAPI Dashboard..."
+# Starting the dashboard
+echo "📊 Starting Telemetry Dashboard..."
 PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" python3 "$PI_LITE_HOME/dashboard/server.py" > "$LOG_DIR/dashboard.log" 2>&1 &
 DASHBOARD_PID=$!
 echo "✅ Dashboard active at http://localhost:8765"
 
 echo ""
 echo "🚀 Pi Lite is fully operational."
-echo "   Substrate:  PID $SUBSTRATE_PID (Unix Socket: $SOCKET_PATH)"
-echo "   MCP Bridge: http://localhost:8000/sse | PID $MCP_PID"
-echo "   Dashboard:  http://localhost:8765 | PID $DASHBOARD_PID"
+echo "   Pi Lite home: $PI_LITE_HOME"
+echo "   Target root:  $PROJECT_ROOT"
+echo "   Substrate:    PID $SUBSTRATE_PID (Unix Socket: $SOCKET_PATH)"
+echo "   MCP Bridge:   http://localhost:8000/sse | PID $MCP_PID"
+echo "   Dashboard:    http://localhost:8765 | PID $DASHBOARD_PID"
 echo ""
 echo "Press Ctrl+C to terminate all services."
 
