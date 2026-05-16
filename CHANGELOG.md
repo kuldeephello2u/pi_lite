@@ -2,6 +2,58 @@
 
 All notable changes to Pi Lite will be documented in this file.
 
+## [0.1.4] - 2026-05-16
+
+### Added
+
+- FastAPI/Pydantic schema extraction in the Rust topology engine:
+  - `api_schemas`
+  - `route_schemas`
+  - request/response model hints
+- WebSocket message-protocol extraction for receive/send patterns and message-type literals.
+- Per-file topology facts through `file_facts`, grouping routes, schemas, WebSocket messages, client calls, RPCs, topics, and deployments by owning file.
+- Incremental file-fact topology cache that rescans changed/new files, removes deleted file facts, and rebuilds global topology from cached facts.
+- Cross-file client URL constant resolution for common shared config patterns such as `ApiConfig.endpoint`.
+- Multi-line client-call extraction for Dart/Dio, Flutter HTTP calls, and TypeScript/JavaScript `fetch(...)` blocks.
+- Dashboard summary payload control:
+  - `/api/summary` excludes full `file_facts` by default.
+  - `/api/summary?include_file_facts=true` includes full file facts.
+  - `/api/file-facts` exposes full per-file facts with service/path filters.
+- Dashboard topology readiness metadata:
+  - `topology_ready`
+  - `topology_state`
+  - `topology_readiness`
+  - `/api/topology-readiness`
+- Runtime lifecycle hardening:
+  - stale `substrate.lock` recovery
+  - startup RPC readiness probing
+  - canonical `scripts/rpc_probe.py`
+  - optional `--prime-topology` startup flag
+  - optional `--stop-existing` startup flag
+  - MCP bridge RPC connection retry loop
+
+### Changed
+
+- Client/server topology role separation now prevents Dart, TypeScript, JavaScript, JSX, and TSX files from emitting server `http_routes`.
+- Client files continue to emit `client_calls` and `route_links` while server routes remain owned by server-capable extensions.
+- Topology cache invalidation now considers shared project client constants so dependent client facts are refreshed after config edits.
+- `/api/summary` now preserves `file_facts_count` while avoiding the heavy full `file_facts` payload by default.
+- Startup now waits for the Rust Unix-socket RPC endpoint before declaring the bridge/dashboard operational.
+- JSON-RPC diagnostic and bridge calls now include explicit JSON-RPC request shape and IDs.
+
+### Fixed
+
+- Removed frontend ghost routes caused by client calls being interpreted as server routes.
+- Prevented stale file facts and stale routes after file deletion or single-file edits.
+- Resolved cross-file frontend config visibility gaps for deterministic route-linking.
+- Resolved multi-line API call misses in common Dart/Dio and TypeScript/fetch call styles.
+- Avoided dashboard ambiguity where `files_scanned: 0` could be misread as a scanner failure instead of a not-yet-scanned lifecycle state.
+- Reduced startup race friction and stale lock recovery issues during repeated agent validation cycles.
+
+### Notes
+
+Pi Lite remains advisory-only. Rust owns production topology, schema, route, cache, and graph truth. Python remains a bridge/dashboard wrapper and must not reintroduce production topology fallback logic.
+
 ## [0.1.3] - 2026-05-16
 
 ### Added
