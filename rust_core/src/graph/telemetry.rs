@@ -37,6 +37,16 @@ pub struct IndexingTelemetry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GraphBreakdown {
+    pub file_nodes: usize,
+    pub symbol_nodes: usize,
+    pub module_nodes: usize,
+    pub call_edges: usize,
+    pub import_edges: usize,
+    pub belongs_to_edges: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TelemetrySnapshot {
     pub graph_nodes: usize,
     pub graph_edges: usize,
@@ -47,6 +57,7 @@ pub struct TelemetrySnapshot {
     pub snapshots: SnapshotTelemetry,
     pub indexing: IndexingTelemetry,
     pub impact_cache: ImpactCacheMetrics,
+    pub breakdown: GraphBreakdown,
 }
 
 #[derive(Debug)]

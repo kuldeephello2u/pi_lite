@@ -77,6 +77,7 @@
 
     <div class="grid-main">
       <section><h2>System Status</h2><div id="system"></div></section>
+      <section><h2>Graph Breakdown</h2><div id="breakdown"></div></section>
       <section><h2>Agent Activity</h2><div id="antigravity"></div></section>
       <section><h2>Warnings</h2><div id="warnings"></div></section>
       <section style="grid-column: span 2"><h2>MCP Tool Telemetry</h2><table><thead><tr><th>Tool</th><th>Calls</th><th>Failures</th><th>Retries</th><th>Abandoned</th><th>Latency</th><th>Edits</th><th>Telemetry</th></tr></thead><tbody id="toolRows"></tbody></table></section>
@@ -116,7 +117,27 @@
     function renderToolEffectiveness(x) { if (!x.tools.length) { $('toolRows').innerHTML = '<tr><td colspan="8" class="muted">No MCP tool logs found yet.</td></tr>'; return; } $('toolRows').innerHTML = x.tools.map(t => { const retry = Number(t.retry_rate) || 0; const abandoned = t.abandonment_rate !== undefined ? Number(t.abandonment_rate) : ((Number(t.abandoned)||0) / Math.max(1, Number(t.calls)||1)); const signal = t.effectiveness_signal || 'stable'; return `<tr><td class="tool">${t.tool}</td><td>${t.calls}</td><td>${pct(t.failure_rate)}</td><td>${pct(retry)}<div class="progress"><span style="width:${Math.min(100,retry*100)}%"></span></div></td><td>${pct(abandoned)}</td><td>${ms(t.avg_latency_ms)}</td><td>${t.edit_followups || 0}</td><td><span class="badge ${signalClass(signal)}">${signal}</span></td></tr>`; }).join(''); }
     function renderCache(x) { const impact = pick(deep(x.status, ['impact_cache','telemetry.impact_cache']), deep(x.benchmark, ['impact_cache'])) || {}; const topo = pick(deep(x.status, ['topology_cache']), deep(x.benchmark, ['topology_cache'])) || {}; const impactHits = Number(impact.hits || 0), impactMisses = Number(impact.misses || 0); const topoHits = Number(topo.hits || 0), topoMisses = Number(topo.misses || 0); const impactHitRate = (impactHits + impactMisses) ? `${((impactHits/(impactHits+impactMisses))*100).toFixed(1)}%` : '—'; const topoHitRate = (topoHits + topoMisses) ? `${((topoHits/(topoHits+topoMisses))*100).toFixed(1)}%` : '—'; $('cache').innerHTML = [row('Topology hits', topoHits), row('Topology misses', topoMisses), row('Topology hit rate', topoHitRate), row('Topology invalidations', topo.invalidations ?? 0), row('Topology roots', topo.roots ?? '—'), row('Last root', topo.last_root || '—'), row('Last cached', topo.last_cached === true ? 'true' : topo.last_cached === false ? 'false' : '—'), row('Impact hits', impactHits), row('Impact misses', impactMisses), row('Impact hit rate', impactHitRate), row('Impact entries', impact.entries ?? '—')].join(''); }
     function renderInvalidation(x) { const watcher = pick(deep(x.status, ['watcher','telemetry.watcher']), deep(x.benchmark, ['watcher'])) || {}; const invalidation = pick(deep(x.status, ['invalidation']), deep(x.benchmark, ['invalidation'])) || {}; $('invalidation').innerHTML = [row('Watcher events', watcher.filesystem_events ?? watcher.events ?? '—'), row('Dirty symbols', invalidation.dirty_symbols ?? '—'), row('Dirty files', invalidation.dirty_files ?? '—'), row('Reindex count', watcher.files_reindexed ?? watcher.reindexed_files ?? '—')].join(''); }
-    function renderSecurity(x) { const security = pick(deep(x.status, ['security','security_topology']), deep(x.benchmark, ['security','security_topology'])) || {}; $('security').innerHTML = [row('Sources', security.sources ?? security.source_count ?? '—'), row('Sinks', security.sinks ?? security.sink_count ?? '—'), row('Flows', security.flows ?? security.flow_count ?? '—'), row('Boundary observations', security.boundary_violations ?? security.boundary_violation_count ?? '—')].join(''); }
+    function renderSecurity(x) {
+      const security = pick(deep(x.status, ['security','security_topology']), deep(x.benchmark, ['security','security_topology'])) || {};
+      $('security').innerHTML = [
+        row('Candidate Sources', security.source_count ?? '—'),
+        row('Candidate Sinks', security.sink_count ?? '—'),
+        row('Candidate Callers (Observation)', security.flow_count ?? '—'),
+        row('Derived Flow Observations (Passive)', security.total_flow_observations ?? '—'),
+        row('Boundary violations', security.boundary_violation_count ?? '—')
+      ].join('');
+    }
+    function renderBreakdown(x) {
+      const b = x.status.breakdown || {};
+      $('breakdown').innerHTML = [
+        row('Structural File Nodes', b.file_nodes ?? '—'),
+        row('Structural Symbol Nodes', b.symbol_nodes ?? '—'),
+        row('Structural Module Nodes', b.module_nodes ?? '—'),
+        row('Structural Call Edges', b.call_edges ?? '—'),
+        row('Structural Import Edges', b.import_edges ?? '—'),
+        row('Structural Belongs-To Edges', b.belongs_to_edges ?? '—')
+      ].join('');
+    }
     function renderRecent(x) { if (!x.recent.length) { $('recent').innerHTML = '<div class="empty">No recent tool calls recorded.</div>'; return; } $('recent').innerHTML = x.recent.slice(-10).reverse().map(r => `<div class="event"><div class="event-main"><span class="tool">${r.tool || 'unknown'}</span><span class="badge ${r.success === false ? 'bad' : 'good'}">${r.success === false ? 'failed' : 'ok'}</span></div><div class="event-meta"><span>${r.timestamp || '--'}</span><span>${ms(r.latency_ms)}</span><span>${r.result_size_bytes || 0} bytes</span>${r.cached === true ? '<span style="color:var(--green)">cached</span>' : ''}${r.followed_by_edit ? '<span style="color:var(--green)">edit</span>' : ''}${r.abandoned ? '<span style="color:var(--red)">abandoned</span>' : ''}</div></div>`).join(''); }
     function renderProvenance(data) { const p = data.provenance || {}; const conf = p.data_confidence || 'unknown'; let color = 'var(--muted)'; if (conf === 'live') color = 'var(--green)'; else if (conf === 'suspect') color = 'var(--orange)'; else if (conf === 'missing') color = 'var(--red)'; let html = `<div style="margin-bottom:16px"><span class="kpi-label">Confidence:</span><span style="font-family:var(--font-mono);font-weight:bold;color:${color};margin-left:8px">${conf.toUpperCase()}</span></div>`; html += row('Outcome sources', p.outcome_sources?.length || 0); html += row('Telemetry Rows', p.tool_log_rows || 0); html += row('Outcomes', p.outcome_rows || 0); if (p.mock_or_seeded_signals?.length) { html += `<div style="margin-top:12px;font-size:12px;color:var(--orange)">⚠️ Signals:<ul style="padding-left:16px;margin:4px 0">`; html += p.mock_or_seeded_signals.map(s => `<li>${s}</li>`).join(''); html += `</ul></div>`; } $('provenance').innerHTML = html; }
     function renderContext(data) { const ctx = data.context || {}; if (ctx.project_name) document.querySelector('h1').textContent = `Pi Lite Telemetry: ${ctx.project_name}`; const started = ctx.started_at ? new Date(ctx.started_at) : null; const duration = started ? Math.floor((new Date() - started) / 1000) : 0; $('context').innerHTML = [row('Project', ctx.project_name || '—'), row('Branch', ctx.git_branch || '—'), row('Commit', ctx.git_commit ? ctx.git_commit.substring(0, 7) : '—'), row('Session ID', ctx.session_id ? ctx.session_id.substring(0, 8) : '—'), row('Duration', duration + 's')].join(''); }
@@ -151,7 +172,7 @@
     let currentAbortController = null;
     async function load() {
       if (currentAbortController) currentAbortController.abort(); currentAbortController = new AbortController(); const { signal } = currentAbortController;
-      try { const res = await fetch('/api/summary', { cache:'no-store', signal }); if (!res.ok) { const err = await res.json().catch(() => ({ error: res.statusText })); throw new Error(err.error || `HTTP ${res.status}`); } const data = await res.json(); const x = normalize(data); renderKpis(x); renderWarnings(x); renderSystem(x); renderAntigravity(data); renderToolEffectiveness(x); renderCache(x); renderInvalidation(x); renderSecurity(x); renderRouteLinks(data); renderRouteLinkExamples(data); renderRecent(x); renderProvenance(data); renderContext(data); $('raw').textContent = JSON.stringify(data, null, 2); $('updated').textContent = `Updated ${new Date().toLocaleTimeString()}`; }
+      try { const res = await fetch('/api/summary', { cache:'no-store', signal }); if (!res.ok) { const err = await res.json().catch(() => ({ error: res.statusText })); throw new Error(err.error || `HTTP ${res.status}`); } const data = await res.json(); const x = normalize(data); renderKpis(x); renderWarnings(x); renderSystem(x); renderBreakdown(x); renderAntigravity(data); renderToolEffectiveness(x); renderCache(x); renderInvalidation(x); renderSecurity(x); renderRouteLinks(data); renderRouteLinkExamples(data); renderRecent(x); renderProvenance(data); renderContext(data); $('raw').textContent = JSON.stringify(data, null, 2); $('updated').textContent = `Updated ${new Date().toLocaleTimeString()}`; }
       catch (e) { if (e.name === 'AbortError') return; $('warnings').innerHTML = `<div class="warning">Dashboard error: ${e.message}</div>`; $('updated').textContent = 'Error'; }
     }
     load(); setInterval(load, 3000);

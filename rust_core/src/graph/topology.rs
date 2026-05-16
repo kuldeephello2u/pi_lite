@@ -1,7 +1,7 @@
 use crate::graph::impact_cache::ImpactCache;
 use crate::graph::invalidation::InvalidationState;
 use crate::graph::security_topology::SecurityTopology;
-use crate::graph::telemetry::TelemetrySnapshot;
+use crate::graph::telemetry::{GraphBreakdown, TelemetrySnapshot};
 use crate::graph::{SymbolId, SymbolTable};
 use crate::traversal::impact::ImpactResult;
 use petgraph::stable_graph::{NodeIndex, StableGraph};
@@ -126,9 +126,11 @@ impl GraphEngine {
             || s.contains("/.pi_lite/")
             || s.contains("/venv/")
             || s.contains("/.venv/")
+            || s.contains("/.venv_audit/")
             || s.contains("/__pycache__/")
             || s.contains("/dist/")
             || s.contains("/build/")
+            || s.contains("/coverage/")
             || s.contains("/.pytest_cache/")
             || s.contains("/tmp/")
             || s.contains("/logs/")
@@ -334,6 +336,30 @@ impl GraphEngine {
         tele.graph_edges = self.get_edge_count();
         tele.symbol_table_size = self.symbol_table_len();
         tele.impact_cache = self.impact_cache.metrics();
+
+        let mut breakdown = GraphBreakdown::default();
+        for edge in self.graph.edge_weights() {
+            match edge.kind {
+                EdgeKind::Call => breakdown.call_edges += 1,
+                EdgeKind::Import => breakdown.import_edges += 1,
+                EdgeKind::BelongsTo => breakdown.belongs_to_edges += 1,
+            }
+        }
+        // Heuristic for nodes since we don't store kind in weight
+        for idx in self.graph.node_indices() {
+            if let Some(id) = self.resolve_node(idx) {
+                let id_lower = id.to_lowercase();
+                if id.contains('/') || id.contains('\\') || id_lower.ends_with(".py") || id_lower.ends_with(".rs") || id_lower.ends_with(".ts") || id_lower.ends_with(".js") || id_lower.ends_with(".go") || id_lower.ends_with(".dart") {
+                    breakdown.file_nodes += 1;
+                } else if id.contains(':') || id.contains('.') {
+                    breakdown.symbol_nodes += 1;
+                } else {
+                    breakdown.module_nodes += 1;
+                }
+            }
+        }
+        tele.breakdown = breakdown;
+
         let metrics = crate::observability::metrics::get_snapshot();
         tele.rss_mb = metrics.resident_set_mb as u64;
         tele

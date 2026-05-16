@@ -355,6 +355,7 @@ async fn export_status(
         "pid": std::process::id(),
         "uptime_seconds": state.start_time.elapsed().as_secs(),
         "context": state.telemetry,
+        "breakdown": tele.breakdown,
         "node_count": engine.node_count(),
         "edge_count": engine.get_edge_count(),
         "graph_nodes": engine.node_count(),
@@ -374,6 +375,7 @@ async fn export_status(
             "boundary_violation_count": engine.security.detect_boundary_violations().len(),
             "nodes": engine.security.nodes.len(),
             "edges": engine.security.edges.len(),
+            "total_flow_observations": engine.security.edges.values().map(|v| v.len()).sum::<usize>(),
         },
     });
 
