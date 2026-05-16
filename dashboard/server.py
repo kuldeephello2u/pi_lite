@@ -84,6 +84,85 @@ def topology_readiness(summary: dict) -> dict:
     }
 
 
+def task_telemetry_readiness(summary: dict) -> dict:
+    """Explain whether task metrics are exact or inferred from tool/session telemetry."""
+    provenance = summary.get("provenance") if isinstance(summary, dict) else {}
+    provenance = provenance if isinstance(provenance, dict) else {}
+    antigravity = summary.get("antigravity") if isinstance(summary, dict) else {}
+    antigravity = antigravity if isinstance(antigravity, dict) else {}
+    recent = summary.get("recent") if isinstance(summary.get("recent"), list) else []
+    outcomes = summary.get("outcomes") if isinstance(summary.get("outcomes"), dict) else {}
+
+    tool_rows = int(provenance.get("tool_log_rows") or len(recent) or 0)
+    outcome_rows = int(provenance.get("outcome_rows") or outcomes.get("total") or 0)
+    sessions = sorted({
+        str((row.get("context") or {}).get("session_id"))
+        for row in recent
+        if isinstance(row, dict) and (row.get("context") or {}).get("session_id")
+    })
+    task_ids = sorted({
+        str(row.get("task_id"))
+        for row in recent
+        if isinstance(row, dict) and row.get("task_id")
+    })
+
+    if task_ids:
+        state = "exact"
+        message = f"Exact task telemetry available for {len(task_ids)} task IDs."
+        action = None
+    elif tool_rows and not outcome_rows:
+        state = "tool_only"
+        message = "Tool usage exists, but no task/outcome telemetry has been recorded."
+        action = "Call task_started plus edit_completed/tests_run/commit_created/task_abandoned during agent workflows."
+    elif tool_rows:
+        state = "session_inferred"
+        message = "Tool usage exists without task IDs; dashboard can only infer sessions, not real tasks."
+        action = "Add task_id to MCP tool telemetry or call task_started at task boundaries."
+    else:
+        state = "missing"
+        message = "No agent task or tool telemetry found."
+        action = "Confirm MCP tool logging is enabled and the dashboard PI_LITE_ROOT points at the target repo."
+
+    return {
+        "state": state,
+        "exact": state == "exact",
+        "tool_rows": tool_rows,
+        "outcome_rows": outcome_rows,
+        "task_ids": len(task_ids),
+        "sessions": len(sessions),
+        "message": message,
+        "action": action,
+        "display_mode": "exact_tasks" if state == "exact" else "inferred_sessions" if tool_rows else "missing",
+    }
+
+
+def enrich_task_telemetry(summary: dict) -> dict:
+    readiness = task_telemetry_readiness(summary)
+    summary["task_telemetry_ready"] = readiness["exact"]
+    summary["task_telemetry_state"] = readiness["state"]
+    summary["task_telemetry_readiness"] = readiness
+
+    antigravity = summary.setdefault("antigravity", {})
+    antigravity["telemetry_state"] = readiness["state"]
+    antigravity["telemetry_message"] = readiness["message"]
+    antigravity["telemetry_action"] = readiness["action"]
+    antigravity["tool_calls_observed"] = readiness["tool_rows"]
+    antigravity["outcomes_observed"] = readiness["outcome_rows"]
+    antigravity["sessions_observed"] = readiness["sessions"]
+
+    if readiness["state"] != "exact" and readiness["tool_rows"] > 0:
+        # Do not pretend these are real tasks. Keep exact task fields as-is and add explicit inferred counters.
+        antigravity["inferred_activity_units"] = max(1, readiness["sessions"])
+        antigravity["avg_calls_per_session"] = round(readiness["tool_rows"] / max(1, readiness["sessions"]), 2)
+        warnings = summary.setdefault("warnings", [])
+        warning = f"Task telemetry incomplete: {readiness['message']}"
+        if readiness.get("action"):
+            warning = f"{warning} {readiness['action']}"
+        if warning not in warnings:
+            warnings.append(warning)
+    return summary
+
+
 def enrich_summary(summary: dict) -> dict:
     readiness = topology_readiness(summary)
     summary["topology_ready"] = readiness["ready"]
@@ -96,7 +175,7 @@ def enrich_summary(summary: dict) -> dict:
             warning = f"{warning} {readiness['action']}"
         if warning not in warnings:
             warnings.append(warning)
-    return summary
+    return enrich_task_telemetry(summary)
 
 
 class Handler(SimpleHTTPRequestHandler):
