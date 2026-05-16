@@ -8,7 +8,7 @@ use tokio::sync::{broadcast, Mutex, RwLock, Semaphore};
 // Simplified Request/Response for the X-ray Engine
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Request {
-    pub id: u64,
+    pub id: serde_json::Value,
     #[serde(default)]
     pub trace_id: Option<String>,
     pub method: String,
@@ -20,7 +20,7 @@ pub struct Request {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Response {
-    pub id: u64,
+    pub id: serde_json::Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace_id: Option<String>,
     pub status: String,

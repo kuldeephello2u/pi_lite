@@ -61,7 +61,7 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
 
     if state.shutting_down.load(Ordering::Relaxed) {
         return Response {
-            id: req.id,
+            id: req.id.clone(),
             trace_id: Some(trace_id),
             status: "error".into(),
             result: serde_json::Value::Null,
@@ -76,7 +76,7 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
 
     let mut graph_version = 0;
     let (res_val, err_val) = match req.method.as_str() {
-        "heartbeat" | "health_check" => (
+        "heartbeat" | "health_check" | "status" => (
             Some(serde_json::json!({"status": "ok", "substrate": "deterministic_xray"})),
             None,
         ),
@@ -242,7 +242,7 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
     };
 
     let response = Response {
-        id: req.id,
+        id: req.id.clone(),
         trace_id: Some(trace_id),
         status,
         result: res_val.unwrap_or(serde_json::Value::Null),
