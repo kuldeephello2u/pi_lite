@@ -709,10 +709,17 @@ fn service_for(root: &Path, path: &Path) -> String {
 
 fn scan_http_routes(file: &str, service: &str, text: &str) -> Vec<HttpRoute> {
     let mut out = Vec::new();
+    let is_python = file.ends_with(".py");
     let router_prefixes = fastapi_router_prefixes(text);
     for line in text.lines() {
         let clean = strip_comments(line);
+        let trimmed = clean.trim_start();
         let lower = clean.to_lowercase();
+
+        if is_python && !trimmed.starts_with('@') {
+            continue;
+        }
+
         for method in [
             "get",
             "post",
@@ -732,7 +739,7 @@ fn scan_http_routes(file: &str, service: &str, text: &str) -> Vec<HttpRoute> {
                         .and_then(|r| router_prefixes.get(r))
                         .map(String::as_str)
                         .unwrap_or("");
-                    let framework = if clean.trim_start().starts_with('@') {
+                    let framework = if trimmed.starts_with('@') {
                         "FastAPI"
                     } else {
                         "Express"
@@ -1896,7 +1903,7 @@ mod tests {
         let dir = tempdir().unwrap();
         write(
             &dir.path().join("services/a/app.py"),
-            "router.get(\"/a\", handler)\n",
+            "@router.get(\"/a\", handler)\n",
         );
         let _ = scan_service_topology_cached(dir.path());
         let topo = scan_service_topology_cached(dir.path());
@@ -1909,9 +1916,9 @@ mod tests {
     fn cached_scan_invalidates_after_file_change() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("services/a/app.py");
-        write(&path, "router.get(\"/a\", handler)\n");
+        write(&path, "@router.get(\"/a\", handler)\n");
         let _ = scan_service_topology_cached(dir.path());
-        write(&path, "router.get(\"/b\", handler)\n");
+        write(&path, "@router.get(\"/b\", handler)\n");
         let changed = scan_service_topology_cached(dir.path());
         assert!(!changed.cached);
         assert!(changed.http_routes.iter().any(|r| r.path == "/b"));
@@ -1921,8 +1928,8 @@ mod tests {
         let dir = tempdir().unwrap();
         let a = dir.path().join("services/a/app.py");
         let b = dir.path().join("services/b/app.py");
-        write(&a, "router.get(\"/a\", handler)\n");
-        write(&b, "router.get(\"/b\", handler)\n");
+        write(&a, "@router.get(\"/a\", handler)\n");
+        write(&b, "@router.get(\"/b\", handler)\n");
         let first = scan_service_topology_cached(dir.path());
         assert_eq!(first.file_facts.len(), 2);
         fs::remove_file(&b).unwrap();
@@ -1936,10 +1943,10 @@ mod tests {
         let dir = tempdir().unwrap();
         let a = dir.path().join("services/a/app.py");
         let b = dir.path().join("services/b/app.py");
-        write(&a, "router.get(\"/a\", handler)\n");
-        write(&b, "router.get(\"/b\", handler)\n");
+        write(&a, "@router.get(\"/a\", handler)\n");
+        write(&b, "@router.get(\"/b\", handler)\n");
         let _ = scan_service_topology_cached(dir.path());
-        write(&b, "router.get(\"/b2\", handler)\n");
+        write(&b, "@router.get(\"/b2\", handler)\n");
         let changed = scan_service_topology_cached(dir.path());
         assert!(changed.http_routes.iter().any(|r| r.path == "/a"));
         assert!(changed.http_routes.iter().any(|r| r.path == "/b2"));
@@ -2036,11 +2043,11 @@ mod tests {
         let dir = tempdir().unwrap();
         write(
             &dir.path().join("services/orders/app.py"),
-            "router.get(\"/orders\", handler)\npublish(\"orders.created\")\n",
+            "@router.get(\"/orders\", handler)\npublish(\"orders.created\")\n",
         );
         write(
             &dir.path().join("services/billing/app.py"),
-            "router.get(\"/billing\", handler)\npublish(\"billing.created\")\n",
+            "@router.get(\"/billing\", handler)\npublish(\"billing.created\")\n",
         );
         let flow = trace_service_flow(dir.path(), Some("orders"));
         assert!(!flow.cached);
@@ -2237,11 +2244,11 @@ void connect() {
         let dir = tempdir().unwrap();
         write(
             &dir.path().join("services/b/app.py"),
-            "router.get(\"/b\", handler)\n",
+            "@router.get(\"/b\", handler)\n",
         );
         write(
             &dir.path().join("services/a/app.py"),
-            "router.get(\"/a\", handler)\n",
+            "@router.get(\"/a\", handler)\n",
         );
         let first = scan_service_topology(dir.path());
         let second = scan_service_topology(dir.path());
@@ -2298,5 +2305,57 @@ async def update_settings(data: SettingsUpdateRequest = Body(...)):
             && r.path == "/api/settings"
             && r.request_schema.as_deref() == Some("SettingsUpdateRequest")
             && r.response_schema.as_deref() == Some("StatusMessage")));
+    }
+
+    #[test]
+    fn python_settings_file_does_not_emit_routes_from_url_strings_or_dict_gets() {
+        let dir = tempdir().unwrap();
+        write(
+            &dir.path().join("backend/planes/state/settings.py"),
+            r#"
+from pydantic import BaseModel
+
+class UpstoxSettings(BaseModel):
+    redirect_uri: str = "http://localhost:8001/api/upstox/callback"
+
+class Settings(BaseModel):
+    allowed_origins = [
+        "http://localhost:8000",
+        "https://easyoptionchain-v1.onrender.com",
+    ]
+
+async def load_from_db(db_data):
+    api_method = db_data.get("api_method")
+    token = db_data.get("upstox_access_token")
+    return api_method, token
+"#,
+        );
+        let topo = scan_service_topology(dir.path());
+        assert!(topo.http_routes.is_empty());
+    }
+
+    #[test]
+    fn python_fastapi_decorators_still_emit_routes() {
+        let dir = tempdir().unwrap();
+        write(
+            &dir.path().join("backend/api/example.py"),
+            r#"
+from fastapi import APIRouter
+router = APIRouter(prefix="/api")
+@router.get("/health")
+async def health(): pass
+@router.websocket("/ws")
+async def ws(websocket): pass
+"#,
+        );
+        let topo = scan_service_topology(dir.path());
+        assert!(topo
+            .http_routes
+            .iter()
+            .any(|r| r.method == "GET" && r.path == "/api/health"));
+        assert!(topo
+            .http_routes
+            .iter()
+            .any(|r| r.method == "WEBSOCKET" && r.path == "/api/ws"));
     }
 }
