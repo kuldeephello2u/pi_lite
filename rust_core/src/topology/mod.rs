@@ -24,6 +24,7 @@ const CONTRACT_EXTS: &[&str] = &["proto", "graphql", "gql", "json", "yaml", "yml
 
 static TOPOLOGY_CACHE: Lazy<RwLock<BTreeMap<String, CachedTopology>>> = Lazy::new(|| RwLock::new(BTreeMap::new()));
 static FILE_FACT_CACHE: Lazy<RwLock<BTreeMap<String, BTreeMap<String, CachedFileFacts>>>> = Lazy::new(|| RwLock::new(BTreeMap::new()));
+static PROJECT_CONSTANT_SIGNATURES: Lazy<RwLock<BTreeMap<String, String>>> = Lazy::new(|| RwLock::new(BTreeMap::new()));
 static LAST_ROOT: Lazy<RwLock<Option<String>>> = Lazy::new(|| RwLock::new(None));
 static LAST_CACHED: Lazy<RwLock<Option<bool>>> = Lazy::new(|| RwLock::new(None));
 static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
@@ -334,14 +335,27 @@ fn flow_from_topology(topo: ServiceTopology, service: Option<&str>) -> ServiceFl
 }
 
 fn scan_service_topology_from_paths(root: &Path, paths: Vec<PathBuf>, cached: bool) -> ServiceTopology {
+    let project_constants = collect_project_constants(&paths);
     let mut facts = Vec::new();
     for path in paths.into_iter().take(MAX_FILES) {
-        facts.push(scan_file_fact(root, &path));
+        facts.push(scan_file_fact(root, &path, &project_constants));
     }
     topology_from_file_facts(root, facts, cached)
 }
 
 fn scan_service_topology_incremental(root: &Path, root_key: &str, paths: Vec<PathBuf>) -> ServiceTopology {
+    let project_constants = collect_project_constants(&paths);
+    let constants_signature = project_constant_signature(&project_constants);
+    let project_constants_changed = {
+        let mut signatures = PROJECT_CONSTANT_SIGNATURES.write();
+        let changed = signatures
+            .get(root_key)
+            .map(|existing| existing != &constants_signature)
+            .unwrap_or(true);
+        signatures.insert(root_key.to_string(), constants_signature);
+        changed
+    };
+
     let mut file_cache_by_root = FILE_FACT_CACHE.write();
     let file_cache = file_cache_by_root.entry(root_key.to_string()).or_default();
     let mut current_files = BTreeSet::new();
@@ -350,14 +364,17 @@ fn scan_service_topology_incremental(root: &Path, root_key: &str, paths: Vec<Pat
         let rel = rel_path(root, &path);
         current_files.insert(rel.clone());
         let signature = file_signature(&path);
-        let unchanged = file_cache
-            .get(&rel)
-            .map(|entry| entry.signature == signature)
-            .unwrap_or(false);
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let must_rescan_for_constants = project_constants_changed && CLIENT_EXTS.contains(&ext.as_str());
+        let unchanged = !must_rescan_for_constants
+            && file_cache
+                .get(&rel)
+                .map(|entry| entry.signature == signature)
+                .unwrap_or(false);
         if unchanged {
             continue;
         }
-        let facts = scan_file_fact(root, &path);
+        let facts = scan_file_fact(root, &path, &project_constants);
         file_cache.insert(rel, CachedFileFacts { signature, facts });
     }
 
@@ -366,7 +383,7 @@ fn scan_service_topology_incremental(root: &Path, root_key: &str, paths: Vec<Pat
     topology_from_file_facts(root, facts, false)
 }
 
-fn scan_file_fact(root: &Path, path: &Path) -> FileTopologyFacts {
+fn scan_file_fact(root: &Path, path: &Path, project_constants: &BTreeMap<String, String>) -> FileTopologyFacts {
     let text = read_text(path);
     let rel = rel_path(root, path);
     let service = service_for(root, path);
@@ -391,7 +408,7 @@ fn scan_file_fact(root: &Path, path: &Path) -> FileTopologyFacts {
                 file_route_schemas = scan_route_schemas(&rel, &service, &text);
                 file_ws_messages = scan_websocket_messages(&rel, &service, &text, &file_routes);
             }
-            file_client_calls = scan_client_api_calls(&rel, &service, &ext, &text);
+            file_client_calls = scan_client_api_calls(&rel, &service, &ext, &text, project_constants);
             file_topics = scan_topics(&rel, &service, &text);
         }
         if ext == "proto" {
@@ -505,6 +522,14 @@ fn topology_signature(paths: &[PathBuf]) -> TopologySignature {
         }
     }
     TopologySignature { files: paths.len(), total_bytes, latest_mtime_ns }
+}
+
+fn project_constant_signature(constants: &BTreeMap<String, String>) -> String {
+    constants
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn candidate_files(root: &Path) -> Vec<PathBuf> {
@@ -787,9 +812,9 @@ fn is_builtin_type(type_name: &str) -> bool {
     matches!(type_name, "str" | "int" | "float" | "bool" | "dict" | "list" | "None" | "Any" | "Response" | "Request" | "WebSocket" | "Dict")
 }
 
-fn scan_client_api_calls(file: &str, service: &str, ext: &str, text: &str) -> Vec<ClientApiCall> {
+fn scan_client_api_calls(file: &str, service: &str, ext: &str, text: &str, project_constants: &BTreeMap<String, String>) -> Vec<ClientApiCall> {
     if !CLIENT_EXTS.contains(&ext) { return Vec::new(); }
-    let constants = collect_client_constants(text);
+    let constants = collect_client_constants_with_project(text, project_constants);
     let mut out = BTreeSet::new();
     let framework = match ext {
         "dart" => "Dart/Flutter",
@@ -824,17 +849,57 @@ fn scan_client_api_calls(file: &str, service: &str, ext: &str, text: &str) -> Ve
     out.into_iter().collect()
 }
 
-fn collect_client_constants(text: &str) -> BTreeMap<String, String> {
+fn collect_project_constants(paths: &[PathBuf]) -> BTreeMap<String, String> {
     let mut constants = BTreeMap::new();
-    for _ in 0..3 {
+    for _ in 0..4 {
         let mut changed = false;
+        for path in paths {
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+            if !CLIENT_EXTS.contains(&ext.as_str()) { continue; }
+            let text = read_text(path);
+            if text.is_empty() { continue; }
+            let found = collect_client_constants_with_project(&text, &constants);
+            for (name, value) in found {
+                if constants.get(&name) != Some(&value) {
+                    constants.insert(name, value);
+                    changed = true;
+                }
+            }
+        }
+        if !changed { break; }
+    }
+    constants
+}
+
+fn collect_client_constants(text: &str) -> BTreeMap<String, String> {
+    collect_client_constants_with_project(text, &BTreeMap::new())
+}
+
+fn collect_client_constants_with_project(text: &str, project_constants: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut constants = project_constants.clone();
+    for _ in 0..4 {
+        let mut changed = false;
+        let mut current_class: Option<String> = None;
         for line in text.lines() {
             let clean = strip_comments(line);
-            if let Some((name, expr)) = constant_assignment(&clean) {
+            let trimmed = clean.trim();
+            if let Some(class_name) = class_name_from_line(trimmed) {
+                current_class = Some(class_name);
+            }
+            if let Some((name, expr, lhs)) = constant_assignment(&clean) {
                 if let Some(value) = resolve_client_expr(expr, &constants) {
                     if constants.get(name) != Some(&value) {
-                        constants.insert(name.to_string(), value);
+                        constants.insert(name.to_string(), value.clone());
                         changed = true;
+                    }
+                    if lhs.contains("static") {
+                        if let Some(class_name) = current_class.as_deref() {
+                            let qualified = format!("{class_name}.{name}");
+                            if constants.get(&qualified) != Some(&value) {
+                                constants.insert(qualified, value);
+                                changed = true;
+                            }
+                        }
                     }
                 }
             }
@@ -844,7 +909,13 @@ fn collect_client_constants(text: &str) -> BTreeMap<String, String> {
     constants
 }
 
-fn constant_assignment(line: &str) -> Option<(&str, &str)> {
+fn class_name_from_line(trimmed: &str) -> Option<String> {
+    let rest = trimmed.strip_prefix("class ")?;
+    let name = rest.split([' ', '{', '(', '<']).next().unwrap_or("").trim();
+    if is_identifier(name) { Some(name.to_string()) } else { None }
+}
+
+fn constant_assignment(line: &str) -> Option<(&str, &str, &str)> {
     let trimmed = line.trim();
     let (lhs, rhs) = trimmed.split_once('=')?;
     let lhs = lhs.trim();
@@ -852,7 +923,7 @@ fn constant_assignment(line: &str) -> Option<(&str, &str)> {
     let name = lhs.split_whitespace().last()?;
     if !is_identifier(name) { return None; }
     let allowed = lhs.contains("const") || lhs.contains("final") || lhs.contains("static") || lhs.contains("var") || lhs.contains("String") || lhs.contains("let");
-    if allowed { Some((name, rhs)) } else { None }
+    if allowed { Some((name, rhs, lhs)) } else { None }
 }
 
 fn resolve_client_expr(expr: &str, constants: &BTreeMap<String, String>) -> Option<String> {
@@ -869,13 +940,13 @@ fn resolve_client_expr(expr: &str, constants: &BTreeMap<String, String>) -> Opti
         return Some(resolve_template_vars(&lit, constants));
     }
     let id = expr.trim_matches(|c: char| c == ';' || c == ',' || c.is_whitespace());
-    if is_identifier(id) { return constants.get(id).cloned(); }
+    if is_constant_ref(id) { return constants.get(id).cloned(); }
     None
 }
 
 fn resolve_template_vars(value: &str, constants: &BTreeMap<String, String>) -> String {
     let mut out = value.to_string();
-    for (name, val) in constants {
+    for (name, val) in constants.iter().rev() {
         out = out.replace(&format!("${{{name}}}"), val);
         out = out.replace(&format!("${name}"), val);
     }
@@ -928,6 +999,10 @@ fn is_identifier(value: &str) -> bool {
         Some(c) if c.is_ascii_alphabetic() || c == '_' => chars.all(|c| c.is_ascii_alphanumeric() || c == '_'),
         _ => false,
     }
+}
+
+fn is_constant_ref(value: &str) -> bool {
+    !value.is_empty() && value.split('.').all(is_identifier)
 }
 
 fn link_client_calls(client_calls: &BTreeSet<ClientApiCall>, routes: &BTreeSet<HttpRoute>) -> BTreeSet<RouteLink> {
@@ -1209,6 +1284,32 @@ mod tests {
         assert!(changed.http_routes.iter().any(|r| r.path == "/a"));
         assert!(changed.http_routes.iter().any(|r| r.path == "/b2"));
         assert!(!changed.http_routes.iter().any(|r| r.path == "/b"));
+    }
+
+    #[test]
+    fn cross_file_dart_config_constants_link_to_backend_routes() {
+        let dir = tempdir().unwrap();
+        write(&dir.path().join("backend/api/admin.py"), "from fastapi import APIRouter\nrouter = APIRouter(prefix=\"/api/admin\")\n@router.get(\"/activity\")\ndef activity(): pass\n");
+        write(&dir.path().join("frontend/lib/config/api_config.dart"), "class ApiConfig {\n  static const adminBase = \"/api/admin\";\n}\n");
+        write(&dir.path().join("frontend/lib/services/admin_service.dart"), "Future<void> load() async {\n  await http.get(Uri.parse('${ApiConfig.adminBase}/activity'));\n}\n");
+        let topo = scan_service_topology(dir.path());
+        assert!(topo.client_calls.iter().any(|c| c.path == "/api/admin/activity"));
+        assert!(topo.route_links.iter().any(|l| l.client_path == "/api/admin/activity" && l.server_path == "/api/admin/activity"));
+    }
+
+    #[test]
+    fn cross_file_constant_change_invalidates_dependent_client_facts() {
+        let dir = tempdir().unwrap();
+        write(&dir.path().join("backend/api/admin.py"), "from fastapi import APIRouter\nrouter = APIRouter(prefix=\"/api/admin\")\n@router.get(\"/activity\")\ndef activity(): pass\n");
+        let config = dir.path().join("frontend/lib/config/api_config.dart");
+        write(&config, "class ApiConfig {\n  static const adminBase = \"/api/admin\";\n}\n");
+        write(&dir.path().join("frontend/lib/services/admin_service.dart"), "Future<void> load() async {\n  await http.get(Uri.parse('${ApiConfig.adminBase}/activity'));\n}\n");
+        let first = scan_service_topology_cached(dir.path());
+        assert!(first.route_links.iter().any(|l| l.client_path == "/api/admin/activity"));
+        write(&config, "class ApiConfig {\n  static const adminBase = \"/api/other\";\n}\n");
+        let second = scan_service_topology_cached(dir.path());
+        assert!(second.client_calls.iter().any(|c| c.path == "/api/other/activity"));
+        assert!(!second.route_links.iter().any(|l| l.client_path == "/api/admin/activity"));
     }
 
     #[test]
