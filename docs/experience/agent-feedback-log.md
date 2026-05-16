@@ -1,0 +1,45 @@
+# Pi Lite Agent Feedback Log
+
+This log records real-world friction encountered while using Pi Lite as a passive signal provider for option-chain-app.
+
+Pi Lite must remain:
+- passive
+- deterministic
+- observability-focused
+- non-enforcing
+
+---
+
+## 2026-05-17 02:45 IST — Telemetry UX and Dashboard Freshness
+
+**Context:**  
+Stabilization of Pi Lite observability pipeline and baseline verification for `option-chain-app`.
+
+**Pi Lite signal used:**  
+`get_operational_stats`, `scan_topology`, and the Telemetry Dashboard.
+
+**What worked:**  
+- Graph node/edge counts (8,712/13,308) are highly deterministic and reliable.
+- Topology scan correctly identifies 119 routes and 65 route links with high accuracy.
+- Dashboard provides a clean high-level overview of graph health.
+
+**Friction observed:**  
+- **Staleness**: The dashboard only updates when a tool is called; passive monitoring results in "stale" timestamps.
+- **Noise**: Internal MCP lifecycle calls (initialize, list_tools) are logged as "unknown tool" usage, cluttering effectiveness reports.
+- **Priming**: Topology metrics (routes/links) are not automatically persisted to a report that the dashboard can read on startup, requiring manual priming.
+- **Discoverability**: Determining the exact path of the active socket and log files requires searching multiple potential `.pi_lite` locations.
+
+**Impact:**  
+Medium
+
+**Category:**  
+Telemetry UX / Dashboard / Discoverability
+
+**Proposed improvement:**  
+Implement the "Telemetry UX Backlog" items: Lightweight heartbeat, lifecycle classification, persistent topology reporting, and a diagnostic path display.
+
+**Guardrail:**  
+Confirm this does not add enforcement/governance behavior. (Confirmed: improvements are signal-only).
+
+**Status:**  
+Accepted (Moved to backlog)
