@@ -711,13 +711,26 @@ fn scan_http_routes(file: &str, service: &str, text: &str) -> Vec<HttpRoute> {
     let mut out = Vec::new();
     let is_python = file.ends_with(".py");
     let router_prefixes = fastapi_router_prefixes(text);
+    let mut in_docstring = false;
     for line in text.lines() {
         let clean = strip_comments(line);
         let trimmed = clean.trim_start();
         let lower = clean.to_lowercase();
 
-        if is_python && !trimmed.starts_with('@') {
-            continue;
+        if is_python {
+            let delta = line.matches("\"\"\"").count() + line.matches("'''").count();
+            let starts_inside_docstring = in_docstring;
+            if delta % 2 != 0 {
+                in_docstring = !in_docstring;
+            }
+            let starts_docstring_line = !starts_inside_docstring && delta > 0;
+            if starts_inside_docstring || starts_docstring_line {
+                continue;
+            }
+
+            if !trimmed.starts_with('@') {
+                continue;
+            }
         }
 
         for method in [
@@ -2357,5 +2370,40 @@ async def ws(websocket): pass
             .http_routes
             .iter()
             .any(|r| r.method == "WEBSOCKET" && r.path == "/api/ws"));
+    }
+
+    #[test]
+    fn python_docstrings_do_not_emit_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            &dir.path().join("backend/rbac.py"),
+            r#"
+"""
+Module docstring
+@router.get("/fake-module")
+"""
+
+@router.get("/real-1")
+async def real1():
+    """
+    Function docstring
+    @router.post("/fake-function")
+    """
+    pass
+"#,
+        );
+        let topo = scan_service_topology(dir.path());
+        assert!(topo
+            .http_routes
+            .iter()
+            .any(|r| r.path == "/real-1"));
+        assert!(!topo
+            .http_routes
+            .iter()
+            .any(|r| r.path == "/fake-module"));
+        assert!(!topo
+            .http_routes
+            .iter()
+            .any(|r| r.path == "/fake-function"));
     }
 }
