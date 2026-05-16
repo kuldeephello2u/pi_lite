@@ -1115,6 +1115,24 @@ fn is_builtin_type(type_name: &str) -> bool {
             | "Dict"
     )
 }
+fn collect_uri_variables(
+    text: &str,
+    constants: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut vars = BTreeMap::new();
+    for clean in logical_client_call_segments(text) {
+        if let Some((name, expr, _)) = constant_assignment(&clean) {
+            if let Some(uri_arg) = uri_parse_arg(expr) {
+                if let Some(path) =
+                    resolve_client_expr(&uri_arg, constants).and_then(|p| api_path_from_literal(&p))
+                {
+                    vars.insert(name.to_string(), path);
+                }
+            }
+        }
+    }
+    vars
+}
 
 fn scan_client_api_calls(
     file: &str,
@@ -1127,6 +1145,7 @@ fn scan_client_api_calls(
         return Vec::new();
     }
     let constants = collect_client_constants_with_project(text, project_constants);
+    let uri_vars = collect_uri_variables(text, &constants);
     let mut out = BTreeSet::new();
     let framework = match ext {
         "dart" => "Dart/Flutter",
@@ -1138,7 +1157,7 @@ fn scan_client_api_calls(
     for clean in logical_client_call_segments(text) {
         let lower = clean.to_lowercase();
         if lower.contains("fetch(") {
-            if let Some(path) = client_path_after_marker(&clean, "fetch(", &constants) {
+            if let Some(path) = client_path_after_marker(&clean, "fetch(", &constants, &uri_vars) {
                 let method = client_method_from_line(&lower).unwrap_or("GET");
                 out.insert(ClientApiCall {
                     file: file.into(),
@@ -1152,7 +1171,8 @@ fn scan_client_api_calls(
         for method in ["get", "post", "put", "patch", "delete", "head", "options"] {
             let marker = format!(".{method}(");
             if lower.contains(&marker) {
-                if let Some(path) = client_path_after_marker(&clean, &marker, &constants) {
+                if let Some(path) = client_path_after_marker(&clean, &marker, &constants, &uri_vars)
+                {
                     out.insert(ClientApiCall {
                         file: file.into(),
                         service: service.into(),
@@ -1167,7 +1187,7 @@ fn scan_client_api_calls(
             || lower.contains("websocket.connect(")
             || lower.contains("new websocket(")
         {
-            if let Some(path) = client_path_after_marker(&clean, "(", &constants) {
+            if let Some(path) = client_path_after_marker(&clean, "(", &constants, &uri_vars) {
                 out.insert(ClientApiCall {
                     file: file.into(),
                     service: service.into(),
@@ -1394,9 +1414,13 @@ fn client_path_after_marker(
     line: &str,
     marker: &str,
     constants: &BTreeMap<String, String>,
+    uri_vars: &BTreeMap<String, String>,
 ) -> Option<String> {
-    let idx = line.to_lowercase().find(&marker.to_lowercase())?;
+    let lower_line = line.to_lowercase();
+    let lower_marker = marker.to_lowercase();
+    let idx = lower_line.find(&lower_marker)?;
     let tail = &line[idx..];
+
     if let Some(uri_arg) = uri_parse_arg(tail) {
         if let Some(path) =
             resolve_client_expr(&uri_arg, constants).and_then(|p| api_path_from_literal(&p))
@@ -1411,6 +1435,9 @@ fn client_path_after_marker(
         }
     }
     if let Some(arg) = first_call_arg(tail) {
+        if let Some(path) = uri_vars.get(arg) {
+            return Some(path.clone());
+        }
         if let Some(path) =
             resolve_client_expr(arg, constants).and_then(|p| api_path_from_literal(&p))
         {
@@ -1555,6 +1582,8 @@ fn api_path_from_literal(value: &str) -> Option<String> {
     } else if trimmed.starts_with('/') {
         trimmed
     } else if let Some(idx) = trimmed.find("/api/") {
+        &trimmed[idx..]
+    } else if let Some(idx) = trimmed.find("/ws/") {
         &trimmed[idx..]
     } else {
         return None;
@@ -2103,6 +2132,51 @@ mod tests {
             .client_calls
             .iter()
             .any(|c| c.method == "WEBSOCKET" && c.path == "/ws/chain"));
+        assert!(topo
+            .route_links
+            .iter()
+            .any(|l| l.client_method == "WEBSOCKET"
+                && l.server_method == "WEBSOCKET"
+                && l.client_path == "/ws/chain"));
+    }
+    #[test]
+    fn websocket_channel_variable_uri_calls_are_extracted() {
+        let dir = tempdir().unwrap();
+        write(
+            &dir.path().join("backend/ws_routes.py"),
+            r#"
+from fastapi import APIRouter
+router = APIRouter()
+@router.websocket("/ws/chain")
+async def chain(ws): pass
+"#,
+        );
+        write(
+            &dir.path().join("frontend/lib/core/constants_web.dart"),
+            r#"
+class ApiConfig {
+  static const wsBaseUrl = "ws://localhost:8001";
+  static const wsChainEndpoint = "/ws/chain";
+}
+"#,
+        );
+        write(
+            &dir.path()
+                .join("frontend/lib/services/websocket_service.dart"),
+            r#"
+void connect() {
+  final uri = Uri.parse('${ApiConfig.wsBaseUrl}${ApiConfig.wsChainEndpoint}?symbol=NIFTY');
+  _channel = WebSocketChannel.connect(uri);
+}
+"#,
+        );
+
+        let topo = scan_service_topology(dir.path());
+        assert!(topo
+            .client_calls
+            .iter()
+            .any(|c| c.method == "WEBSOCKET" && c.path == "/ws/chain"));
+
         assert!(topo
             .route_links
             .iter()
