@@ -52,6 +52,8 @@ EMPTY_TOPOLOGY = {
     "proto_rpcs": [],
     "topics": [],
     "deployments": [],
+    "api_schemas": [],
+    "route_schemas": [],
     "files_scanned": 0,
     "truncated": False,
 }
@@ -391,10 +393,10 @@ def summarize_tasks(rows, outcomes):
     }
 
 
-def summarize_route_links(topology):
-    client_calls = topology.get("client_calls") if isinstance(topology, dict) else []
-    route_links = topology.get("route_links") if isinstance(topology, dict) else []
-    http_routes = topology.get("http_routes") if isinstance(topology, dict) else []
+def summarize_route_links(topo):
+    client_calls = topo.get("client_calls") if isinstance(topo, dict) else []
+    route_links = topo.get("route_links") if isinstance(topo, dict) else []
+    http_routes = topo.get("http_routes") if isinstance(topo, dict) else []
     client_calls = client_calls if isinstance(client_calls, list) else []
     route_links = route_links if isinstance(route_links, list) else []
     http_routes = http_routes if isinstance(http_routes, list) else []
@@ -419,6 +421,8 @@ def summarize_route_links(topology):
     return {
         "client_calls": len(client_calls),
         "http_routes": len(http_routes),
+        "api_schemas": topo.get("api_schemas", []),
+        "route_schemas": topo.get("route_schemas", []),
         "route_links": len(route_links),
         "websocket_links": len(websocket_links),
         "methods": dict(sorted(methods.items())),
