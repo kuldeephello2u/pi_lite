@@ -63,6 +63,36 @@ pub struct HttpRoute {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SchemaField {
+    pub name: String,
+    pub type_name: String,
+    pub required: bool,
+    pub default: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ApiSchema {
+    pub file: String,
+    pub service: String,
+    pub name: String,
+    pub fields: Vec<SchemaField>,
+    pub source: String,
+    pub confidence: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RouteSchema {
+    pub file: String,
+    pub service: String,
+    pub method: String,
+    pub path: String,
+    pub request_schema: Option<String>,
+    pub response_schema: Option<String>,
+    pub source: String,
+    pub confidence: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ClientApiCall {
     pub file: String,
     pub service: String,
@@ -116,6 +146,8 @@ pub struct ServiceTopology {
     pub root: String,
     pub services: Vec<String>,
     pub http_routes: Vec<HttpRoute>,
+    pub api_schemas: Vec<ApiSchema>,
+    pub route_schemas: Vec<RouteSchema>,
     pub client_calls: Vec<ClientApiCall>,
     pub route_links: Vec<RouteLink>,
     pub proto_rpcs: Vec<ProtoRpc>,
@@ -132,6 +164,8 @@ pub struct ServiceFlow {
     pub service: Option<String>,
     pub deployments: Vec<DeploymentUnit>,
     pub http_routes: Vec<HttpRoute>,
+    pub api_schemas: Vec<ApiSchema>,
+    pub route_schemas: Vec<RouteSchema>,
     pub client_calls: Vec<ClientApiCall>,
     pub route_links: Vec<RouteLink>,
     pub proto_rpcs: Vec<ProtoRpc>,
@@ -194,6 +228,8 @@ fn flow_from_topology(topo: ServiceTopology, service: Option<&str>) -> ServiceFl
     let selected = service.map(|s| s.to_lowercase());
     let cached = topo.cached;
     let related_route = |item: &HttpRoute| related(&selected, &[&item.service, &item.file, &item.path]);
+    let related_schema = |item: &ApiSchema| related(&selected, &[&item.service, &item.file, &item.name]);
+    let related_route_schema = |item: &RouteSchema| related(&selected, &[&item.service, &item.file, &item.path, item.request_schema.as_deref().unwrap_or(""), item.response_schema.as_deref().unwrap_or("")]);
     let related_client = |item: &ClientApiCall| related(&selected, &[&item.service, &item.file, &item.path]);
     let related_link = |item: &RouteLink| related(&selected, &[&item.client_service, &item.client_file, &item.client_path, &item.server_service, &item.server_file, &item.server_path]);
     let related_rpc = |item: &ProtoRpc| related(&selected, &[&item.service, &item.file, &item.rpc]);
@@ -205,6 +241,8 @@ fn flow_from_topology(topo: ServiceTopology, service: Option<&str>) -> ServiceFl
         service: service.map(|s| s.to_string()),
         deployments: topo.deployments.into_iter().filter(related_deployment).collect(),
         http_routes: topo.http_routes.into_iter().filter(related_route).collect(),
+        api_schemas: topo.api_schemas.into_iter().filter(related_schema).collect(),
+        route_schemas: topo.route_schemas.into_iter().filter(related_route_schema).collect(),
         client_calls: topo.client_calls.into_iter().filter(related_client).collect(),
         route_links: topo.route_links.into_iter().filter(related_link).collect(),
         proto_rpcs: topo.proto_rpcs.into_iter().filter(related_rpc).collect(),
@@ -216,6 +254,8 @@ fn flow_from_topology(topo: ServiceTopology, service: Option<&str>) -> ServiceFl
 fn scan_service_topology_from_paths(root: &Path, paths: Vec<PathBuf>, cached: bool) -> ServiceTopology {
     let mut services = BTreeSet::new();
     let mut routes = BTreeSet::new();
+    let mut api_schemas = BTreeSet::new();
+    let mut route_schemas = BTreeSet::new();
     let mut client_calls = BTreeSet::new();
     let mut rpcs = BTreeSet::new();
     let mut topics = BTreeSet::new();
@@ -235,6 +275,10 @@ fn scan_service_topology_from_paths(root: &Path, paths: Vec<PathBuf>, cached: bo
 
         if SOURCE_EXTS.contains(&ext.as_str()) {
             for item in scan_http_routes(&rel, &service, &text) { routes.insert(item); }
+            if ext == "py" {
+                for item in scan_pydantic_schemas(&rel, &service, &text) { api_schemas.insert(item); }
+                for item in scan_route_schemas(&rel, &service, &text) { route_schemas.insert(item); }
+            }
             for item in scan_client_api_calls(&rel, &service, &ext, &text) { client_calls.insert(item); }
             for item in scan_topics(&rel, &service, &text) { topics.insert(item); }
         }
@@ -258,6 +302,8 @@ fn scan_service_topology_from_paths(root: &Path, paths: Vec<PathBuf>, cached: bo
         root: root.to_string_lossy().to_string(),
         services: services.into_iter().collect(),
         http_routes: routes.into_iter().collect(),
+        api_schemas: api_schemas.into_iter().collect(),
+        route_schemas: route_schemas.into_iter().collect(),
         client_calls: client_calls.into_iter().collect(),
         route_links: route_links.into_iter().collect(),
         proto_rpcs: rpcs.into_iter().collect(),
@@ -375,7 +421,7 @@ fn scan_http_routes(file: &str, service: &str, text: &str) -> Vec<HttpRoute> {
                     out.push(HttpRoute { file: file.into(), service: service.into(), method: m.to_string(), path: join_paths(prefix, &path), framework: framework.into() });
                 }
             }
-            let decorator = format!("@{}(", method); // FastAPI/NestJS decorators are lowercase or mixed
+            let decorator = format!("@{}(", method);
             if lower.contains(&decorator) {
                 if let Some(path) = first_quoted(&clean) {
                     let m_upper = method.to_uppercase();
@@ -386,27 +432,205 @@ fn scan_http_routes(file: &str, service: &str, text: &str) -> Vec<HttpRoute> {
         }
 
         if lower.contains(".websocket_route(") {
-            if let Some(path) = first_quoted_after(line, ".websocket_route(") {
-                let receiver = receiver_before_dot_call(line, "websocket_route");
+            if let Some(path) = first_quoted_after(&clean, ".websocket_route(") {
+                let receiver = receiver_before_dot_call(&clean, "websocket_route");
                 let prefix = receiver.as_ref().and_then(|r| router_prefixes.get(r)).map(String::as_str).unwrap_or("");
                 out.push(HttpRoute { file: file.into(), service: service.into(), method: "WEBSOCKET".into(), path: join_paths(prefix, &path), framework: "Starlette".into() });
             }
         }
 
         if lower.contains(".route(") {
-            if let Some(path) = first_quoted_after(line, ".route(") {
-                let receiver = receiver_before_dot_call(line, "route");
+            if let Some(path) = first_quoted_after(&clean, ".route(") {
+                let receiver = receiver_before_dot_call(&clean, "route");
                 let prefix = receiver.as_ref().and_then(|r| router_prefixes.get(r)).map(String::as_str).unwrap_or("");
                 out.push(HttpRoute { file: file.into(), service: service.into(), method: "GET".into(), path: join_paths(prefix, &path), framework: "Flask".into() });
             }
         }
         if lower.contains("handlefunc(") || lower.contains("handle(") {
-            if let Some(path) = first_quoted(line) {
+            if let Some(path) = first_quoted(&clean) {
                 out.push(HttpRoute { file: file.into(), service: service.into(), method: "ANY".into(), path, framework: "Go".into() });
             }
         }
     }
     out
+}
+
+fn scan_pydantic_schemas(file: &str, service: &str, text: &str) -> Vec<ApiSchema> {
+    let mut schemas = Vec::new();
+    let lines = text.lines().collect::<Vec<_>>();
+    let mut idx = 0usize;
+
+    while idx < lines.len() {
+        let clean = strip_comments(lines[idx]);
+        let trimmed = clean.trim();
+        if let Some(rest) = trimmed.strip_prefix("class ") {
+            let name = rest.split(['(', ':']).next().unwrap_or("").trim().to_string();
+            let bases = between(trimmed, "(", ")").unwrap_or("");
+            if !name.is_empty() && is_pydantic_base(bases) {
+                let mut fields = Vec::new();
+                idx += 1;
+                while idx < lines.len() {
+                    let raw = lines[idx];
+                    let clean_field = strip_comments(raw);
+                    let field = clean_field.trim();
+                    if field.starts_with("class ") || (field.starts_with("def ") && !raw.starts_with(' ') && !raw.starts_with('\t')) {
+                        idx = idx.saturating_sub(1);
+                        break;
+                    }
+                    if let Some(parsed) = parse_schema_field(field) {
+                        fields.push(parsed);
+                    }
+                    idx += 1;
+                }
+                fields.sort_by(|a, b| a.name.cmp(&b.name));
+                schemas.push(ApiSchema {
+                    file: file.into(),
+                    service: service.into(),
+                    name,
+                    fields,
+                    source: "pydantic_basemodel".into(),
+                    confidence: 94,
+                });
+            }
+        }
+        idx += 1;
+    }
+
+    schemas.sort();
+    schemas.dedup();
+    schemas
+}
+
+fn is_pydantic_base(bases: &str) -> bool {
+    bases.split(',').any(|base| {
+        let b = base.trim();
+        b == "BaseModel" || b.ends_with(".BaseModel") || b.contains("BaseModel")
+    })
+}
+
+fn parse_schema_field(line: &str) -> Option<SchemaField> {
+    if line.is_empty() || line.starts_with('@') || line.starts_with("#") || line.starts_with("def ") || line.starts_with("class ") {
+        return None;
+    }
+    let (name, rest) = line.split_once(':')?;
+    let name = name.trim();
+    if name.is_empty() || name.starts_with('_') || name.contains(' ') || name.contains('(') {
+        return None;
+    }
+    let (type_name, default) = match rest.split_once('=') {
+        Some((ty, default)) => (ty.trim(), Some(default.trim().trim_end_matches(',').to_string())),
+        None => (rest.trim().trim_end_matches(','), None),
+    };
+    if type_name.is_empty() {
+        return None;
+    }
+    let required = default.is_none() && !type_name.contains("Optional[") && !type_name.contains("None");
+    Some(SchemaField { name: name.to_string(), type_name: type_name.to_string(), required, default })
+}
+
+fn scan_route_schemas(file: &str, service: &str, text: &str) -> Vec<RouteSchema> {
+    let router_prefixes = fastapi_router_prefixes(text);
+    let mut out = Vec::new();
+    let mut pending: Vec<HttpRoute> = Vec::new();
+
+    for line in text.lines() {
+        let clean = strip_comments(line);
+        let trimmed = clean.trim();
+        let lower = clean.to_lowercase();
+
+        if trimmed.starts_with('@') {
+            for method in ["get", "post", "put", "patch", "delete", "options", "head", "websocket"] {
+                let dot = format!(".{method}(");
+                if lower.contains(&dot) {
+                    if let Some(path) = first_quoted_after(&clean, &dot) {
+                        let receiver = receiver_before_dot_call(&clean, method);
+                        let prefix = receiver.as_ref().and_then(|r| router_prefixes.get(r)).map(String::as_str).unwrap_or("");
+                        let m_upper = method.to_uppercase();
+                        let m = if method == "websocket" { "WEBSOCKET" } else { m_upper.as_str() };
+                        pending.push(HttpRoute { file: file.into(), service: service.into(), method: m.to_string(), path: join_paths(prefix, &path), framework: "FastAPI".into() });
+                    }
+                }
+            }
+            continue;
+        }
+
+        if is_python_function_def(trimmed) && !pending.is_empty() {
+            let request_schema = request_schema_from_signature(trimmed);
+            let response_schema = response_schema_from_signature(trimmed);
+            if request_schema.is_some() || response_schema.is_some() {
+                for route in pending.drain(..) {
+                    out.push(RouteSchema {
+                        file: file.into(),
+                        service: service.into(),
+                        method: route.method,
+                        path: route.path,
+                        request_schema: request_schema.clone(),
+                        response_schema: response_schema.clone(),
+                        source: "fastapi_type_hint".into(),
+                        confidence: 90,
+                    });
+                }
+            } else {
+                pending.clear();
+            }
+        }
+    }
+
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn is_python_function_def(trimmed: &str) -> bool {
+    trimmed.starts_with("def ") || trimmed.starts_with("async def ")
+}
+
+fn request_schema_from_signature(line: &str) -> Option<String> {
+    let params = between(line, "(", ")")?;
+    for param in params.split(',') {
+        let p = param.trim();
+        if p.is_empty() || p.starts_with("self") || p.starts_with("request") || p.starts_with("websocket") || p.starts_with("ws") {
+            continue;
+        }
+        let (_, ty) = p.split_once(':')?;
+        let type_name = ty.split('=').next().unwrap_or(ty).trim();
+        if is_schema_type(type_name) {
+            return Some(clean_type_name(type_name));
+        }
+    }
+    None
+}
+
+fn response_schema_from_signature(line: &str) -> Option<String> {
+    let after_arrow = line.split_once("->")?.1;
+    let type_name = after_arrow.split(':').next().unwrap_or(after_arrow).trim();
+    if is_schema_type(type_name) { Some(clean_type_name(type_name)) } else { None }
+}
+
+fn is_schema_type(type_name: &str) -> bool {
+    let ty = clean_type_name(type_name);
+    if ty.is_empty() || is_builtin_type(&ty) {
+        return false;
+    }
+    ty.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false)
+}
+
+fn clean_type_name(type_name: &str) -> String {
+    type_name
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim_start_matches("Optional[")
+        .trim_start_matches("List[")
+        .trim_start_matches("list[")
+        .trim_start_matches("Sequence[")
+        .trim_end_matches(']')
+        .trim()
+        .to_string()
+}
+
+fn is_builtin_type(type_name: &str) -> bool {
+    matches!(type_name, "str" | "int" | "float" | "bool" | "dict" | "list" | "None" | "Any" | "Response" | "Request" | "WebSocket")
 }
 
 fn scan_client_api_calls(file: &str, service: &str, ext: &str, text: &str) -> Vec<ClientApiCall> {
@@ -802,6 +1026,39 @@ def delete_session():
         let mut paths = routes.iter().map(|r| format!("{} {}", r.method, r.path)).collect::<Vec<_>>();
         paths.sort();
         assert_eq!(paths, vec!["DELETE /api/admin/sessions/{id}".to_string(), "POST /api/live/ingest".to_string()]);
+    }
+
+    #[test]
+    fn extracts_pydantic_models_and_route_schemas() {
+        let dir = tempdir().unwrap();
+        write(
+            &dir.path().join("backend/api/orders.py"),
+            r#"
+from pydantic import BaseModel
+from fastapi import APIRouter
+
+router = APIRouter(prefix="/api/orders")
+
+class CreateOrderRequest(BaseModel):
+    symbol: str
+    expiry: str
+    strike: float
+    quantity: int = 1
+
+class OrderResponse(BaseModel):
+    id: str
+    status: str
+
+@router.post("/")
+def create_order(payload: CreateOrderRequest) -> OrderResponse:
+    pass
+"#,
+        );
+        let topo = scan_service_topology(dir.path());
+        let request = topo.api_schemas.iter().find(|s| s.name == "CreateOrderRequest").unwrap();
+        assert!(request.fields.iter().any(|f| f.name == "symbol" && f.type_name == "str" && f.required));
+        assert!(request.fields.iter().any(|f| f.name == "quantity" && f.type_name == "int" && !f.required));
+        assert!(topo.route_schemas.iter().any(|r| r.method == "POST" && r.path == "/api/orders" && r.request_schema.as_deref() == Some("CreateOrderRequest") && r.response_schema.as_deref() == Some("OrderResponse")));
     }
 
     #[test]
