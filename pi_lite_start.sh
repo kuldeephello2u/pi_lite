@@ -1,10 +1,12 @@
 #!/bin/bash
 
-# --- Pi Lite: Isolated Boot Sequence (V10 - Stable) ---
+# --- Pi Lite: Isolated Boot Sequence (V11 - Lifecycle Hardened) ---
 set -e
 
 PI_LITE_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$PWD"
+PRIME_TOPOLOGY=0
+STOP_EXISTING=0
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -12,62 +14,152 @@ while [[ $# -gt 0 ]]; do
             PROJECT_ROOT="$2"
             shift 2
             ;;
+        --prime-topology)
+            PRIME_TOPOLOGY=1
+            shift
+            ;;
+        --stop-existing)
+            STOP_EXISTING=1
+            shift
+            ;;
         *)
             shift
             ;;
     esac
 done
 
-# Convert to absolute path
 PROJECT_ROOT=$(readlink -f "$PROJECT_ROOT")
-
 SUBSTRATE_BIN="$PI_LITE_HOME/rust_core/target/debug/pi_server"
 if [ "$PI_LITE_HOME/rust_core/target/release/pi_server" -nt "$SUBSTRATE_BIN" ]; then
     SUBSTRATE_BIN="$PI_LITE_HOME/rust_core/target/release/pi_server"
 fi
 
-MCP_SERVER="$PI_LITE_HOME/mcp_server/server.py"
 LOG_DIR="$PI_LITE_HOME/logs"
 SOCKET_PATH="/tmp/pi_lite_xray.sock"
 CANONICAL_LINK="$HOME/.pi_lite/active_rpc.sock"
+LOCK_PATH="$PROJECT_ROOT/.pi_lite/substrate.lock"
 
 mkdir -p "$LOG_DIR"
 mkdir -p "$HOME/.pi_lite"
+mkdir -p "$PROJECT_ROOT/.pi_lite"
 
-# ─── Phase 1: Clean Slate ──────────────────────────────────────────────────
-echo "🧹 [Phase 1] Cleaning up existing Pi Lite processes..."
-pkill -f "pi_server" 2>/dev/null || true
+pid_alive() {
+    local pid="$1"
+    [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+}
+
+pid_cmd_contains() {
+    local pid="$1"
+    local needle="$2"
+    ps -p "$pid" -o args= 2>/dev/null | grep -q "$needle"
+}
+
+stop_pid_gracefully() {
+    local pid="$1"
+    local label="$2"
+    if ! pid_alive "$pid"; then
+        return 0
+    fi
+    echo "   stopping $label PID $pid"
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+        if ! pid_alive "$pid"; then
+            return 0
+        fi
+        sleep 0.2
+    done
+    echo "   $label PID $pid is still alive after graceful stop request"
+}
+
+recover_stale_lock() {
+    if [[ ! -f "$LOCK_PATH" ]]; then
+        return 0
+    fi
+    local lock_pid
+    lock_pid=$(tr -cd '0-9' < "$LOCK_PATH" || true)
+    if [[ -z "$lock_pid" ]]; then
+        echo "🧹 Removing invalid substrate lock: $LOCK_PATH"
+        rm -f "$LOCK_PATH"
+        return 0
+    fi
+    if pid_alive "$lock_pid" && pid_cmd_contains "$lock_pid" "pi_server"; then
+        if [[ "$STOP_EXISTING" == "1" ]]; then
+            echo "🧹 Existing substrate lock points to live PID $lock_pid; stopping because --stop-existing was requested"
+            stop_pid_gracefully "$lock_pid" "substrate"
+            rm -f "$LOCK_PATH"
+        else
+            echo "ℹ️  Existing live substrate detected from lock PID $lock_pid. Reusing if socket is healthy."
+        fi
+    else
+        echo "🧹 Removing stale substrate lock for dead/non-substrate PID: $LOCK_PATH"
+        rm -f "$LOCK_PATH"
+    fi
+}
+
+wait_for_rpc() {
+    local method="$1"
+    local timeout_seconds="$2"
+    for i in $(seq 1 "$timeout_seconds"); do
+        if python3 "$PI_LITE_HOME/scripts/rpc_probe.py" --socket "$SOCKET_PATH" --method "$method" --timeout 2 >/dev/null 2>&1; then
+            echo "✅ Substrate RPC ready via $method (${i}s)"
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+echo "🧹 [Phase 1] Preparing Pi Lite lifecycle..."
+recover_stale_lock
+
 pkill -f "mcp_server/server.py" 2>/dev/null || true
 pkill -f "mcp_server.server" 2>/dev/null || true
 pkill -f "dashboard/server.py" 2>/dev/null || true
 fuser -k 8000/tcp 8080/tcp 8081/tcp 8501/tcp 8765/tcp 2>/dev/null || true
-rm -f "$SOCKET_PATH"
-sleep 1
 
-# ─── Phase 2: Substrate Boot ──────────────────────────────────────────────
-echo "🧠 [Phase 2] Starting Rust Substrate for root: $PROJECT_ROOT"
-$SUBSTRATE_BIN --root "$PROJECT_ROOT" --data-dir "$PROJECT_ROOT/.pi_lite" > "$LOG_DIR/substrate.log" 2>&1 &
-SUBSTRATE_PID=$!
-echo "   PID: $SUBSTRATE_PID — waiting for socket..."
+SUBSTRATE_PID=""
+if [[ -f "$LOCK_PATH" ]]; then
+    LOCK_PID=$(tr -cd '0-9' < "$LOCK_PATH" || true)
+    if pid_alive "$LOCK_PID" && pid_cmd_contains "$LOCK_PID" "pi_server" && [[ -S "$SOCKET_PATH" ]]; then
+        SUBSTRATE_PID="$LOCK_PID"
+        echo "♻️  Reusing live Rust Substrate PID $SUBSTRATE_PID"
+    fi
+fi
 
-# Wait up to 15s for the substrate socket to actually become connectable
+if [[ -z "$SUBSTRATE_PID" ]]; then
+    if [[ -S "$SOCKET_PATH" ]]; then
+        echo "🧹 Removing orphaned socket: $SOCKET_PATH"
+        rm -f "$SOCKET_PATH"
+    fi
+    echo "🧠 [Phase 2] Starting Rust Substrate for root: $PROJECT_ROOT"
+    "$SUBSTRATE_BIN" --root "$PROJECT_ROOT" --data-dir "$PROJECT_ROOT/.pi_lite" > "$LOG_DIR/substrate.log" 2>&1 &
+    SUBSTRATE_PID=$!
+    echo "$SUBSTRATE_PID" > "$LOCK_PATH"
+    echo "   PID: $SUBSTRATE_PID — waiting for socket/RPC..."
+else
+    echo "🧠 [Phase 2] Rust Substrate already running for this root"
+fi
+
 for i in $(seq 1 15); do
-    if [ -S "$SOCKET_PATH" ] && nc -zU "$SOCKET_PATH" 2>/dev/null; then
-        echo "✅ Substrate socket live at $SOCKET_PATH (${i}s)"
+    if [ -S "$SOCKET_PATH" ]; then
+        echo "✅ Substrate socket present at $SOCKET_PATH (${i}s)"
         break
     fi
     if [ $i -eq 15 ]; then
-        echo "❌ Substrate failed to start within 15s. Check $LOG_DIR/substrate.log"
+        echo "❌ Substrate socket did not appear within 15s. Check $LOG_DIR/substrate.log"
         exit 1
     fi
     sleep 1
 done
 
-# Register canonical symlink AFTER socket is confirmed live
+if ! wait_for_rpc status 15; then
+    echo "❌ Substrate RPC did not become ready within 15s. Check $LOG_DIR/substrate.log"
+    exit 1
+fi
+
 ln -sf "$SOCKET_PATH" "$CANONICAL_LINK"
 echo "🔗 Isolated link: $CANONICAL_LINK -> $SOCKET_PATH"
 
-# ─── Phase 3: MCP Bridge & Dashboard ─────────────────────────────────────
 echo "🌉 [Phase 3] Starting Python MCP Bridge (SSE)..."
 VENV_PYTHON="$PI_LITE_HOME/mcp_server/.venv/bin/python3"
 if [ ! -f "$VENV_PYTHON" ]; then
@@ -79,21 +171,30 @@ MCP_TRANSPORT=sse PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" "$VENV
 MCP_PID=$!
 echo "✅ MCP Bridge started on port 8000 (PID: $MCP_PID)"
 
-# Starting the dashboard
+if [[ "$PRIME_TOPOLOGY" == "1" ]]; then
+    echo "🗺️  Priming topology cache via scan_topology..."
+    if python3 "$PI_LITE_HOME/scripts/rpc_probe.py" --socket "$SOCKET_PATH" --method scan_topology --params "{\"root\": \"$PROJECT_ROOT\"}" --timeout 60 > "$LOG_DIR/topology_prime.log" 2>&1; then
+        echo "✅ Topology primed"
+    else
+        echo "⚠️  Topology priming failed. Dashboard readiness will show not_scanned/empty until scan_topology succeeds. See $LOG_DIR/topology_prime.log"
+    fi
+fi
+
 echo "📊 Starting Telemetry Dashboard..."
 PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" python3 "$PI_LITE_HOME/dashboard/server.py" > "$LOG_DIR/dashboard.log" 2>&1 &
 DASHBOARD_PID=$!
 echo "✅ Dashboard active at http://localhost:8765"
 
 echo ""
-echo "🚀 Pi Lite is fully operational."
+echo "🚀 Pi Lite is operational."
 echo "   Pi Lite home: $PI_LITE_HOME"
 echo "   Target root:  $PROJECT_ROOT"
 echo "   Substrate:    PID $SUBSTRATE_PID (Unix Socket: $SOCKET_PATH)"
 echo "   MCP Bridge:   http://localhost:8000/sse | PID $MCP_PID"
 echo "   Dashboard:    http://localhost:8765 | PID $DASHBOARD_PID"
+echo "   Lock file:    $LOCK_PATH"
 echo ""
-echo "Press Ctrl+C to terminate all services."
+echo "Press Ctrl+C to terminate services started by this script."
 
-trap "echo ''; echo '🛑 Shutting down...'; kill $SUBSTRATE_PID $MCP_PID ${DASHBOARD_PID:-} 2>/dev/null; echo 'Done.'; exit" INT TERM
+trap "echo ''; echo '🛑 Shutting down bridge/dashboard...'; kill $MCP_PID ${DASHBOARD_PID:-} 2>/dev/null; if [[ -n \"$SUBSTRATE_PID\" ]]; then kill $SUBSTRATE_PID 2>/dev/null || true; rm -f \"$LOCK_PATH\"; fi; echo 'Done.'; exit" INT TERM
 wait
