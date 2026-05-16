@@ -893,7 +893,11 @@ fn parse_schema_field(line: &str) -> Option<SchemaField> {
 fn scan_route_schemas(file: &str, service: &str, text: &str) -> Vec<RouteSchema> {
     let router_prefixes = fastapi_router_prefixes(text);
     let mut out = Vec::new();
-    let mut pending: Vec<HttpRoute> = Vec::new();
+    struct PendingRoute {
+        route: HttpRoute,
+        decorator_response_schema: Option<String>,
+    }
+    let mut pending: Vec<PendingRoute> = Vec::new();
     for line in text.lines() {
         let clean = strip_comments(line);
         let trimmed = clean.trim();
@@ -923,12 +927,16 @@ fn scan_route_schemas(file: &str, service: &str, text: &str) -> Vec<RouteSchema>
                         } else {
                             method.to_uppercase()
                         };
-                        pending.push(HttpRoute {
-                            file: file.into(),
-                            service: service.into(),
-                            method: m,
-                            path: join_paths(prefix, &path),
-                            framework: "FastAPI".into(),
+                        let decorator_response_schema = response_model_from_decorator(&clean);
+                        pending.push(PendingRoute {
+                            route: HttpRoute {
+                                file: file.into(),
+                                service: service.into(),
+                                method: m,
+                                path: join_paths(prefix, &path),
+                                framework: "FastAPI".into(),
+                            },
+                            decorator_response_schema,
                         });
                     }
                 }
@@ -937,22 +945,34 @@ fn scan_route_schemas(file: &str, service: &str, text: &str) -> Vec<RouteSchema>
         }
         if is_python_function_def(trimmed) && !pending.is_empty() {
             let request_schema = request_schema_from_signature(trimmed);
-            let response_schema = response_schema_from_signature(trimmed);
-            if request_schema.is_some() || response_schema.is_some() {
-                for route in pending.drain(..) {
+            let response_schema_hint = response_schema_from_signature(trimmed);
+            for p in pending.drain(..) {
+                let response_schema = response_schema_hint
+                    .clone()
+                    .or(p.decorator_response_schema.clone());
+
+                if request_schema.is_some() || response_schema.is_some() {
+                    let source = if response_schema_hint.is_some() && request_schema.is_some() {
+                        "fastapi_type_hint"
+                    } else if p.decorator_response_schema.is_some() && request_schema.is_some() {
+                        "fastapi_contract"
+                    } else if p.decorator_response_schema.is_some() {
+                        "fastapi_response_model"
+                    } else {
+                        "fastapi_type_hint"
+                    };
+
                     out.push(RouteSchema {
                         file: file.into(),
                         service: service.into(),
-                        method: route.method,
-                        path: route.path,
+                        method: p.route.method,
+                        path: p.route.path,
                         request_schema: request_schema.clone(),
-                        response_schema: response_schema.clone(),
-                        source: "fastapi_type_hint".into(),
+                        response_schema,
+                        source: source.into(),
                         confidence: 90,
                     });
                 }
-            } else {
-                pending.clear();
             }
         }
     }
@@ -1074,6 +1094,32 @@ fn response_schema_from_signature(line: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+fn response_model_from_decorator(line: &str) -> Option<String> {
+    if let Some(pos) = line.find("response_model=") {
+        let after = &line[pos + "response_model=".len()..];
+        let type_name = after
+            .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '[' && c != ']')
+            .next()
+            .unwrap_or("")
+            .trim();
+
+        // Handle List[UserResponse] -> UserResponse
+        if (type_name.starts_with("list[") || type_name.starts_with("List["))
+            && type_name.ends_with(']')
+        {
+            let inner = &type_name[5..type_name.len() - 1];
+            if is_schema_type(inner) {
+                return Some(inner.to_string());
+            }
+        }
+
+        if is_schema_type(type_name) {
+            return Some(type_name.to_string());
+        }
+    }
+    None
 }
 fn is_schema_type(type_name: &str) -> bool {
     let ty = clean_type_name(type_name);
@@ -2206,5 +2252,49 @@ void connect() {
                 .collect::<Vec<_>>(),
             vec!["a".to_string(), "b".to_string()]
         );
+    }
+    #[test]
+    fn extracts_fastapi_response_model_route_schemas() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backend/api/settings.py");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"
+from fastapi import APIRouter, Body
+from pydantic import BaseModel
+
+router = APIRouter(prefix="/api")
+
+class Settings(BaseModel):
+    version: str
+
+class SettingsUpdateRequest(BaseModel):
+    app: dict | None = None
+
+class StatusMessage(BaseModel):
+    status: str
+    message: str
+
+@router.get("/settings", response_model=Settings)
+async def get_settings():
+    pass
+
+@router.post("/settings", response_model=StatusMessage)
+async def update_settings(data: SettingsUpdateRequest = Body(...)):
+    pass
+"#,
+        )
+        .unwrap();
+
+        let topo = scan_service_topology(dir.path());
+        assert!(topo.route_schemas.iter().any(|r| r.method == "GET"
+            && r.path == "/api/settings"
+            && r.response_schema.as_deref() == Some("Settings")));
+
+        assert!(topo.route_schemas.iter().any(|r| r.method == "POST"
+            && r.path == "/api/settings"
+            && r.request_schema.as_deref() == Some("SettingsUpdateRequest")
+            && r.response_schema.as_deref() == Some("StatusMessage")));
     }
 }
