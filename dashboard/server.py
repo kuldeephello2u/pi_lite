@@ -88,8 +88,6 @@ def task_telemetry_readiness(summary: dict) -> dict:
     """Explain whether task metrics are exact or inferred from tool/session telemetry."""
     provenance = summary.get("provenance") if isinstance(summary, dict) else {}
     provenance = provenance if isinstance(provenance, dict) else {}
-    antigravity = summary.get("antigravity") if isinstance(summary, dict) else {}
-    antigravity = antigravity if isinstance(antigravity, dict) else {}
     recent = summary.get("recent") if isinstance(summary.get("recent"), list) else []
     outcomes = summary.get("outcomes") if isinstance(summary.get("outcomes"), dict) else {}
 
@@ -136,6 +134,90 @@ def task_telemetry_readiness(summary: dict) -> dict:
     }
 
 
+def status_probe_noise(summary: dict) -> dict:
+    """Classify status startup/offline probes separately from real tool health failures."""
+    tool_usage = summary.get("tool_usage") if isinstance(summary, dict) else {}
+    tools = tool_usage.get("tools") if isinstance(tool_usage, dict) else []
+    recent = summary.get("recent") if isinstance(summary.get("recent"), list) else []
+    readiness = topology_readiness(summary)
+
+    status_tool = None
+    for tool in tools:
+        if isinstance(tool, dict) and tool.get("tool") == "status":
+            status_tool = tool
+            break
+
+    if not status_tool:
+        return {"classified": False, "state": "absent", "message": "No status telemetry present."}
+
+    calls = int(status_tool.get("calls") or 0)
+    failures = int(status_tool.get("failures") or 0)
+    retry_rate = float(status_tool.get("retry_rate") or 0)
+    failure_rate = float(status_tool.get("failure_rate") or 0)
+    status_rows = [r for r in recent if isinstance(r, dict) and (r.get("tool") or r.get("name")) == "status"]
+    failed_status_rows = [r for r in status_rows if r.get("success") is False or r.get("error")]
+
+    if not failures and retry_rate < 0.25:
+        state = "healthy"
+        message = "Status probes are healthy."
+        action = None
+        signal = None
+    elif readiness["ready"]:
+        state = "startup_or_stale_probe_noise"
+        message = "Status probe failures/retries were observed, but current topology status is ready."
+        action = "Treat this as startup/handshake telemetry noise unless new status failures continue after readiness."
+        signal = "startup probe noise; current status ready"
+    else:
+        state = "status_probe_not_ready"
+        message = "Status probes failed while topology is not ready."
+        action = "Check substrate startup, socket readiness, and bridge logs."
+        signal = "status probe failures while not ready"
+
+    if signal:
+        status_tool["effectiveness_signal"] = signal
+        status_tool["status_probe_state"] = state
+        status_tool["status_probe_failures"] = failures
+        status_tool["status_probe_failed_recent"] = len(failed_status_rows)
+        status_tool["status_probe_note"] = message
+
+    return {
+        "classified": bool(signal),
+        "state": state,
+        "message": message,
+        "action": action,
+        "calls": calls,
+        "failures": failures,
+        "failure_rate": failure_rate,
+        "retry_rate": retry_rate,
+        "recent_failures": len(failed_status_rows),
+        "current_topology_ready": readiness["ready"],
+    }
+
+
+def soften_status_warnings(summary: dict, probe: dict) -> None:
+    if not probe.get("classified"):
+        return
+    warnings = summary.setdefault("warnings", [])
+    filtered = []
+    for warning in warnings:
+        text = str(warning)
+        if text.startswith("status: needs attention"):
+            continue
+        filtered.append(warning)
+    replacement = f"Status telemetry classified: {probe['message']}"
+    if probe.get("action"):
+        replacement = f"{replacement} {probe['action']}"
+    filtered.append(replacement)
+    summary["warnings"] = filtered
+
+
+def enrich_status_probe_noise(summary: dict) -> dict:
+    probe = status_probe_noise(summary)
+    summary["status_probe_noise"] = probe
+    soften_status_warnings(summary, probe)
+    return summary
+
+
 def enrich_task_telemetry(summary: dict) -> dict:
     readiness = task_telemetry_readiness(summary)
     summary["task_telemetry_ready"] = readiness["exact"]
@@ -175,6 +257,7 @@ def enrich_summary(summary: dict) -> dict:
             warning = f"{warning} {readiness['action']}"
         if warning not in warnings:
             warnings.append(warning)
+    summary = enrich_status_probe_noise(summary)
     return enrich_task_telemetry(summary)
 
 
