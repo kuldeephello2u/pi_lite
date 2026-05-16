@@ -29,6 +29,76 @@ def query_flag(params, name: str) -> bool:
     return str(value).lower() in {"1", "true", "yes", "on"}
 
 
+def topology_readiness(summary: dict) -> dict:
+    """Return explicit readiness metadata so zero files is not mistaken for a failed scan."""
+    topology = summary.get("topology") if isinstance(summary, dict) else {}
+    topology = topology if isinstance(topology, dict) else {}
+    reports = summary.get("reports") if isinstance(summary, dict) else {}
+    reports = reports if isinstance(reports, dict) else {}
+    status = reports.get("status") if isinstance(reports.get("status"), dict) else {}
+
+    files_scanned = int(topology.get("files_scanned") or 0)
+    route_count = len(topology.get("http_routes") or [])
+    client_call_count = len(topology.get("client_calls") or [])
+    file_facts_count = int(topology.get("file_facts_count") or 0)
+    has_status_report = bool(status.get("_path"))
+    status_error = status.get("error")
+    has_topology_object = isinstance(status.get("topology"), dict)
+
+    if status_error:
+        state = "error"
+        ready = False
+        message = f"Topology status report could not be read: {status_error}"
+        action = "Inspect .pi_lite/reports/latest_status.json and restart Pi Lite if needed."
+    elif not has_status_report:
+        state = "not_scanned"
+        ready = False
+        message = "Topology has not been scanned yet."
+        action = "Run scan_topology once through the MCP bridge, then refresh the dashboard."
+    elif not has_topology_object:
+        state = "not_scanned"
+        ready = False
+        message = "Status report exists, but it does not include topology data yet."
+        action = "Run scan_topology once through the MCP bridge, then refresh the dashboard."
+    elif files_scanned <= 0:
+        state = "empty"
+        ready = False
+        message = "Topology report is present but contains zero scanned files."
+        action = "Confirm the target --root is correct, then run scan_topology again."
+    else:
+        state = "ready"
+        ready = True
+        message = f"Topology ready: {files_scanned} files scanned."
+        action = None
+
+    return {
+        "ready": ready,
+        "state": state,
+        "message": message,
+        "action": action,
+        "files_scanned": files_scanned,
+        "file_facts_count": file_facts_count,
+        "http_routes": route_count,
+        "client_calls": client_call_count,
+        "status_report": status.get("_path"),
+    }
+
+
+def enrich_summary(summary: dict) -> dict:
+    readiness = topology_readiness(summary)
+    summary["topology_ready"] = readiness["ready"]
+    summary["topology_state"] = readiness["state"]
+    summary["topology_readiness"] = readiness
+    if not readiness["ready"]:
+        warnings = summary.setdefault("warnings", [])
+        warning = f"Topology readiness: {readiness['message']}"
+        if readiness.get("action"):
+            warning = f"{warning} {readiness['action']}"
+        if warning not in warnings:
+            warnings.append(warning)
+    return summary
+
+
 class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         try:
@@ -48,13 +118,22 @@ class Handler(SimpleHTTPRequestHandler):
                 return
 
             if parsed.path == "/api/summary":
-                send_json(self, build_summary(include_file_facts=query_flag(params, "include_file_facts")))
+                summary = build_summary(include_file_facts=query_flag(params, "include_file_facts"))
+                send_json(self, enrich_summary(summary))
+                return
+
+            if parsed.path == "/api/topology-readiness":
+                summary = build_summary(include_file_facts=False)
+                send_json(self, topology_readiness(summary))
                 return
 
             if parsed.path == "/api/file-facts":
                 service = params.get("service", [None])[0]
                 path_filter = params.get("path", [None])[0]
-                send_json(self, build_file_facts(service=service, file=path_filter))
+                payload = build_file_facts(service=service, file=path_filter)
+                summary = build_summary(include_file_facts=False)
+                payload["topology_readiness"] = topology_readiness(summary)
+                send_json(self, payload)
                 return
 
             if parsed.path == "/":
