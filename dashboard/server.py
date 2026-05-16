@@ -6,18 +6,35 @@ import os
 import subprocess
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
-from summary import build_summary
+from summary import build_file_facts, build_summary
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 STATIC = HERE / "static"
 
 
+def send_json(handler, payload_obj, status=200):
+    payload = json.dumps(payload_obj, indent=2, sort_keys=True).encode("utf-8")
+    handler.send_response(status)
+    handler.send_header("Content-Type", "application/json")
+    handler.send_header("Content-Length", str(len(payload)))
+    handler.end_headers()
+    handler.wfile.write(payload)
+
+
+def query_flag(params, name: str) -> bool:
+    value = params.get(name, ["false"])[0]
+    return str(value).lower() in {"1", "true", "yes", "on"}
+
+
 class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         try:
-            if self.path == "/api/export":
+            parsed = urlparse(self.path)
+            params = parse_qs(parsed.query)
+            if parsed.path == "/api/export":
                 from export_bundle import create_bundle
                 zip_path = create_bundle()
                 with open(zip_path, "rb") as f:
@@ -30,28 +47,23 @@ class Handler(SimpleHTTPRequestHandler):
                 self.wfile.write(payload)
                 return
 
-            if self.path.startswith("/api/summary"):
-                summary = build_summary()
-                payload = json.dumps(summary, indent=2, sort_keys=True).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
+            if parsed.path == "/api/summary":
+                send_json(self, build_summary(include_file_facts=query_flag(params, "include_file_facts")))
                 return
 
-            if self.path == "/":
+            if parsed.path == "/api/file-facts":
+                service = params.get("service", [None])[0]
+                path_filter = params.get("path", [None])[0]
+                send_json(self, build_file_facts(service=service, file=path_filter))
+                return
+
+            if parsed.path == "/":
                 self.path = "/index.html"
 
             return super().do_GET()
         except Exception as e:
             print(f"[DASHBOARD ERROR] {e}")
-            self.send_response(500)
-            self.send_header("Content-Type", "application/json")
-            err_msg = json.dumps({"error": str(e)}).encode("utf-8")
-            self.send_header("Content-Length", str(len(err_msg)))
-            self.end_headers()
-            self.wfile.write(err_msg)
+            send_json(self, {"error": str(e)}, status=500)
 
     def do_POST(self):
         try:
@@ -59,32 +71,17 @@ class Handler(SimpleHTTPRequestHandler):
                 project_root = os.environ.get("PI_LITE_ROOT", os.getcwd())
                 script = ROOT / "scripts" / "reboot_bridge.sh"
                 if not script.exists():
-                    payload = json.dumps({"ok": False, "error": f"Missing reboot script: {script}"}).encode("utf-8")
-                    self.send_response(500)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(payload)))
-                    self.end_headers()
-                    self.wfile.write(payload)
+                    send_json(self, {"ok": False, "error": f"Missing reboot script: {script}"}, status=500)
                     return
                 subprocess.Popen([str(script), "--root", project_root], cwd=str(ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-                payload = json.dumps({"ok": True, "message": "Bridge reboot requested", "root": project_root}).encode("utf-8")
-                self.send_response(202)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
+                send_json(self, {"ok": True, "message": "Bridge reboot requested", "root": project_root}, status=202)
                 return
 
             self.send_response(404)
             self.end_headers()
         except Exception as e:
             print(f"[DASHBOARD ERROR] {e}")
-            self.send_response(500)
-            self.send_header("Content-Type", "application/json")
-            err_msg = json.dumps({"error": str(e)}).encode("utf-8")
-            self.send_header("Content-Length", str(len(err_msg)))
-            self.end_headers()
-            self.wfile.write(err_msg)
+            send_json(self, {"error": str(e)}, status=500)
 
     def translate_path(self, path):
         return str(STATIC / path.lstrip("/"))
