@@ -79,6 +79,7 @@ def summarize_result(method: str, result: dict[str, Any]) -> dict[str, Any]:
             "topics": len(result.get("topics", [])),
             "deployments": len(result.get("deployments", [])),
             "files_scanned": result.get("files_scanned", 0),
+            "file_facts": len(result.get("file_facts", [])),
             "truncated": bool(result.get("truncated")),
         }
     return {

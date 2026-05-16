@@ -55,6 +55,7 @@ EMPTY_TOPOLOGY = {
     "api_schemas": [],
     "route_schemas": [],
     "websocket_messages": [],
+    "file_facts": [],
     "files_scanned": 0,
     "truncated": False,
 }
@@ -430,6 +431,7 @@ def summarize_route_links(topo):
         "methods": dict(sorted(methods.items())),
         "top_client_services": [{"service": service, "calls": count} for service, count in clients.most_common(5)],
         "top_server_services": [{"service": service, "links": count} for service, count in servers.most_common(5)],
+        "file_facts": len(topo.get("file_facts", [])) if isinstance(topo, dict) else 0,
         "examples": examples,
     }
 
