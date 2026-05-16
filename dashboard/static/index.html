@@ -18,73 +18,39 @@
     }
 
     * { box-sizing: border-box; }
-    body {
-      font-family: 'Inter', system-ui, -apple-system, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      margin: 0;
-      padding: 40px;
-      line-height: 1.5;
-    }
-
-    header {
-      margin-bottom: 40px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      border-bottom: 1px solid var(--border);
-      padding-bottom: 24px;
-    }
-
+    body { font-family: 'Inter', system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 40px; line-height: 1.5; }
+    header { margin-bottom: 40px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 24px; }
     h1 { margin: 0; font-size: 24px; font-weight: 800; color: var(--primary); letter-spacing: -0.025em; }
     #updated { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
-
     .grid-main { display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 24px; }
-    
-    section {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 24px;
-      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
-    }
-
+    section { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 24px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1); }
     h2 { margin-top: 0; margin-bottom: 20px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); border-bottom: 1px solid var(--border); padding-bottom: 8px; }
-
     .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 20px; margin-bottom: 24px; }
     .kpi-box { display: flex; flex-direction: column; }
     .kpi-label { font-size: 11px; color: var(--muted); text-transform: uppercase; margin-bottom: 4px; }
     .kpi-value { font-family: var(--font-mono); font-size: 24px; font-weight: 700; color: var(--text); }
-
     .data-row { display: flex; justify-content: space-between; gap: 16px; padding: 8px 0; border-bottom: 1px solid rgba(30, 41, 59, 0.5); font-size: 14px; }
     .data-row:last-child { border-bottom: none; }
     .data-label { color: var(--muted); }
     .data-value { font-family: var(--font-mono); font-weight: 600; text-align: right; overflow-wrap: anywhere; }
-
     table { width: 100%; border-collapse: collapse; margin-top: 8px; }
     th { text-align: left; padding: 12px; color: var(--muted); font-size: 11px; text-transform: uppercase; border-bottom: 1px solid var(--border); }
     td { padding: 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
     .tool { font-family: var(--font-mono); color: var(--primary); font-weight: 600; }
-
     .badge { padding: 2px 8px; border-radius: 6px; font-size: 10px; font-weight: 700; text-transform: uppercase; }
     .badge.good { background: rgba(34, 197, 94, 0.1); color: var(--green); }
     .badge.bad { background: rgba(239, 68, 68, 0.1); color: var(--red); }
     .badge.warn { background: rgba(245, 158, 11, 0.1); color: var(--orange); }
-
     .btn { border: 0; cursor: pointer; padding: 6px 12px; border-radius: 6px; font-size: 12px; font-weight: 700; text-decoration: none; }
     .btn.primary { background: var(--primary); color: #000; }
     .btn.warn { background: rgba(245, 158, 11, 0.14); color: var(--orange); border: 1px solid rgba(245, 158, 11, 0.4); }
-
     .progress { height: 4px; background: var(--border); border-radius: 2px; margin-top: 4px; width: 60px; overflow: hidden; }
     .progress span { display: block; height: 100%; background: var(--primary); }
-
     .warning { background: rgba(245, 158, 11, 0.05); border-left: 3px solid var(--orange); padding: 12px; margin-bottom: 8px; font-size: 13px; border-radius: 4px; }
     .empty { color: var(--muted); font-style: italic; font-size: 13px; }
-
     .event { padding: 10px 0; border-bottom: 1px solid var(--border); }
     .event-main { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
     .event-meta { display: flex; gap: 12px; font-size: 11px; color: var(--muted); font-family: var(--font-mono); }
-
     pre { background: #020617; padding: 16px; border-radius: 8px; font-family: var(--font-mono); font-size: 11px; color: #94a3b8; overflow: auto; max-height: 300px; }
   </style>
 </head>
@@ -111,24 +77,15 @@
 
     <div class="grid-main">
       <section><h2>System Status</h2><div id="system"></div></section>
-      <section><h2>Antigravity Task Usage</h2><div id="antigravity"></div></section>
+      <section><h2>Agent Activity</h2><div id="antigravity"></div></section>
       <section><h2>Warnings</h2><div id="warnings"></div></section>
-      <section style="grid-column: span 2">
-        <h2>MCP Tool Telemetry</h2>
-        <table>
-          <thead><tr><th>Tool</th><th>Calls</th><th>Failures</th><th>Retries</th><th>Abandoned</th><th>Latency</th><th>Edits</th><th>Telemetry</th></tr></thead>
-          <tbody id="toolRows"></tbody>
-        </table>
-      </section>
+      <section style="grid-column: span 2"><h2>MCP Tool Telemetry</h2><table><thead><tr><th>Tool</th><th>Calls</th><th>Failures</th><th>Retries</th><th>Abandoned</th><th>Latency</th><th>Edits</th><th>Telemetry</th></tr></thead><tbody id="toolRows"></tbody></table></section>
       <section><h2>Cache Performance</h2><div id="cache"></div></section>
       <section><h2>Invalidation</h2><div id="invalidation"></div></section>
       <section><h2>Security Topology</h2><div id="security"></div></section>
       <section><h2>Route Links</h2><div id="route-links"></div></section>
       <section><h2>Telemetry Provenance</h2><div id="provenance"></div></section>
-      <section style="grid-column: span 2">
-        <h2>Route Link Examples</h2>
-        <table id="routeLinkExamples"></table>
-      </section>
+      <section style="grid-column: span 2"><h2>Route Link Examples</h2><table id="routeLinkExamples"></table></section>
       <section><h2>Recent Tool Activity</h2><div id="recent"></div></section>
       <section><h2>Telemetry Context</h2><div id="context"></div></section>
       <section style="grid-column: span 2"><h2>Raw Reports</h2><pre id="raw"></pre></section>
@@ -137,18 +94,7 @@
 
   <script>
     const $ = (id) => document.getElementById(id);
-    const deep = (obj, paths) => {
-      for (const path of paths) {
-        let current = obj;
-        const parts = path.split('.');
-        for (const part of parts) {
-          if (!current || typeof current !== 'object') { current = null; break; }
-          current = current[part];
-        }
-        if (current !== null && current !== undefined) return current;
-      }
-      return null;
-    };
+    const deep = (obj, paths) => { for (const path of paths) { let current = obj; const parts = path.split('.'); for (const part of parts) { if (!current || typeof current !== 'object') { current = null; break; } current = current[part]; } if (current !== null && current !== undefined) return current; } return null; };
     const pick = (...vals) => vals.find(v => v !== null && v !== undefined);
     const ms = (v) => typeof v === 'number' ? v.toFixed(2) + 'ms' : '—';
     const pct = (v) => typeof v === 'number' ? (v * 100).toFixed(1) + '%' : '—';
@@ -158,156 +104,55 @@
       const confirmed = confirm('Restart Python MCP bridge and dashboard only? Rust substrate should remain running.');
       if (!confirmed) return;
       $('updated').textContent = 'Reboot requested...';
-      try {
-        const res = await fetch('/api/reboot', { method: 'POST' });
-        const payload = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`);
-        $('updated').textContent = 'Bridge reboot requested';
-        setTimeout(load, 5000);
-      } catch (e) {
-        $('warnings').innerHTML = `<div class="warning">Bridge reboot failed: ${e.message}</div>`;
-      }
+      try { const res = await fetch('/api/reboot', { method: 'POST' }); const payload = await res.json().catch(() => ({})); if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`); $('updated').textContent = 'Bridge reboot requested'; setTimeout(load, 5000); }
+      catch (e) { $('warnings').innerHTML = `<div class="warning">Bridge reboot failed: ${e.message}</div>`; }
     }
 
-    function normalize(data) {
-      return { status: data.reports?.status || {}, benchmark: data.reports?.benchmark || {}, verification: data.reports?.verification || {}, tools: data.tool_usage?.tools || [], recent: data.recent || [], warnings: data.warnings || [] };
-    }
-
-    function renderKpis(x) {
-      $('kpi-nodes').textContent = x.status.graph_nodes || x.status.node_count || '—';
-      $('kpi-edges').textContent = x.status.graph_edges || x.status.edge_count || '—';
-      $('kpi-rss').textContent = x.status.rss_mb ? x.status.rss_mb + ' MB' : '—';
-      const tools = x.tools;
-      const avg = tools.length ? tools.reduce((acc, t) => acc + t.avg_latency_ms, 0) / tools.length : 0;
-      $('kpi-latency').textContent = avg ? avg.toFixed(3) + 'ms' : '—';
-    }
-
-    function renderWarnings(x) {
-      if (!x.warnings.length) { $('warnings').innerHTML = '<div style="color:var(--green);font-size:13px">✓ No infrastructure warnings</div>'; return; }
-      $('warnings').innerHTML = x.warnings.map(w => `<div class="warning">${w}</div>`).join('');
-    }
-
-    function renderSystem(x) {
-      $('system').innerHTML = [row('Process ID', x.status.pid || '—'), row('Uptime', (x.status.uptime_seconds || 0) + 's'), row('Snapshot size', (x.status.snapshot_size_kb || 0) + ' KB'), row('Graph version', x.status.graph_version || '—'), row('RSS Peak', (x.status.rss_peak_mb || 0) + ' MB')].join('');
-    }
-
-    function signalClass(s) {
-      if (s.startsWith('needs attention')) return 'bad';
-      if (s.includes('observed') || s.includes('recorded')) return 'good';
-      return 'warn';
-    }
-
-    function renderToolEffectiveness(x) {
-      if (!x.tools.length) { $('toolRows').innerHTML = '<tr><td colspan="8" class="muted">No MCP tool logs found yet.</td></tr>'; return; }
-      $('toolRows').innerHTML = x.tools.map(t => {
-        const retry = Number(t.retry_rate) || 0;
-        const abandoned = t.abandonment_rate !== undefined ? Number(t.abandonment_rate) : ((Number(t.abandoned)||0) / Math.max(1, Number(t.calls)||1));
-        const signal = t.effectiveness_signal || 'stable';
-        return `<tr><td class="tool">${t.tool}</td><td>${t.calls}</td><td>${pct(t.failure_rate)}</td><td>${pct(retry)}<div class="progress"><span style="width:${Math.min(100,retry*100)}%"></span></div></td><td>${pct(abandoned)}</td><td>${ms(t.avg_latency_ms)}</td><td>${t.edit_followups || 0}</td><td><span class="badge ${signalClass(signal)}">${signal}</span></td></tr>`;
-      }).join('');
-    }
-
-    function renderCache(x) {
-      const impact = pick(deep(x.status, ['impact_cache','telemetry.impact_cache']), deep(x.benchmark, ['impact_cache'])) || {};
-      const topo = pick(deep(x.status, ['topology_cache']), deep(x.benchmark, ['topology_cache'])) || {};
-      const impactHits = Number(impact.hits || 0), impactMisses = Number(impact.misses || 0);
-      const topoHits = Number(topo.hits || 0), topoMisses = Number(topo.misses || 0);
-      const impactHitRate = (impactHits + impactMisses) ? `${((impactHits/(impactHits+impactMisses))*100).toFixed(1)}%` : '—';
-      const topoHitRate = (topoHits + topoMisses) ? `${((topoHits/(topoHits+topoMisses))*100).toFixed(1)}%` : '—';
-      $('cache').innerHTML = [
-        row('Topology hits', topoHits),
-        row('Topology misses', topoMisses),
-        row('Topology hit rate', topoHitRate),
-        row('Topology invalidations', topo.invalidations ?? 0),
-        row('Topology roots', topo.roots ?? '—'),
-        row('Last root', topo.last_root || '—'),
-        row('Last cached', topo.last_cached === true ? 'true' : topo.last_cached === false ? 'false' : '—'),
-        row('Impact hits', impactHits),
-        row('Impact misses', impactMisses),
-        row('Impact hit rate', impactHitRate),
-        row('Impact entries', impact.entries ?? '—')
-      ].join('');
-    }
-
-    function renderInvalidation(x) {
-      const watcher = pick(deep(x.status, ['watcher','telemetry.watcher']), deep(x.benchmark, ['watcher'])) || {};
-      const invalidation = pick(deep(x.status, ['invalidation']), deep(x.benchmark, ['invalidation'])) || {};
-      $('invalidation').innerHTML = [row('Watcher events', watcher.filesystem_events ?? watcher.events ?? '—'), row('Dirty symbols', invalidation.dirty_symbols ?? '—'), row('Dirty files', invalidation.dirty_files ?? '—'), row('Reindex count', watcher.files_reindexed ?? watcher.reindexed_files ?? '—')].join('');
-    }
-
-    function renderSecurity(x) {
-      const security = pick(deep(x.status, ['security','security_topology']), deep(x.benchmark, ['security','security_topology'])) || {};
-      $('security').innerHTML = [row('Sources', security.sources ?? security.source_count ?? '—'), row('Sinks', security.sinks ?? security.sink_count ?? '—'), row('Flows', security.flows ?? security.flow_count ?? '—'), row('Boundary observations', security.boundary_violations ?? security.boundary_violation_count ?? '—')].join('');
-    }
-
-    function renderRecent(x) {
-      if (!x.recent.length) { $('recent').innerHTML = '<div class="empty">No recent tool calls recorded.</div>'; return; }
-      $('recent').innerHTML = x.recent.slice(-10).reverse().map(r => `<div class="event"><div class="event-main"><span class="tool">${r.tool || 'unknown'}</span><span class="badge ${r.success === false ? 'bad' : 'good'}">${r.success === false ? 'failed' : 'ok'}</span></div><div class="event-meta"><span>${r.timestamp || '--'}</span><span>${ms(r.latency_ms)}</span><span>${r.result_size_bytes || 0} bytes</span>${r.cached === true ? '<span style="color:var(--green)">cached</span>' : ''}${r.followed_by_edit ? '<span style="color:var(--green)">edit</span>' : ''}${r.abandoned ? '<span style="color:var(--red)">abandoned</span>' : ''}</div></div>`).join('');
-    }
-
-    function renderProvenance(data) {
-      const p = data.provenance || {}; const conf = p.data_confidence || 'unknown';
-      let color = 'var(--muted)'; if (conf === 'live') color = 'var(--green)'; else if (conf === 'suspect') color = 'var(--orange)'; else if (conf === 'missing') color = 'var(--red)';
-      let html = `<div style="margin-bottom:16px"><span class="kpi-label">Confidence:</span><span style="font-family:var(--font-mono);font-weight:bold;color:${color};margin-left:8px">${conf.toUpperCase()}</span></div>`;
-      html += row('Sources', p.outcome_sources?.length || 0); html += row('Telemetry Rows', p.tool_log_rows || 0); html += row('Outcomes', p.outcome_rows || 0);
-      if (p.mock_or_seeded_signals?.length) { html += `<div style="margin-top:12px;font-size:12px;color:var(--orange)">⚠️ Signals:<ul style="padding-left:16px;margin:4px 0">`; html += p.mock_or_seeded_signals.map(s => `<li>${s}</li>`).join(''); html += `</ul></div>`; }
-      $('provenance').innerHTML = html;
-    }
-
-    function renderContext(data) {
-      const ctx = data.context || {}; if (ctx.project_name) document.querySelector('h1').textContent = `Pi Lite Telemetry: ${ctx.project_name}`;
-      const started = ctx.started_at ? new Date(ctx.started_at) : null; const duration = started ? Math.floor((new Date() - started) / 1000) : 0;
-      $('context').innerHTML = [row('Project', ctx.project_name || '—'), row('Branch', ctx.git_branch || '—'), row('Commit', ctx.git_commit ? ctx.git_commit.substring(0, 7) : '—'), row('Session ID', ctx.session_id ? ctx.session_id.substring(0, 8) : '—'), row('Duration', duration + 's')].join('');
-    }
+    function normalize(data) { return { status: data.reports?.status || {}, benchmark: data.reports?.benchmark || {}, verification: data.reports?.verification || {}, tools: data.tool_usage?.tools || [], recent: data.recent || [], warnings: data.warnings || [] }; }
+    function renderKpis(x) { $('kpi-nodes').textContent = x.status.graph_nodes || x.status.node_count || '—'; $('kpi-edges').textContent = x.status.graph_edges || x.status.edge_count || '—'; $('kpi-rss').textContent = x.status.rss_mb ? x.status.rss_mb + ' MB' : '—'; const tools = x.tools; const avg = tools.length ? tools.reduce((acc, t) => acc + t.avg_latency_ms, 0) / tools.length : 0; $('kpi-latency').textContent = avg ? avg.toFixed(3) + 'ms' : '—'; }
+    function renderWarnings(x) { if (!x.warnings.length) { $('warnings').innerHTML = '<div style="color:var(--green);font-size:13px">✓ No infrastructure warnings</div>'; return; } $('warnings').innerHTML = x.warnings.map(w => `<div class="warning">${w}</div>`).join(''); }
+    function renderSystem(x) { $('system').innerHTML = [row('Process ID', x.status.pid || '—'), row('Uptime', (x.status.uptime_seconds || 0) + 's'), row('Snapshot size', (x.status.snapshot_size_kb || 0) + ' KB'), row('Graph version', x.status.graph_version || '—'), row('RSS Peak', (x.status.rss_peak_mb || 0) + ' MB')].join(''); }
+    function signalClass(s) { if (s.startsWith('needs attention')) return 'bad'; if (s.includes('observed') || s.includes('recorded')) return 'good'; return 'warn'; }
+    function renderToolEffectiveness(x) { if (!x.tools.length) { $('toolRows').innerHTML = '<tr><td colspan="8" class="muted">No MCP tool logs found yet.</td></tr>'; return; } $('toolRows').innerHTML = x.tools.map(t => { const retry = Number(t.retry_rate) || 0; const abandoned = t.abandonment_rate !== undefined ? Number(t.abandonment_rate) : ((Number(t.abandoned)||0) / Math.max(1, Number(t.calls)||1)); const signal = t.effectiveness_signal || 'stable'; return `<tr><td class="tool">${t.tool}</td><td>${t.calls}</td><td>${pct(t.failure_rate)}</td><td>${pct(retry)}<div class="progress"><span style="width:${Math.min(100,retry*100)}%"></span></div></td><td>${pct(abandoned)}</td><td>${ms(t.avg_latency_ms)}</td><td>${t.edit_followups || 0}</td><td><span class="badge ${signalClass(signal)}">${signal}</span></td></tr>`; }).join(''); }
+    function renderCache(x) { const impact = pick(deep(x.status, ['impact_cache','telemetry.impact_cache']), deep(x.benchmark, ['impact_cache'])) || {}; const topo = pick(deep(x.status, ['topology_cache']), deep(x.benchmark, ['topology_cache'])) || {}; const impactHits = Number(impact.hits || 0), impactMisses = Number(impact.misses || 0); const topoHits = Number(topo.hits || 0), topoMisses = Number(topo.misses || 0); const impactHitRate = (impactHits + impactMisses) ? `${((impactHits/(impactHits+impactMisses))*100).toFixed(1)}%` : '—'; const topoHitRate = (topoHits + topoMisses) ? `${((topoHits/(topoHits+topoMisses))*100).toFixed(1)}%` : '—'; $('cache').innerHTML = [row('Topology hits', topoHits), row('Topology misses', topoMisses), row('Topology hit rate', topoHitRate), row('Topology invalidations', topo.invalidations ?? 0), row('Topology roots', topo.roots ?? '—'), row('Last root', topo.last_root || '—'), row('Last cached', topo.last_cached === true ? 'true' : topo.last_cached === false ? 'false' : '—'), row('Impact hits', impactHits), row('Impact misses', impactMisses), row('Impact hit rate', impactHitRate), row('Impact entries', impact.entries ?? '—')].join(''); }
+    function renderInvalidation(x) { const watcher = pick(deep(x.status, ['watcher','telemetry.watcher']), deep(x.benchmark, ['watcher'])) || {}; const invalidation = pick(deep(x.status, ['invalidation']), deep(x.benchmark, ['invalidation'])) || {}; $('invalidation').innerHTML = [row('Watcher events', watcher.filesystem_events ?? watcher.events ?? '—'), row('Dirty symbols', invalidation.dirty_symbols ?? '—'), row('Dirty files', invalidation.dirty_files ?? '—'), row('Reindex count', watcher.files_reindexed ?? watcher.reindexed_files ?? '—')].join(''); }
+    function renderSecurity(x) { const security = pick(deep(x.status, ['security','security_topology']), deep(x.benchmark, ['security','security_topology'])) || {}; $('security').innerHTML = [row('Sources', security.sources ?? security.source_count ?? '—'), row('Sinks', security.sinks ?? security.sink_count ?? '—'), row('Flows', security.flows ?? security.flow_count ?? '—'), row('Boundary observations', security.boundary_violations ?? security.boundary_violation_count ?? '—')].join(''); }
+    function renderRecent(x) { if (!x.recent.length) { $('recent').innerHTML = '<div class="empty">No recent tool calls recorded.</div>'; return; } $('recent').innerHTML = x.recent.slice(-10).reverse().map(r => `<div class="event"><div class="event-main"><span class="tool">${r.tool || 'unknown'}</span><span class="badge ${r.success === false ? 'bad' : 'good'}">${r.success === false ? 'failed' : 'ok'}</span></div><div class="event-meta"><span>${r.timestamp || '--'}</span><span>${ms(r.latency_ms)}</span><span>${r.result_size_bytes || 0} bytes</span>${r.cached === true ? '<span style="color:var(--green)">cached</span>' : ''}${r.followed_by_edit ? '<span style="color:var(--green)">edit</span>' : ''}${r.abandoned ? '<span style="color:var(--red)">abandoned</span>' : ''}</div></div>`).join(''); }
+    function renderProvenance(data) { const p = data.provenance || {}; const conf = p.data_confidence || 'unknown'; let color = 'var(--muted)'; if (conf === 'live') color = 'var(--green)'; else if (conf === 'suspect') color = 'var(--orange)'; else if (conf === 'missing') color = 'var(--red)'; let html = `<div style="margin-bottom:16px"><span class="kpi-label">Confidence:</span><span style="font-family:var(--font-mono);font-weight:bold;color:${color};margin-left:8px">${conf.toUpperCase()}</span></div>`; html += row('Outcome sources', p.outcome_sources?.length || 0); html += row('Telemetry Rows', p.tool_log_rows || 0); html += row('Outcomes', p.outcome_rows || 0); if (p.mock_or_seeded_signals?.length) { html += `<div style="margin-top:12px;font-size:12px;color:var(--orange)">⚠️ Signals:<ul style="padding-left:16px;margin:4px 0">`; html += p.mock_or_seeded_signals.map(s => `<li>${s}</li>`).join(''); html += `</ul></div>`; } $('provenance').innerHTML = html; }
+    function renderContext(data) { const ctx = data.context || {}; if (ctx.project_name) document.querySelector('h1').textContent = `Pi Lite Telemetry: ${ctx.project_name}`; const started = ctx.started_at ? new Date(ctx.started_at) : null; const duration = started ? Math.floor((new Date() - started) / 1000) : 0; $('context').innerHTML = [row('Project', ctx.project_name || '—'), row('Branch', ctx.git_branch || '—'), row('Commit', ctx.git_commit ? ctx.git_commit.substring(0, 7) : '—'), row('Session ID', ctx.session_id ? ctx.session_id.substring(0, 8) : '—'), row('Duration', duration + 's')].join(''); }
 
     function renderAntigravity(data) {
       const ag = data.antigravity || {};
-      $('antigravity').innerHTML = [row('Tasks observed', ag.total_tasks ?? 0), row('Tasks using Pi Lite', ag.tasks_using_pi_lite ?? 0), row('Pi Lite usage rate', pct(ag.pi_lite_usage_rate ?? 0)), row('Avg calls per task', ag.avg_pi_lite_calls_per_task ?? 0), row('Followed by edit', ag.tasks_followed_by_edit ?? 0), row('Followed by commit', ag.tasks_followed_by_commit ?? 0), row('Tasks abandoned', ag.tasks_abandoned_after_pi_lite ?? 0)].join('');
-    }
-
-    function renderRouteLinks(data) {
-      const rl = data.route_link_summary || {};
-      $('route-links').innerHTML = [
-        row('Client API calls', rl.client_calls ?? 0),
-        row('Server routes', rl.http_routes ?? 0),
-        row('Route links', rl.route_links ?? 0),
-        row('WebSocket links', rl.websocket_links ?? 0),
-        row('Methods', Object.keys(rl.methods || {}).length),
-        row('Top clients', rl.top_client_services?.[0]?.service || '—'),
-        row('Top servers', rl.top_server_services?.[0]?.service || '—')
-      ].join('');
-    }
-
-    function renderRouteLinkExamples(data) {
-      const examples = data.route_link_summary?.examples || [];
-      if (!examples.length) {
-        $('routeLinkExamples').innerHTML = '<tr><td colspan="3" class="empty">No route links discovered.</td></tr>';
-        return;
+      const tr = data.task_telemetry_readiness || {};
+      const state = ag.telemetry_state || tr.state || 'unknown';
+      let rows = [];
+      rows.push(row('Telemetry mode', state));
+      if (state === 'exact') {
+        rows.push(row('Tasks observed', ag.total_tasks ?? 0));
+        rows.push(row('Tasks using Pi Lite', ag.tasks_using_pi_lite ?? 0));
+        rows.push(row('Pi Lite usage rate', pct(ag.pi_lite_usage_rate ?? 0)));
+        rows.push(row('Avg calls per task', ag.avg_pi_lite_calls_per_task ?? 0));
+      } else {
+        rows.push(row('Exact tasks', ag.total_tasks ?? 0));
+        rows.push(row('Tool calls observed', ag.tool_calls_observed ?? tr.tool_rows ?? 0));
+        rows.push(row('Sessions observed', ag.sessions_observed ?? tr.sessions ?? 0));
+        rows.push(row('Avg calls/session', ag.avg_calls_per_session ?? 0));
       }
-      $('routeLinkExamples').innerHTML = '<thead><tr><th>Client</th><th>Server</th><th>Confidence</th></tr></thead><tbody>' +
-        examples.map(ex => `
-          <tr>
-            <td><div class="tool">${ex.client}</div><div class="event-meta">${ex.client_file}</div></td>
-            <td><div class="tool">${ex.server}</div><div class="event-meta">${ex.server_file}</div></td>
-            <td><span class="badge ${ex.confidence >= 90 ? 'good' : 'warn'}">${ex.confidence}%</span></td>
-          </tr>
-        `).join('') + '</tbody>';
+      rows.push(row('Followed by edit', ag.tasks_followed_by_edit ?? 0));
+      rows.push(row('Followed by commit', ag.tasks_followed_by_commit ?? 0));
+      rows.push(row('Tasks abandoned', ag.tasks_abandoned_after_pi_lite ?? 0));
+      const note = ag.telemetry_message ? `<div class="warning" style="margin-top:12px">${ag.telemetry_message}${ag.telemetry_action ? '<br>' + ag.telemetry_action : ''}</div>` : '';
+      $('antigravity').innerHTML = rows.join('') + note;
     }
+
+    function renderRouteLinks(data) { const rl = data.route_link_summary || {}; $('route-links').innerHTML = [row('Client API calls', rl.client_calls ?? 0), row('Server routes', rl.http_routes ?? 0), row('Route links', rl.route_links ?? 0), row('WebSocket links', rl.websocket_links ?? 0), row('Methods', Object.keys(rl.methods || {}).length), row('Top clients', rl.top_client_services?.[0]?.service || '—'), row('Top servers', rl.top_server_services?.[0]?.service || '—')].join(''); }
+    function renderRouteLinkExamples(data) { const examples = data.route_link_summary?.examples || []; if (!examples.length) { $('routeLinkExamples').innerHTML = '<tr><td colspan="3" class="empty">No route links discovered.</td></tr>'; return; } $('routeLinkExamples').innerHTML = '<thead><tr><th>Client</th><th>Server</th><th>Confidence</th></tr></thead><tbody>' + examples.map(ex => `<tr><td><div class="tool">${ex.client}</div><div class="event-meta">${ex.client_file}</div></td><td><div class="tool">${ex.server}</div><div class="event-meta">${ex.server_file}</div></td><td><span class="badge ${ex.confidence >= 90 ? 'good' : 'warn'}">${ex.confidence}%</span></td></tr>`).join('') + '</tbody>'; }
 
     let currentAbortController = null;
     async function load() {
-      if (currentAbortController) currentAbortController.abort();
-      currentAbortController = new AbortController(); const { signal } = currentAbortController;
-      try {
-        const res = await fetch('/api/summary', { cache:'no-store', signal });
-        if (!res.ok) { const err = await res.json().catch(() => ({ error: res.statusText })); throw new Error(err.error || `HTTP ${res.status}`); }
-        const data = await res.json(); const x = normalize(data);
-        renderKpis(x); renderWarnings(x); renderSystem(x); renderAntigravity(data); renderToolEffectiveness(x); renderCache(x); renderInvalidation(x); renderSecurity(x); renderRouteLinks(data); renderRouteLinkExamples(data); renderRecent(x); renderProvenance(data); renderContext(data);
-        $('raw').textContent = JSON.stringify(data, null, 2); $('updated').textContent = `Updated ${new Date().toLocaleTimeString()}`;
-      } catch (e) {
-        if (e.name === 'AbortError') return;
-        $('warnings').innerHTML = `<div class="warning">Dashboard error: ${e.message}</div>`; $('updated').textContent = 'Error';
-      }
+      if (currentAbortController) currentAbortController.abort(); currentAbortController = new AbortController(); const { signal } = currentAbortController;
+      try { const res = await fetch('/api/summary', { cache:'no-store', signal }); if (!res.ok) { const err = await res.json().catch(() => ({ error: res.statusText })); throw new Error(err.error || `HTTP ${res.status}`); } const data = await res.json(); const x = normalize(data); renderKpis(x); renderWarnings(x); renderSystem(x); renderAntigravity(data); renderToolEffectiveness(x); renderCache(x); renderInvalidation(x); renderSecurity(x); renderRouteLinks(data); renderRouteLinkExamples(data); renderRecent(x); renderProvenance(data); renderContext(data); $('raw').textContent = JSON.stringify(data, null, 2); $('updated').textContent = `Updated ${new Date().toLocaleTimeString()}`; }
+      catch (e) { if (e.name === 'AbortError') return; $('warnings').innerHTML = `<div class="warning">Dashboard error: ${e.message}</div>`; $('updated').textContent = 'Error'; }
     }
     load(); setInterval(load, 3000);
   </script>
