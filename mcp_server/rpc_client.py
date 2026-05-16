@@ -12,6 +12,7 @@ OFFLINE_GUIDANCE = (
     "Start it with: bash pi_lite_start.sh --root <target-repo>"
 )
 
+
 class RpcClient:
     def __init__(self, socket_path: str = "/tmp/pi_lite_xray.sock"):
         self.socket_path = socket_path
@@ -35,10 +36,10 @@ class RpcClient:
                 raw_len = await self.reader.readexactly(4)
                 msg_len = int.from_bytes(raw_len, "big")
                 data = await self.reader.readexactly(msg_len)
-                
+
                 response = json.loads(data)
                 resp_id = response.get("id")
-                
+
                 if resp_id is not None and resp_id in self._futures:
                     fut = self._futures.pop(resp_id)
                     if not fut.done():
@@ -58,38 +59,48 @@ class RpcClient:
         async with self._lock:
             if self._connected:
                 return
-            
-            logger.info(f"Connecting to substrate at {self.socket_path}...")
-            try:
-                self.reader, self.writer = await asyncio.wait_for(
-                    asyncio.open_unix_connection(self.socket_path),
-                    timeout=2.0
-                )
-                self._connected = True
-                self._reader_task = asyncio.create_task(self._read_loop())
-                logger.info(f"Connected to substrate at {self.socket_path}")
-            except Exception as e:
-                logger.error(f"Failed to connect to RPC: {e}")
-                raise self._offline_error(e)
+
+            last_error: Exception | None = None
+            for attempt in range(1, 11):
+                logger.info(f"Connecting to substrate at {self.socket_path} (attempt {attempt}/10)...")
+                try:
+                    self.reader, self.writer = await asyncio.wait_for(
+                        asyncio.open_unix_connection(self.socket_path),
+                        timeout=2.0,
+                    )
+                    self._connected = True
+                    self._reader_task = asyncio.create_task(self._read_loop())
+                    logger.info(f"Connected to substrate at {self.socket_path}")
+                    return
+                except Exception as e:
+                    last_error = e
+                    self.reader = None
+                    self.writer = None
+                    self._connected = False
+                    await asyncio.sleep(0.5)
+
+            logger.error(f"Failed to connect to RPC after retries: {last_error}")
+            raise self._offline_error(last_error)
 
     async def call(self, method: str, params: dict = None, timeout: float = 10.0) -> Any:
         if not self._connected:
             await self.connect()
-            
+
         async with self._lock:
             if not self._connected or not self.writer:
                 raise self._offline_error()
 
             self._req_counter += 1
             req_id = self._req_counter
-            
+
             fut = asyncio.get_running_loop().create_future()
             self._futures[req_id] = fut
-            
+
             payload = json.dumps({
+                "jsonrpc": "2.0",
                 "id": req_id,
                 "method": method,
-                "params": params or {}
+                "params": params or {},
             }).encode("utf-8")
 
             try:
@@ -99,7 +110,7 @@ class RpcClient:
                 self._futures.pop(req_id, None)
                 self._connected = False
                 raise self._offline_error(e)
-        
+
         try:
             response = await asyncio.wait_for(fut, timeout=timeout)
             if response.get("status") == "error":
