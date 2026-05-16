@@ -54,6 +54,7 @@ EMPTY_TOPOLOGY = {
     "deployments": [],
     "api_schemas": [],
     "route_schemas": [],
+    "websocket_messages": [],
     "files_scanned": 0,
     "truncated": False,
 }
@@ -423,6 +424,7 @@ def summarize_route_links(topo):
         "http_routes": len(http_routes),
         "api_schemas": topo.get("api_schemas", []),
         "route_schemas": topo.get("route_schemas", []),
+        "websocket_messages": topo.get("websocket_messages", []),
         "route_links": len(route_links),
         "websocket_links": len(websocket_links),
         "methods": dict(sorted(methods.items())),
