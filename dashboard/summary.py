@@ -56,6 +56,7 @@ EMPTY_TOPOLOGY = {
     "route_schemas": [],
     "websocket_messages": [],
     "file_facts": [],
+    "file_facts_count": 0,
     "files_scanned": 0,
     "truncated": False,
 }
@@ -274,23 +275,18 @@ def summarize_tools(rows):
     used = Counter()
     edits = Counter()
     latencies = defaultdict(list)
-
     previous = None
 
     for row in rows:
         tool = str(row.get("tool") or row.get("name") or "unknown")
         calls[tool] += 1
-
         if row.get("success") is False or row.get("error"):
             failures[tool] += 1
-
         if isinstance(row.get("latency_ms"), (int, float)):
             latencies[tool].append(float(row["latency_ms"]))
-
         if previous == tool and tool != "record_outcome":
             retries[tool] += 1
         previous = tool
-
         if row.get("abandoned"):
             abandoned[tool] += 1
         if row.get("used_by_agent") or row.get("used_in_final_answer"):
@@ -300,14 +296,12 @@ def summarize_tools(rows):
 
     result = []
     all_latencies = []
-
     for tool in sorted(calls):
         vals = latencies[tool]
         all_latencies.extend(vals)
         avg = statistics.mean(vals) if vals else 0.0
         count = calls[tool]
         latency_budget_ms = latency_threshold_for(tool)
-
         result.append({
             "tool": tool,
             "calls": count,
@@ -339,13 +333,11 @@ def summarize_tools(rows):
 def summarize_tasks(rows, outcomes):
     task_ids = set()
     pi_lite_task_ids = set()
-    
     for r in rows:
         tid = r.get("task_id")
         if tid:
             task_ids.add(tid)
             pi_lite_task_ids.add(tid)
-            
     for o in outcomes:
         tid = o.get("task_id")
         if tid:
@@ -353,11 +345,9 @@ def summarize_tasks(rows, outcomes):
 
     total_tasks = len(task_ids)
     tasks_using_pi_lite = len(pi_lite_task_ids)
-    
     tasks_followed_by_edit = set()
     tasks_followed_by_commit = set()
     tasks_abandoned = set()
-    
     for o in outcomes:
         tid = o.get("task_id")
         if not tid:
@@ -376,11 +366,10 @@ def summarize_tasks(rows, outcomes):
         tool = r.get("tool")
         if tid and tool:
             tool_use_per_task[tool].add(tid)
-            
     top_tools = sorted(
         [{"tool": t, "tasks": len(tasks)} for t, tasks in tool_use_per_task.items()],
         key=lambda x: x["tasks"],
-        reverse=True
+        reverse=True,
     )
 
     return {
@@ -393,6 +382,15 @@ def summarize_tasks(rows, outcomes):
         "tasks_abandoned_after_pi_lite": len(tasks_abandoned),
         "top_tools_by_task": top_tools[:5],
     }
+
+
+def file_facts_count(topo):
+    if not isinstance(topo, dict):
+        return 0
+    facts = topo.get("file_facts")
+    if isinstance(facts, list):
+        return len(facts)
+    return int(topo.get("file_facts_count") or 0)
 
 
 def summarize_route_links(topo):
@@ -431,7 +429,7 @@ def summarize_route_links(topo):
         "methods": dict(sorted(methods.items())),
         "top_client_services": [{"service": service, "calls": count} for service, count in clients.most_common(5)],
         "top_server_services": [{"service": service, "links": count} for service, count in servers.most_common(5)],
-        "file_facts": len(topo.get("file_facts", [])) if isinstance(topo, dict) else 0,
+        "file_facts": file_facts_count(topo),
         "examples": examples,
     }
 
@@ -463,19 +461,73 @@ def build_provenance(rows, outcomes, sources, outcome_sources, reports):
     }
 
 
-def topology_from_reports(reports):
+def prune_topology_payload(topology, include_file_facts=False):
+    if not isinstance(topology, dict):
+        return dict(EMPTY_TOPOLOGY)
+    pruned = dict(topology)
+    count = file_facts_count(pruned)
+    pruned["file_facts_count"] = count
+    if not include_file_facts:
+        pruned.pop("file_facts", None)
+    return pruned
+
+
+def prune_reports_payload(reports, include_file_facts=False):
+    pruned = {}
+    for name, value in reports.items():
+        if isinstance(value, dict):
+            copy = dict(value)
+            if isinstance(copy.get("topology"), dict):
+                copy["topology"] = prune_topology_payload(copy["topology"], include_file_facts=include_file_facts)
+            pruned[name] = copy
+        else:
+            pruned[name] = value
+    return pruned
+
+
+def topology_from_reports(reports, include_file_facts=False):
     status = reports.get("status")
     if isinstance(status, dict) and isinstance(status.get("topology"), dict):
         topology = dict(EMPTY_TOPOLOGY)
         topology.update(status["topology"])
-        return topology
-    return dict(EMPTY_TOPOLOGY)
+        return prune_topology_payload(topology, include_file_facts=include_file_facts)
+    return prune_topology_payload(dict(EMPTY_TOPOLOGY), include_file_facts=include_file_facts)
 
 
-def build_summary():
+def filter_file_facts(facts, service=None, file=None):
+    if not isinstance(facts, list):
+        return []
+    service_q = str(service).lower() if service else None
+    file_q = str(file).lower() if file else None
+    out = []
+    for fact in facts:
+        if not isinstance(fact, dict):
+            continue
+        if service_q and service_q not in str(fact.get("service", "")).lower():
+            continue
+        if file_q and file_q not in str(fact.get("file", "")).lower():
+            continue
+        out.append(fact)
+    return out
+
+
+def build_file_facts(service=None, file=None):
+    reports = {name: first_json(paths) for name, paths in REPORTS.items()}
+    topology = topology_from_reports(reports, include_file_facts=True)
+    facts = filter_file_facts(topology.get("file_facts", []), service=service, file=file)
+    return {
+        "root": str(ROOT),
+        "count": len(facts),
+        "total_file_facts": file_facts_count(topology),
+        "service": service,
+        "file": file,
+        "file_facts": facts,
+    }
+
+
+def build_summary(include_file_facts=False):
     rows = []
     sources = []
-
     for path in get_telemetry_logs():
         data = read_jsonl(path)
         if data:
@@ -483,14 +535,14 @@ def build_summary():
             sources.append(str(path))
 
     outcomes, outcome_sources = load_outcomes()
-    reports = {name: first_json(paths) for name, paths in REPORTS.items()}
+    raw_reports = {name: first_json(paths) for name, paths in REPORTS.items()}
+    reports = prune_reports_payload(raw_reports, include_file_facts=include_file_facts)
     rows, outcome_counts = correlate_outcomes(rows, outcomes)
     tools = summarize_tools(rows)
     provenance = build_provenance(rows, outcomes, sources, outcome_sources, reports)
-    topology = topology_from_reports(reports)
+    topology = topology_from_reports(raw_reports, include_file_facts=include_file_facts)
 
     warnings = []
-
     if not sources:
         warnings.append("No MCP tool logs found. Pi Lite usage logging may not be enabled.")
     if tools["total_calls"] == 0:
@@ -499,12 +551,11 @@ def build_summary():
         warnings.append("No agent outcome logs found. Tool usefulness is based on usage only, not edit/abandonment outcomes.")
     if provenance["mock_or_seeded_signals"]:
         warnings.append("Telemetry may include seeded/mock/test data: " + "; ".join(provenance["mock_or_seeded_signals"]))
-
     for tool in tools["tools"]:
         if tool["effectiveness_signal"].startswith("needs attention"):
             warnings.append(f"{tool['tool']}: {tool['effectiveness_signal']}")
 
-    status_report = reports.get("status")
+    status_report = raw_reports.get("status")
     context = status_report.get("context") if isinstance(status_report, dict) else None
     if not context and rows:
         for r in reversed(rows):
@@ -527,6 +578,11 @@ def build_summary():
         "recent": rows[-100:],
         "recent_outcomes": outcomes[-100:],
         "warnings": warnings,
+        "payload_control": {
+            "file_facts_included": bool(include_file_facts),
+            "file_facts_count": file_facts_count(topology),
+            "file_facts_endpoint": "/api/file-facts",
+        },
     }
 
 
