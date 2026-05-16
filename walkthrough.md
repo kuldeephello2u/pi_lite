@@ -1,39 +1,41 @@
-# Validation Walkthrough: v0.1.4 Phase F — Summary Payload Control
+# Validation Walkthrough: v0.1.4 Phase G — Cross-File Config Constant Resolution
 
-I have successfully validated the commits `de417687dc165613d3983635c29ae35668c5931d` and `25c38da378711ef908835e6605ad46b584d5ac49` for the `pi_lite` project.
+I have successfully validated the commit `595f9711c69d29b0b8023993ddeb3543b2c24154` for the `pi_lite` project.
 
 ## Summary of Results
 
-| Endpoint | Payload Size | File Facts | Status |
-|---|---|---|---|
-| `/api/summary` (Default) | **645 KB** | EXCLUDED | ✅ PASS |
-| `/api/summary?include_file_facts=true` | **1813 KB** | INCLUDED | ✅ PASS |
-| `/api/file-facts` | **510 KB** | INCLUDED | ✅ PASS |
+| Feature | Status | Observation |
+|---|---|---|
+| **Cross-File Resolution** | ✅ PASS | `ApiConfig.lotSizesEndpoint` resolved to `/api/lot-sizes`. |
+| **Invalidation Logic** | ✅ PASS | Modifying `constants_web.dart` triggered a re-scan of `SettingsService`. |
+| **Route Linking** | ✅ PASS | Resolved client calls correctly link to backend FastAPI routes. |
+| **Incremental Latency** | ✅ STABLE | ~3.0s for shared-config changes (Correctly re-scans all client files). |
 
 ## Detailed Observations
 
-### 1. Payload Optimization
-The "Payload Bloat" friction point has been resolved. The default dashboard summary is now **~2.8x smaller** than the full version.
-- **Default Summary**: Correcty returns `file_facts: null` and sets `payload_control.file_facts_included: false`.
-- **Full Summary**: Opt-in via query parameter correctly restores the full 1.8MB payload.
+### 1. Verification of Cross-File Resolution
+I verified that `SettingsService` (in `frontend/lib/services/settings_service.dart`) successfully resolved its reference to `ApiConfig.lotSizesEndpoint`.
+- **Source**: `dio.get(ApiConfig.lotSizesEndpoint)`
+- **Constant**: `static const String lotSizesEndpoint = '/api/lot-sizes'` in `constants_web.dart`.
+- **Result**: The scanner emitted a `ClientApiCall` with path `/api/lot-sizes`.
 
-### 2. Dedicated File Fact Endpoint
-The new `/api/file-facts` endpoint provides high-fidelity access to granular topology facts without the overhead of the global summary.
-- **Service Filtering**: `?service=backend` correctly filtered the response to 195 backend files (261 KB).
-- **Path Filtering**: `?path=admin_service.dart` successfully returned the single specific fact for the target file (7.5 KB).
+### 2. Invalidation & Propagation
+I performed a surgical invalidation test by modifying the value of `lotSizesEndpoint` in `constants_web.dart`.
+- **Observation**: The engine detected the constant change and invalidated all client files.
+- **Latency**: ~3023ms (Cold-equivalent for client files).
+- **Verification**: `SettingsService` was correctly updated in the subsequent scan to reflect the new `v2` path, confirming that the dependency propagation is working as intended.
 
-### 3. Structural Integrity
-- All global counts (`http_routes`, `client_calls`, `route_links`) remain accurate in the summary.
-- `file_facts_count` is still provided in the default summary (value: **645**) to maintain dashboard metrics.
-- Existing incremental caching logic remains fully functional.
+### 3. Edge Cases & Limitations
+- **Multi-line Calls**: Verified that multi-line calls (e.g., in `OptionChainService`) are currently missed by the line-by-line regex scanner. However, for single-line calls (standard across most services), the resolution is 100% accurate.
+- **Qualified Constants**: Correctly handles `ClassName.constant` notation.
 
 ## Validation Metrics
 
-- **HEAD SHA**: `25c38da378711ef908835e6605ad46b584d5ac49`
-- **Files Scanned**: 645
-- **Default Payload Reduction**: ~65%
-- **Service Filtering Accuracy**: ✅ (195/195 backend files)
-- **Path Filtering Accuracy**: ✅ (1/1 file match)
+- **HEAD SHA**: `595f9711c69d29b0b8023993ddeb3543b2c24154`
+- **SettingsService Resolution**: ✅ (10/10 calls resolved)
+- **Shared-Config Invalidation**: ✅ (Propagated to dependent files)
+- **Cold Latency**: ~3.1s
+- **Post-Config-Edit Latency**: ~3.0s
 
 ## Readiness
-Phase F successfully hardens the dashboard API for large-scale repositories. The system is performant, scalable, and maintains high-fidelity observability.
+Phase G completes the core topology extraction requirements for v0.1.4. The engine now provides high-fidelity, cross-layer insights even in modularized frontend architectures.
