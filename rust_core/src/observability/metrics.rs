@@ -1,6 +1,6 @@
+use once_cell::sync::Lazy;
 use serde::Serialize;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use once_cell::sync::Lazy;
 
 pub struct EngineMetrics {
     pub symbols_processed: AtomicU64,
@@ -9,13 +9,11 @@ pub struct EngineMetrics {
     pub query_count: AtomicU64,
 }
 
-pub static METRICS: Lazy<EngineMetrics> = Lazy::new(|| {
-    EngineMetrics {
-        symbols_processed: AtomicU64::new(0),
-        nodes_count: AtomicU32::new(0),
-        edges_count: AtomicU32::new(0),
-        query_count: AtomicU64::new(0),
-    }
+pub static METRICS: Lazy<EngineMetrics> = Lazy::new(|| EngineMetrics {
+    symbols_processed: AtomicU64::new(0),
+    nodes_count: AtomicU32::new(0),
+    edges_count: AtomicU32::new(0),
+    query_count: AtomicU64::new(0),
 });
 
 impl EngineMetrics {
@@ -43,14 +41,14 @@ pub fn get_snapshot() -> MetricsSnapshot {
                 let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
                 let page_size = if page_size == 0 { 4096 } else { page_size };
                 rss_mb = (pages * page_size) / 1024 / 1024;
-                
+
                 if rss_mb == 0 && pages > 0 {
                     rss_mb = 1;
                 }
             }
         }
     }
-    
+
     println!("DEBUG: RSS pages = {}, RSS MB = {}", pages_found, rss_mb);
     MetricsSnapshot {
         symbols_processed: METRICS.symbols_processed.load(Ordering::Relaxed),

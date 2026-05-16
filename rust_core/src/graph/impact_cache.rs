@@ -64,7 +64,13 @@ impl<T: Clone> ImpactCache<T> {
         if !self.entries.contains_key(&key) {
             self.order.push_back(key.clone());
         }
-        self.entries.insert(key, ImpactCacheEntry { value, touched_symbols });
+        self.entries.insert(
+            key,
+            ImpactCacheEntry {
+                value,
+                touched_symbols,
+            },
+        );
         self.enforce_limit();
     }
 
@@ -72,9 +78,15 @@ impl<T: Clone> ImpactCache<T> {
         if symbols.is_empty() {
             return;
         }
-        let remove: Vec<_> = self.entries
+        let remove: Vec<_> = self
+            .entries
             .iter()
-            .filter(|(_, entry)| entry.touched_symbols.iter().any(|s| symbols.binary_search(s).is_ok() || symbols.contains(s)))
+            .filter(|(_, entry)| {
+                entry
+                    .touched_symbols
+                    .iter()
+                    .any(|s| symbols.binary_search(s).is_ok() || symbols.contains(s))
+            })
             .map(|(key, _)| key.clone())
             .collect();
         for key in remove {

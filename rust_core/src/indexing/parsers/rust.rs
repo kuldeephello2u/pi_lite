@@ -1,8 +1,8 @@
-use crate::indexing::parsers::{AdapterCapabilities, LanguageAdapter};
 use crate::ast_utils::get_node_text;
+use crate::indexing::parsers::{AdapterCapabilities, LanguageAdapter};
 use pi_shared::{
-    Call, CalleeRef, Contract, ContractId, ContractScope, Direction, Protocol, 
-    Cardinality, Channel, SchemaSource, InternalIRNode, Range, Symbol, SymbolKind, AuthorityState,
+    AuthorityState, Call, CalleeRef, Cardinality, Channel, Contract, ContractId, ContractScope,
+    Direction, InternalIRNode, Protocol, Range, SchemaSource, Symbol, SymbolKind,
     VerificationState,
 };
 use tree_sitter::{Language, Query, QueryCursor, Tree};
@@ -126,12 +126,24 @@ impl LanguageAdapter for RustAdapter {
                 let mut fn_name = String::new();
                 let mut range = Range { start: 0, end: 0 };
 
-                let fn_node = m.captures.iter().find(|c| query.capture_names()[c.index as usize] == "fn_node").map(|c| c.node);
-                let call_node = m.captures.iter().find(|c| query.capture_names()[c.index as usize] == "call").map(|c| c.node);
+                let fn_node = m
+                    .captures
+                    .iter()
+                    .find(|c| query.capture_names()[c.index as usize] == "fn_node")
+                    .map(|c| c.node);
+                let call_node = m
+                    .captures
+                    .iter()
+                    .find(|c| query.capture_names()[c.index as usize] == "call")
+                    .map(|c| c.node);
 
                 if let (Some(f), Some(c)) = (fn_node, call_node) {
                     let full_fn_path = get_node_text(f, src).to_string();
-                    fn_name = full_fn_path.split("::").last().unwrap_or(&full_fn_path).to_string();
+                    fn_name = full_fn_path
+                        .split("::")
+                        .last()
+                        .unwrap_or(&full_fn_path)
+                        .to_string();
                     range = Range {
                         start: c.start_byte(),
                         end: c.end_byte(),
@@ -145,7 +157,8 @@ impl LanguageAdapter for RustAdapter {
                             // Find the name node or type node
                             let mut tc = parent.walk();
                             for child in parent.children(&mut tc) {
-                                if child.kind() == "identifier" || child.kind() == "type_identifier" {
+                                if child.kind() == "identifier" || child.kind() == "type_identifier"
+                                {
                                     caller_name = get_node_text(child, src).to_string();
                                     break;
                                 }
@@ -155,7 +168,7 @@ impl LanguageAdapter for RustAdapter {
                         current = parent;
                     }
                 }
-                
+
                 let mut module_path = file.replace("/", "::").replace(".rs", "");
                 if module_path.starts_with("::") {
                     module_path = module_path[2..].to_string();
@@ -233,7 +246,12 @@ impl LanguageAdapter for RustAdapter {
         contracts
     }
 
-    fn extract_trait_implementations(&self, tree: &Tree, src: &str, _file: &str) -> Vec<(String, String)> {
+    fn extract_trait_implementations(
+        &self,
+        tree: &Tree,
+        src: &str,
+        _file: &str,
+    ) -> Vec<(String, String)> {
         let mut impls = Vec::new();
         let query_str = r#"
             (impl_item 

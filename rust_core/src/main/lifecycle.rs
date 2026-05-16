@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use tokio::signal;
 
 pub async fn shutdown_signal(tx: tokio::sync::watch::Sender<bool>, shutting_down: Arc<AtomicBool>) {

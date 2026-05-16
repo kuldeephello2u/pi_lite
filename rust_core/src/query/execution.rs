@@ -1,7 +1,7 @@
-use std::collections::{HashSet, VecDeque};
+use crate::graph::{EdgeKind, GraphEngine, Stopwatch};
 use petgraph::visit::EdgeRef;
 use petgraph::Direction;
-use crate::graph::{GraphEngine, EdgeKind, Stopwatch};
+use std::collections::{HashSet, VecDeque};
 
 impl GraphEngine {
     pub fn get_neighbors(
@@ -28,7 +28,11 @@ impl GraphEngine {
             .collect()
     }
 
-    pub fn get_trace_readonly(&self, symbol_id: String, budget: &crate::query::query_budget::QueryBudget) -> Vec<String> {
+    pub fn get_trace_readonly(
+        &self,
+        symbol_id: String,
+        budget: &crate::query::query_budget::QueryBudget,
+    ) -> Vec<String> {
         let sw = Stopwatch::start();
         let mut trace = Vec::new();
         let mut queue = VecDeque::new();
@@ -57,7 +61,11 @@ impl GraphEngine {
         trace
     }
 
-    pub fn get_trace(&mut self, symbol_id: String, budget: &crate::query::query_budget::QueryBudget) -> Vec<String> {
+    pub fn get_trace(
+        &mut self,
+        symbol_id: String,
+        budget: &crate::query::query_budget::QueryBudget,
+    ) -> Vec<String> {
         let sw = Stopwatch::start();
         self.telemetry.query.trace_dependencies_calls += 1;
         let trace = self.get_trace_readonly(symbol_id, budget);

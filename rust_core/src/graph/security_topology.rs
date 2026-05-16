@@ -46,30 +46,49 @@ pub struct SecurityReport {
 }
 
 impl SecurityTopology {
-    pub fn register_node(&mut self, symbol: impl Into<String>, kind: SecurityNodeKind, label: impl Into<String>) {
+    pub fn register_node(
+        &mut self,
+        symbol: impl Into<String>,
+        kind: SecurityNodeKind,
+        label: impl Into<String>,
+    ) {
         let symbol = symbol.into();
-        self.nodes.insert(symbol.clone(), SecurityNode {
-            symbol,
-            kind,
-            label: label.into(),
-        });
+        self.nodes.insert(
+            symbol.clone(),
+            SecurityNode {
+                symbol,
+                kind,
+                label: label.into(),
+            },
+        );
     }
 
     pub fn register_flow_edge(&mut self, from: impl Into<String>, to: impl Into<String>) {
         self.edges.entry(from.into()).or_default().insert(to.into());
     }
 
-    pub fn register_boundary_member(&mut self, boundary: impl Into<String>, symbol: impl Into<String>) {
-        self.boundaries.entry(boundary.into()).or_default().insert(symbol.into());
+    pub fn register_boundary_member(
+        &mut self,
+        boundary: impl Into<String>,
+        symbol: impl Into<String>,
+    ) {
+        self.boundaries
+            .entry(boundary.into())
+            .or_default()
+            .insert(symbol.into());
     }
 
     pub fn trace_flows(&self, max_depth: usize, max_paths: usize) -> SecurityReport {
         let mut report = SecurityReport::default();
-        let sources: Vec<_> = self.nodes.values()
+        let sources: Vec<_> = self
+            .nodes
+            .values()
             .filter(|n| n.kind == SecurityNodeKind::Source)
             .map(|n| n.symbol.clone())
             .collect();
-        let sinks: BTreeSet<_> = self.nodes.values()
+        let sinks: BTreeSet<_> = self
+            .nodes
+            .values()
             .filter(|n| n.kind == SecurityNodeKind::Sink)
             .map(|n| n.symbol.clone())
             .collect();

@@ -1,7 +1,7 @@
-use serde::{Deserialize, Serialize};
-use std::process::Command;
-use std::path::Path;
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::process::Command;
 use uuid::Uuid;
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -22,10 +22,10 @@ impl TelemetryContext {
             .and_then(|s| s.to_str())
             .unwrap_or("unknown-project")
             .to_string();
-        
+
         let git_branch = Self::run_git(&repo_root, &["rev-parse", "--abbrev-ref", "HEAD"]);
         let git_commit = Self::run_git(&repo_root, &["rev-parse", "HEAD"]);
-        
+
         Self {
             project_name,
             repo_root,
@@ -41,7 +41,7 @@ impl TelemetryContext {
             .args(&["rev-parse", "--show-toplevel"])
             .current_dir(hint)
             .output();
-        
+
         match output {
             Ok(out) if out.status.success() => {
                 String::from_utf8_lossy(&out.stdout).trim().to_string()
@@ -51,11 +51,8 @@ impl TelemetryContext {
     }
 
     fn run_git(dir: &str, args: &[&str]) -> String {
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .output();
-        
+        let output = Command::new("git").args(args).current_dir(dir).output();
+
         match output {
             Ok(out) if out.status.success() => {
                 String::from_utf8_lossy(&out.stdout).trim().to_string()

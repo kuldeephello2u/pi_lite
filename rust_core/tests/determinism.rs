@@ -30,7 +30,14 @@ fn trace_order_is_stable_for_same_graph_and_budget() {
     let second = engine.get_trace_readonly("svc.a".to_string(), &budget);
 
     assert_eq!(first, second);
-    assert_eq!(first, vec!["svc.a".to_string(), "svc.b".to_string(), "svc.c".to_string()]);
+    assert_eq!(
+        first,
+        vec![
+            "svc.a".to_string(),
+            "svc.b".to_string(),
+            "svc.c".to_string()
+        ]
+    );
 }
 
 #[test]
@@ -52,7 +59,9 @@ fn inspect_file_readonly_is_repeatable() {
 
     let mut engine = GraphEngine::new(temp.path().to_path_buf(), temp.path().to_path_buf());
     let file_key = GraphEngine::canonical_file_key(&file);
-    engine.file_symbols.insert(file_key, vec!["svc.a".to_string()]);
+    engine
+        .file_symbols
+        .insert(file_key, vec!["svc.a".to_string()]);
 
     let a = engine.get_or_create_node("svc.a");
     let b = engine.get_or_create_node("svc.b");
@@ -75,10 +84,14 @@ fn impact_analysis_includes_transitive_dependents_with_stable_order() {
 
     assert_eq!(first, second);
     assert_eq!(first.symbol_id, "svc.c");
-    assert_eq!(first.impacted_nodes.iter().map(|n| (&n.symbol, n.distance)).collect::<Vec<_>>(), vec![
-        (&"svc.b".to_string(), 1),
-        (&"svc.a".to_string(), 2),
-    ]);
+    assert_eq!(
+        first
+            .impacted_nodes
+            .iter()
+            .map(|n| (&n.symbol, n.distance))
+            .collect::<Vec<_>>(),
+        vec![(&"svc.b".to_string(), 1), (&"svc.a".to_string(), 2),]
+    );
     assert!(first.risk_score > 0.0);
 }
 
@@ -89,6 +102,20 @@ fn impact_analysis_respects_depth_budget() {
     let shallow = engine.analyze_impact_deterministic("svc.c", 1);
     let deeper = engine.analyze_impact_deterministic("svc.c", 3);
 
-    assert_eq!(shallow.impacted_nodes.iter().map(|n| n.symbol.clone()).collect::<Vec<_>>(), vec!["svc.b".to_string()]);
-    assert_eq!(deeper.impacted_nodes.iter().map(|n| n.symbol.clone()).collect::<Vec<_>>(), vec!["svc.b".to_string(), "svc.a".to_string()]);
+    assert_eq!(
+        shallow
+            .impacted_nodes
+            .iter()
+            .map(|n| n.symbol.clone())
+            .collect::<Vec<_>>(),
+        vec!["svc.b".to_string()]
+    );
+    assert_eq!(
+        deeper
+            .impacted_nodes
+            .iter()
+            .map(|n| n.symbol.clone())
+            .collect::<Vec<_>>(),
+        vec!["svc.b".to_string(), "svc.a".to_string()]
+    );
 }

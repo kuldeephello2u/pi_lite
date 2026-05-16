@@ -1,15 +1,15 @@
+use crate::graph::impact_cache::ImpactCache;
+use crate::graph::invalidation::InvalidationState;
+use crate::graph::security_topology::SecurityTopology;
+use crate::graph::telemetry::TelemetrySnapshot;
+use crate::graph::{SymbolId, SymbolTable};
+use crate::traversal::impact::ImpactResult;
+use petgraph::stable_graph::{NodeIndex, StableGraph};
+use petgraph::visit::EdgeRef;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use petgraph::stable_graph::{StableGraph, NodeIndex};
-use petgraph::visit::EdgeRef;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use crate::graph::{SymbolId, SymbolTable};
-use crate::graph::invalidation::InvalidationState;
-use crate::graph::impact_cache::ImpactCache;
-use crate::traversal::impact::ImpactResult;
-use crate::graph::telemetry::TelemetrySnapshot;
-use crate::graph::security_topology::SecurityTopology;
 
 pub const GRAPH_SCHEMA_VERSION: u32 = 3;
 pub const PARSER_ADAPTER_VERSION: u32 = 1;
@@ -120,15 +120,25 @@ impl GraphEngine {
 
     pub fn should_index(path: &Path) -> bool {
         let s = path.to_string_lossy();
-        if s.contains("/.git/") || s.contains("/target/") ||
-           s.contains("/node_modules/") || s.contains("/.pi_lite/") ||
-           s.contains("/venv/") || s.contains("/.venv/") ||
-           s.contains("/__pycache__/") || s.contains("/dist/") ||
-           s.contains("/build/") || s.contains("/.pytest_cache/") ||
-           s.contains("/tmp/") || s.contains("/logs/") {
+        if s.contains("/.git/")
+            || s.contains("/target/")
+            || s.contains("/node_modules/")
+            || s.contains("/.pi_lite/")
+            || s.contains("/venv/")
+            || s.contains("/.venv/")
+            || s.contains("/__pycache__/")
+            || s.contains("/dist/")
+            || s.contains("/build/")
+            || s.contains("/.pytest_cache/")
+            || s.contains("/tmp/")
+            || s.contains("/logs/")
+        {
             return false;
         }
-        matches!(path.extension().and_then(|e| e.to_str()), Some("rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "go" | "dart"))
+        matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "go" | "dart")
+        )
     }
 
     pub fn new(root: PathBuf, data_dir: PathBuf) -> Self {
@@ -180,10 +190,16 @@ impl GraphEngine {
 
     pub fn restore_from_envelope(&mut self, envelope: GraphSnapshotEnvelope) -> Result<(), String> {
         if envelope.graph_schema_version != GRAPH_SCHEMA_VERSION {
-            return Err(format!("snapshot graph schema version mismatch: found {}, expected {}", envelope.graph_schema_version, GRAPH_SCHEMA_VERSION));
+            return Err(format!(
+                "snapshot graph schema version mismatch: found {}, expected {}",
+                envelope.graph_schema_version, GRAPH_SCHEMA_VERSION
+            ));
         }
         if envelope.parser_adapter_version != PARSER_ADAPTER_VERSION {
-            return Err(format!("snapshot parser adapter version mismatch: found {}, expected {}", envelope.parser_adapter_version, PARSER_ADAPTER_VERSION));
+            return Err(format!(
+                "snapshot parser adapter version mismatch: found {}, expected {}",
+                envelope.parser_adapter_version, PARSER_ADAPTER_VERSION
+            ));
         }
         self.graph = envelope.graph;
         self.index = envelope.index;
@@ -217,14 +233,15 @@ impl GraphEngine {
     }
 
     pub fn add_edge_dedup(&mut self, from: NodeIndex, to: NodeIndex, metadata: EdgeMetadata) {
-        let exists = self.graph
+        let exists = self
+            .graph
             .edges_connecting(from, to)
             .any(|edge| edge.weight().kind == metadata.kind);
         if !exists {
             self.graph.add_edge(from, to, metadata.clone());
             self.graph_version += 1;
             self.telemetry.indexing.indexed_edges += 1;
-            
+
             if metadata.kind == EdgeKind::Call {
                 if let (Some(f), Some(t)) = (self.resolve_node(from), self.resolve_node(to)) {
                     self.security.register_flow_edge(f, t);
@@ -233,18 +250,31 @@ impl GraphEngine {
         }
     }
 
-    pub fn node_count(&self) -> usize { self.graph.node_count() }
-    pub fn get_edge_count(&self) -> usize { self.graph.edge_count() }
-    pub fn symbol_table_len(&self) -> usize { self.symbol_table.len() }
+    pub fn node_count(&self) -> usize {
+        self.graph.node_count()
+    }
+    pub fn get_edge_count(&self) -> usize {
+        self.graph.edge_count()
+    }
+    pub fn symbol_table_len(&self) -> usize {
+        self.symbol_table.len()
+    }
 
     pub fn inspect_file_readonly(&self, file_path: &str) -> serde_json::Value {
         let file_key = Self::canonical_file_key(Path::new(file_path));
-        let symbol_ids = self.file_symbols.get(&file_key).cloned().unwrap_or_default();
+        let symbol_ids = self
+            .file_symbols
+            .get(&file_key)
+            .cloned()
+            .unwrap_or_default();
         let mut outgoing_calls = Vec::new();
 
         for symbol_id in &symbol_ids {
             if let Some(node_idx) = self.index.get(symbol_id) {
-                for edge in self.graph.edges_directed(*node_idx, petgraph::Direction::Outgoing) {
+                for edge in self
+                    .graph
+                    .edges_directed(*node_idx, petgraph::Direction::Outgoing)
+                {
                     if edge.weight().kind == EdgeKind::Call {
                         if let Some(target_weight) = self.resolve_node(edge.target()) {
                             outgoing_calls.push(serde_json::json!({

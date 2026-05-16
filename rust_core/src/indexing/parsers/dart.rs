@@ -30,14 +30,23 @@ impl LanguageAdapter for DartAdapter {
     }
 
     fn capabilities(&self) -> AdapterCapabilities {
-        AdapterCapabilities { has_schema: false, has_contracts: false, has_calls: true }
+        AdapterCapabilities {
+            has_schema: false,
+            has_contracts: false,
+            has_calls: true,
+        }
     }
 
     fn extract_symbols(&self, _tree: &Tree, src: &str, file: &str) -> Vec<Symbol> {
         extract_dart_symbols(src, file)
     }
 
-    fn extract_chunks(&self, _tree: &Tree, _src: &str, _file: &str) -> Vec<crate::graph::SemanticChunk> {
+    fn extract_chunks(
+        &self,
+        _tree: &Tree,
+        _src: &str,
+        _file: &str,
+    ) -> Vec<crate::graph::SemanticChunk> {
         vec![]
     }
 
@@ -53,7 +62,12 @@ impl LanguageAdapter for DartAdapter {
         vec![]
     }
 
-    fn extract_trait_implementations(&self, _tree: &Tree, _src: &str, _file: &str) -> Vec<(String, String)> {
+    fn extract_trait_implementations(
+        &self,
+        _tree: &Tree,
+        _src: &str,
+        _file: &str,
+    ) -> Vec<(String, String)> {
         vec![]
     }
 }
@@ -65,18 +79,36 @@ fn extract_dart_symbols(src: &str, file: &str) -> Vec<Symbol> {
 
     for (line_no, line) in src.lines().enumerate() {
         let trimmed = strip_line_comment(line).trim().to_string();
-        if trimmed.is_empty() || trimmed.starts_with('@') || trimmed.starts_with("import ") || trimmed.starts_with("part ") {
+        if trimmed.is_empty()
+            || trimmed.starts_with('@')
+            || trimmed.starts_with("import ")
+            || trimmed.starts_with("part ")
+        {
             continue;
         }
 
         if let Some(name) = class_name(&trimmed) {
             current_class = Some(name.clone());
-            symbols.push(make_symbol(&module_path, &name, SymbolKind::Struct, file, line_no, None));
+            symbols.push(make_symbol(
+                &module_path,
+                &name,
+                SymbolKind::Struct,
+                file,
+                line_no,
+                None,
+            ));
             continue;
         }
 
         if let Some(name) = top_level_function_name(&trimmed) {
-            symbols.push(make_symbol(&module_path, &name, SymbolKind::Function, file, line_no, current_class.as_deref()));
+            symbols.push(make_symbol(
+                &module_path,
+                &name,
+                SymbolKind::Function,
+                file,
+                line_no,
+                current_class.as_deref(),
+            ));
         }
     }
 
@@ -116,7 +148,8 @@ fn extract_dart_calls(src: &str, file: &str) -> Vec<Call> {
     }
 
     calls.sort_by(|a, b| {
-        a.range.start
+        a.range
+            .start
             .cmp(&b.range.start)
             .then_with(|| a.callee.local_name.cmp(&b.callee.local_name))
     });
@@ -145,7 +178,14 @@ fn extract_dart_ir(src: &str, file: &str) -> Vec<InternalIRNode> {
     nodes
 }
 
-fn make_symbol(module_path: &str, name: &str, kind: SymbolKind, file: &str, line_no: usize, class: Option<&str>) -> Symbol {
+fn make_symbol(
+    module_path: &str,
+    name: &str,
+    kind: SymbolKind,
+    file: &str,
+    line_no: usize,
+    class: Option<&str>,
+) -> Symbol {
     let symbol_id = match class {
         Some(class) => format!("{}::{}::{}", module_path, class, name),
         None => format!("{}::{}", module_path, name),
@@ -170,7 +210,10 @@ fn module_path(file: &str) -> String {
 }
 
 fn line_range(line_no: usize) -> Range {
-    Range { start: line_no, end: line_no + 1 }
+    Range {
+        start: line_no,
+        end: line_no + 1,
+    }
 }
 
 fn strip_line_comment(line: &str) -> &str {
@@ -187,12 +230,21 @@ fn class_name(line: &str) -> Option<String> {
 }
 
 fn top_level_function_name(line: &str) -> Option<String> {
-    if !line.contains('(') || line.starts_with("if ") || line.starts_with("for ") || line.starts_with("while ") || line.starts_with("switch ") {
+    if !line.contains('(')
+        || line.starts_with("if ")
+        || line.starts_with("for ")
+        || line.starts_with("while ")
+        || line.starts_with("switch ")
+    {
         return None;
     }
     let before_paren = line.split_once('(')?.0.trim_end();
     let candidate = before_paren.split_whitespace().last()?;
-    if is_keyword(candidate) || candidate.is_empty() || candidate.contains('.') || candidate.contains('=') {
+    if is_keyword(candidate)
+        || candidate.is_empty()
+        || candidate.contains('.')
+        || candidate.contains('=')
+    {
         return None;
     }
     Some(candidate.trim_start_matches('_').to_string()).filter(|s| !s.is_empty())
@@ -209,7 +261,11 @@ fn call_names(line: &str) -> Vec<String> {
                 j -= 1;
             }
             let end = j;
-            while j > 0 && (bytes[j - 1].is_ascii_alphanumeric() || bytes[j - 1] == b'_' || bytes[j - 1] == b'.') {
+            while j > 0
+                && (bytes[j - 1].is_ascii_alphanumeric()
+                    || bytes[j - 1] == b'_'
+                    || bytes[j - 1] == b'.')
+            {
                 j -= 1;
             }
             if end > j {
@@ -241,7 +297,11 @@ fn identifier_prefix(text: &str) -> Option<String> {
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
         .collect::<String>();
-    if id.is_empty() { None } else { Some(id) }
+    if id.is_empty() {
+        None
+    } else {
+        Some(id)
+    }
 }
 
 fn first_quoted(line: &str) -> Option<String> {
@@ -261,7 +321,20 @@ fn first_quoted(line: &str) -> Option<String> {
 fn is_keyword(value: &str) -> bool {
     matches!(
         value,
-        "if" | "for" | "while" | "switch" | "catch" | "return" | "new" | "const" | "final" | "var" | "await" | "throw" | "assert" | "super" | "this"
+        "if" | "for"
+            | "while"
+            | "switch"
+            | "catch"
+            | "return"
+            | "new"
+            | "const"
+            | "final"
+            | "var"
+            | "await"
+            | "throw"
+            | "assert"
+            | "super"
+            | "this"
     )
 }
 
@@ -271,7 +344,9 @@ mod tests {
 
     fn dummy_tree() -> Tree {
         let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_javascript::language()).unwrap();
+        parser
+            .set_language(&tree_sitter_javascript::language())
+            .unwrap();
         parser.parse("class Placeholder {}", None).unwrap()
     }
 
@@ -295,9 +370,17 @@ class _OptionChainScreenState extends State<OptionChainScreen> {
   }
 }
 "#;
-        let symbols = adapter.extract_symbols(&tree, src, "flutter_app/lib/screens/option_chain_screen.dart");
-        assert!(symbols.iter().any(|s| s.name == "OptionChainScreen" && s.kind == SymbolKind::Struct));
-        assert!(symbols.iter().any(|s| s.name == "loadChain" && s.kind == SymbolKind::Function));
+        let symbols = adapter.extract_symbols(
+            &tree,
+            src,
+            "flutter_app/lib/screens/option_chain_screen.dart",
+        );
+        assert!(symbols
+            .iter()
+            .any(|s| s.name == "OptionChainScreen" && s.kind == SymbolKind::Struct));
+        assert!(symbols
+            .iter()
+            .any(|s| s.name == "loadChain" && s.kind == SymbolKind::Function));
     }
 
     #[test]
@@ -313,11 +396,18 @@ Future<void> refresh() async {
 }
 "#;
         let calls = adapter.extract_calls(&tree, src, "flutter_app/lib/services/option_api.dart");
-        assert!(calls.iter().any(|c| c.callee.local_name.as_deref() == Some("get")));
-        assert!(calls.iter().any(|c| c.callee.local_name.as_deref() == Some("parse")));
-        assert!(calls.iter().any(|c| c.callee.local_name.as_deref() == Some("notifyListeners")));
+        assert!(calls
+            .iter()
+            .any(|c| c.callee.local_name.as_deref() == Some("get")));
+        assert!(calls
+            .iter()
+            .any(|c| c.callee.local_name.as_deref() == Some("parse")));
+        assert!(calls
+            .iter()
+            .any(|c| c.callee.local_name.as_deref() == Some("notifyListeners")));
 
         let ir = adapter.extract_ir(&tree, src, "flutter_app/lib/services/option_api.dart");
-        assert!(ir.iter().any(|n| n.kind == "import" && n.metadata.get("target").map(String::as_str) == Some("package:http/http.dart")));
+        assert!(ir.iter().any(|n| n.kind == "import"
+            && n.metadata.get("target").map(String::as_str) == Some("package:http/http.dart")));
     }
 }

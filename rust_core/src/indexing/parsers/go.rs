@@ -1,5 +1,5 @@
-use crate::indexing::parsers::{AdapterCapabilities, LanguageAdapter};
 use crate::ast_utils::get_node_text;
+use crate::indexing::parsers::{AdapterCapabilities, LanguageAdapter};
 use pi_shared::{
     Call, CalleeRef, Contract, InternalIRNode, Range, Symbol, SymbolKind, VerificationState,
 };
@@ -122,12 +122,24 @@ impl LanguageAdapter for GoAdapter {
                 let mut fn_name = String::new();
                 let mut range = Range { start: 0, end: 0 };
 
-                let fn_node = m.captures.iter().find(|c| query.capture_names()[c.index as usize] == "fn_node").map(|c| c.node);
-                let call_node = m.captures.iter().find(|c| query.capture_names()[c.index as usize] == "call").map(|c| c.node);
+                let fn_node = m
+                    .captures
+                    .iter()
+                    .find(|c| query.capture_names()[c.index as usize] == "fn_node")
+                    .map(|c| c.node);
+                let call_node = m
+                    .captures
+                    .iter()
+                    .find(|c| query.capture_names()[c.index as usize] == "call")
+                    .map(|c| c.node);
 
                 if let (Some(f), Some(c)) = (fn_node, call_node) {
                     let full_fn_path = get_node_text(f, src).to_string();
-                    fn_name = full_fn_path.split(".").last().unwrap_or(&full_fn_path).to_string();
+                    fn_name = full_fn_path
+                        .split(".")
+                        .last()
+                        .unwrap_or(&full_fn_path)
+                        .to_string();
                     range = Range {
                         start: c.start_byte(),
                         end: c.end_byte(),
@@ -136,7 +148,13 @@ impl LanguageAdapter for GoAdapter {
 
                 if !fn_name.is_empty() {
                     calls.push(Call {
-                        caller: format!("{}.unknown", file.replace("/", ".").replace(".js", "").replace(".ts", "").replace(".go", "")),
+                        caller: format!(
+                            "{}.unknown",
+                            file.replace("/", ".")
+                                .replace(".js", "")
+                                .replace(".ts", "")
+                                .replace(".go", "")
+                        ),
                         caller_file: file.to_string(),
                         callee: CalleeRef::new(None, Some(fn_name), None, None, None),
                         range,
@@ -166,7 +184,12 @@ impl LanguageAdapter for GoAdapter {
         vec![]
     }
 
-    fn extract_trait_implementations(&self, _tree: &Tree, _src: &str, _file: &str) -> Vec<(String, String)> {
+    fn extract_trait_implementations(
+        &self,
+        _tree: &Tree,
+        _src: &str,
+        _file: &str,
+    ) -> Vec<(String, String)> {
         vec![]
     }
 }

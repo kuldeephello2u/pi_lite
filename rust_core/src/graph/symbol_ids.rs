@@ -11,10 +11,14 @@ pub struct SymbolTable {
 }
 
 impl SymbolTable {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     pub fn get_or_insert(&mut self, value: &str) -> SymbolId {
-        if let Some(id) = self.ids.get(value) { return *id; }
+        if let Some(id) = self.ids.get(value) {
+            return *id;
+        }
         let id = SymbolId(self.values.len() as u32);
         self.values.push(value.to_string());
         self.ids.insert(value.to_string(), id);
@@ -29,5 +33,7 @@ impl SymbolTable {
         self.ids.remove(value);
     }
 
-    pub fn len(&self) -> usize { self.values.len() }
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
 }

@@ -1,19 +1,19 @@
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::time::Duration;
-use tokio::sync::{broadcast, RwLock, Semaphore};
 use arc_swap::ArcSwap;
 use bytes::Bytes;
-use std::path::PathBuf;
 use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{broadcast, RwLock, Semaphore};
 
+mod lifecycle;
 mod lock;
 mod rpc;
-mod lifecycle;
 
 // Use the library crate types
-use pi_core_lite::types::*;
 use pi_core_lite::graph::GraphEngine;
+use pi_core_lite::types::*;
 use rpc::*;
 
 #[tokio::main]
@@ -23,13 +23,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .try_init();
 
     let args: Vec<String> = std::env::args().collect();
-    let data_dir = args.iter().position(|r| r == "--data-dir")
+    let data_dir = args
+        .iter()
+        .position(|r| r == "--data-dir")
         .and_then(|i| args.get(i + 1))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp/pi_lite"));
-    
+
     let _ = std::fs::create_dir_all(&data_dir);
-    
+
     let lock_path = data_dir.join("substrate.lock");
     let _lock = match lock::LockGuard::acquire(&lock_path.to_string_lossy()) {
         Ok(l) => l,
@@ -48,39 +50,67 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let shutting_down_arc = Arc::new(AtomicBool::new(false));
 
-    let rpc_path = args.iter().position(|r| r == "--socket")
+    let rpc_path = args
+        .iter()
+        .position(|r| r == "--socket")
         .and_then(|i| args.get(i + 1))
         .map(|s| s.as_str())
         .unwrap_or("/tmp/pi_lite_xray.sock");
 
-    if std::path::Path::new(rpc_path).exists() { let _ = std::fs::remove_file(rpc_path); }
+    if std::path::Path::new(rpc_path).exists() {
+        let _ = std::fs::remove_file(rpc_path);
+    }
 
     let rpc_listener = tokio::net::UnixListener::bind(rpc_path)?;
-    tracing::info!("[BOOT] Deterministic X-ray Substrate active at {}", rpc_path);
+    tracing::info!(
+        "[BOOT] Deterministic X-ray Substrate active at {}",
+        rpc_path
+    );
 
-    let root_path = args.iter().position(|r| r == "--root")
+    let root_path = args
+        .iter()
+        .position(|r| r == "--root")
         .and_then(|i| args.get(i + 1))
         .cloned()
-        .unwrap_or_else(|| std::env::current_dir().unwrap().to_string_lossy().to_string());
+        .unwrap_or_else(|| {
+            std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .to_string()
+        });
 
-    let runtime_root = args.iter().position(|r| r == "--data-dir")
+    let runtime_root = args
+        .iter()
+        .position(|r| r == "--data-dir")
         .and_then(|i| args.get(i + 1))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp/pi_lite"));
 
     let mut engine_raw = GraphEngine::new(PathBuf::from(&root_path), runtime_root.clone());
-    
+
     // Attempt to load checkpoint first
     if let Err(e) = engine_raw.load_checkpoint() {
-        tracing::info!("[BOOT] No snapshot found or load failed ({}). Indexing repository at {}...", e, root_path);
+        tracing::info!(
+            "[BOOT] No snapshot found or load failed ({}). Indexing repository at {}...",
+            e,
+            root_path
+        );
         if let Err(e) = engine_raw.index_directory(&root_path) {
             tracing::error!("[BOOT] Failed to index repository: {}", e);
         } else {
-            tracing::info!("[BOOT] Repository indexed successfully. Nodes: {}, Edges: {}", engine_raw.node_count(), engine_raw.get_edge_count());
+            tracing::info!(
+                "[BOOT] Repository indexed successfully. Nodes: {}, Edges: {}",
+                engine_raw.node_count(),
+                engine_raw.get_edge_count()
+            );
             let _ = engine_raw.save_checkpoint();
         }
     } else {
-        tracing::info!("[BOOT] Snapshot loaded. Nodes: {}, Edges: {}", engine_raw.node_count(), engine_raw.get_edge_count());
+        tracing::info!(
+            "[BOOT] Snapshot loaded. Nodes: {}, Edges: {}",
+            engine_raw.node_count(),
+            engine_raw.get_edge_count()
+        );
     }
 
     let initial_snapshot = Arc::new(engine_raw.create_default_snapshot(None));
@@ -90,7 +120,7 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
     // Setup File Watcher
     let (watcher_tx, mut watcher_rx) = tokio::sync::mpsc::channel(100);
     let root_path_c = root_path.clone();
-    
+
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(event) = res {
             for path in event.paths {
@@ -100,9 +130,12 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     })?;
-    
+
     use notify::Watcher;
-    watcher.watch(std::path::Path::new(&root_path_c), notify::RecursiveMode::Recursive)?;
+    watcher.watch(
+        std::path::Path::new(&root_path_c),
+        notify::RecursiveMode::Recursive,
+    )?;
 
     let engine_c = engine.clone();
     tokio::spawn(async move {
@@ -125,11 +158,11 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
                 _ = &mut timer, if active => {
                     active = false;
                     let paths: Vec<_> = changed_paths.drain().collect();
-                    
+
                     if !paths.is_empty() {
                         let mut eng = engine_c.write().await;
                         tracing::info!("[WATCHER] Processing batch of {} changes", paths.len());
-                        
+
                         let mut any_success = false;
                         for path in paths {
                             if let Some(path_str) = path.to_str() {
@@ -141,7 +174,7 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                         }
-                        
+
                         if any_success {
                             if let Err(e) = eng.save_checkpoint() {
                                 tracing::error!("[WATCHER] Failed to save checkpoint: {}", e);
@@ -153,9 +186,13 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    let engine_id = format!("CORE-{}", uuid::Uuid::new_v4().to_string().split('-').next().unwrap());
+    let engine_id = format!(
+        "CORE-{}",
+        uuid::Uuid::new_v4().to_string().split('-').next().unwrap()
+    );
     let (trace_tx, _) = broadcast::channel::<Bytes>(1024);
-    let telemetry = pi_core_lite::observability::telemetry_context::TelemetryContext::detect(&root_path);
+    let telemetry =
+        pi_core_lite::observability::telemetry_context::TelemetryContext::detect(&root_path);
 
     let state = Arc::new(ServerState {
         engine: engine.clone(),
@@ -191,12 +228,17 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
 
     tokio::spawn(lifecycle::shutdown_signal(shutdown_tx, shutting_down_arc));
 
-    println!(r#"{{"event":"ready","timestamp":{}}}"#, Duration::from_secs(0).as_millis());
+    println!(
+        r#"{{"event":"ready","timestamp":{}}}"#,
+        Duration::from_secs(0).as_millis()
+    );
     std::io::stdout().flush().ok();
 
     // Keep watcher alive
     let _watcher = watcher;
 
-    while !*shutdown_rx.borrow() { shutdown_rx.changed().await.ok(); }
+    while !*shutdown_rx.borrow() {
+        shutdown_rx.changed().await.ok();
+    }
     Ok(())
 }

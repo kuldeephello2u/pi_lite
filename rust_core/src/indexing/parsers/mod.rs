@@ -1,12 +1,12 @@
+use pi_shared::{Call, Contract, InternalIRNode, Symbol};
 use tree_sitter::{Language, Tree};
-use pi_shared::{Symbol, Call, Contract, InternalIRNode};
 
-pub mod rust;
-pub mod python;
-pub mod javascript;
-pub mod typescript;
-pub mod go;
 pub mod dart;
+pub mod go;
+pub mod javascript;
+pub mod python;
+pub mod rust;
+pub mod typescript;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdapterCapabilities {
@@ -31,11 +31,21 @@ pub trait LanguageAdapter: Send + Sync {
     fn capabilities(&self) -> AdapterCapabilities;
 
     fn extract_symbols(&self, tree: &Tree, src: &str, file: &str) -> Vec<Symbol>;
-    fn extract_chunks(&self, tree: &Tree, src: &str, file: &str) -> Vec<crate::graph::SemanticChunk>;
+    fn extract_chunks(
+        &self,
+        tree: &Tree,
+        src: &str,
+        file: &str,
+    ) -> Vec<crate::graph::SemanticChunk>;
     fn extract_calls(&self, tree: &Tree, src: &str, file: &str) -> Vec<Call>;
     fn extract_ir(&self, tree: &Tree, src: &str, file: &str) -> Vec<InternalIRNode>;
     fn extract_contracts(&self, tree: &Tree, src: &str, file: &str) -> Vec<Contract>;
-    fn extract_trait_implementations(&self, tree: &Tree, src: &str, file: &str) -> Vec<(String, String)>;
+    fn extract_trait_implementations(
+        &self,
+        tree: &Tree,
+        src: &str,
+        file: &str,
+    ) -> Vec<(String, String)>;
 }
 
 pub struct AdapterManager {
@@ -58,31 +68,51 @@ impl AdapterManager {
             AdapterDescriptor {
                 language: "java",
                 extensions: &["java"],
-                capabilities: AdapterCapabilities { has_schema: false, has_contracts: false, has_calls: false },
+                capabilities: AdapterCapabilities {
+                    has_schema: false,
+                    has_contracts: false,
+                    has_calls: false,
+                },
                 enabled: false,
             },
             AdapterDescriptor {
                 language: "c",
                 extensions: &["c", "h"],
-                capabilities: AdapterCapabilities { has_schema: false, has_contracts: false, has_calls: false },
+                capabilities: AdapterCapabilities {
+                    has_schema: false,
+                    has_contracts: false,
+                    has_calls: false,
+                },
                 enabled: false,
             },
             AdapterDescriptor {
                 language: "cpp",
                 extensions: &["cpp", "cc", "cxx", "hpp", "hh", "hxx"],
-                capabilities: AdapterCapabilities { has_schema: false, has_contracts: false, has_calls: false },
+                capabilities: AdapterCapabilities {
+                    has_schema: false,
+                    has_contracts: false,
+                    has_calls: false,
+                },
                 enabled: false,
             },
             AdapterDescriptor {
                 language: "css",
                 extensions: &["css"],
-                capabilities: AdapterCapabilities { has_schema: false, has_contracts: false, has_calls: false },
+                capabilities: AdapterCapabilities {
+                    has_schema: false,
+                    has_contracts: false,
+                    has_calls: false,
+                },
                 enabled: false,
             },
             AdapterDescriptor {
                 language: "html",
                 extensions: &["html", "htm"],
-                capabilities: AdapterCapabilities { has_schema: false, has_contracts: false, has_calls: false },
+                capabilities: AdapterCapabilities {
+                    has_schema: false,
+                    has_contracts: false,
+                    has_calls: false,
+                },
                 enabled: false,
             },
         ];
@@ -98,7 +128,11 @@ impl AdapterManager {
     pub fn get_adapter_for_extension(&self, ext: &str) -> Option<&dyn LanguageAdapter> {
         self.adapters
             .iter()
-            .find(|a| a.extensions().iter().any(|candidate| candidate.eq_ignore_ascii_case(ext)))
+            .find(|a| {
+                a.extensions()
+                    .iter()
+                    .any(|candidate| candidate.eq_ignore_ascii_case(ext))
+            })
             .map(|a| a.as_ref())
     }
 
@@ -116,7 +150,11 @@ impl AdapterManager {
         }
         self.planned
             .iter()
-            .find(|d| d.extensions.iter().any(|candidate| candidate.eq_ignore_ascii_case(ext)))
+            .find(|d| {
+                d.extensions
+                    .iter()
+                    .any(|candidate| candidate.eq_ignore_ascii_case(ext))
+            })
             .map(|d| d.language)
     }
 
@@ -154,9 +192,12 @@ impl AdapterManager {
         extensions
     }
 
-    pub fn get_adapters_with_capability<F>(&self, filter: F) -> Vec<&dyn LanguageAdapter> 
-    where F: Fn(&AdapterCapabilities) -> bool {
-        self.adapters.iter()
+    pub fn get_adapters_with_capability<F>(&self, filter: F) -> Vec<&dyn LanguageAdapter>
+    where
+        F: Fn(&AdapterCapabilities) -> bool,
+    {
+        self.adapters
+            .iter()
             .filter(|a| filter(&a.capabilities()))
             .map(|a| a.as_ref())
             .collect()

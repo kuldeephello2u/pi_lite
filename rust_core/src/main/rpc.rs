@@ -1,9 +1,9 @@
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use tokio::net::UnixStream;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use std::io::Write;
 use pi_core_lite::types::*;
+use std::io::Write;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
 
 pub async fn handle_rpc_conn(stream: UnixStream, state: Arc<ServerState>) {
     let (mut reader, mut writer) = stream.into_split();
@@ -31,10 +31,14 @@ pub async fn handle_rpc_conn(stream: UnixStream, state: Arc<ServerState>) {
     let mut len_buf = [0u8; 4];
     while !*cancel_rx.borrow() && reader.read_exact(&mut len_buf).await.is_ok() {
         let len = u32::from_be_bytes(len_buf) as usize;
-        if len > 10 * 1024 * 1024 { break; }
+        if len > 10 * 1024 * 1024 {
+            break;
+        }
 
         let mut msg_buf = vec![0u8; len];
-        if reader.read_exact(&mut msg_buf).await.is_err() { break; }
+        if reader.read_exact(&mut msg_buf).await.is_err() {
+            break;
+        }
 
         let st = state.clone();
         let tx_c = tx.clone();
@@ -84,14 +88,20 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
             let engine = state.engine.read().await;
             let nodes = engine.get_trace_readonly(symbol.to_string(), &budget);
             graph_version = engine.graph_version;
-            (Some(serde_json::json!({"graph": nodes, "symbol": symbol})), None)
+            (
+                Some(serde_json::json!({"graph": nodes, "symbol": symbol})),
+                None,
+            )
         }
         "analyze_impact" => {
             let symbol = req.params["symbol"].as_str().unwrap_or("");
             let mut engine = state.engine.write().await;
             let res = engine.analyze_impact_deterministic(symbol, 5);
             graph_version = engine.graph_version;
-            (Some(serde_json::to_value(res).unwrap_or(serde_json::Value::Null)), None)
+            (
+                Some(serde_json::to_value(res).unwrap_or(serde_json::Value::Null)),
+                None,
+            )
         }
         "get_operational_stats" => {
             let engine = state.engine.read().await;
@@ -101,7 +111,8 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
             if let Some(obj) = value.as_object_mut() {
                 obj.insert(
                     "topology_cache".to_string(),
-                    serde_json::to_value(pi_core_lite::topology::get_topology_cache_stats()).unwrap_or(serde_json::Value::Null),
+                    serde_json::to_value(pi_core_lite::topology::get_topology_cache_stats())
+                        .unwrap_or(serde_json::Value::Null),
                 );
             }
             (Some(value), None)
@@ -109,13 +120,19 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
         "scan_topology" => {
             let path = req.params["root"].as_str().unwrap_or(&state.root);
             let topology = pi_core_lite::topology::scan_service_topology_cached(path);
-            (Some(serde_json::to_value(topology).unwrap_or(serde_json::Value::Null)), None)
+            (
+                Some(serde_json::to_value(topology).unwrap_or(serde_json::Value::Null)),
+                None,
+            )
         }
         "trace_service_flow" => {
             let path = req.params["root"].as_str().unwrap_or(&state.root);
             let service = req.params["service"].as_str();
             let flow = pi_core_lite::topology::trace_service_flow_cached(path, service);
-            (Some(serde_json::to_value(flow).unwrap_or(serde_json::Value::Null)), None)
+            (
+                Some(serde_json::to_value(flow).unwrap_or(serde_json::Value::Null)),
+                None,
+            )
         }
         "index_directory" => {
             let path = req.params["path"].as_str().unwrap_or(&state.root);
@@ -124,12 +141,15 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
                 (None, Some(format!("Indexing failed: {}", e)))
             } else {
                 graph_version = engine.graph_version;
-                (Some(serde_json::json!({
-                    "status": "indexed",
-                    "path": path,
-                    "node_count": engine.node_count(),
-                    "edge_count": engine.get_edge_count()
-                })), None)
+                (
+                    Some(serde_json::json!({
+                        "status": "indexed",
+                        "path": path,
+                        "node_count": engine.node_count(),
+                        "edge_count": engine.get_edge_count()
+                    })),
+                    None,
+                )
             }
         }
         "inspect_file" => {
@@ -137,19 +157,25 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
             let engine = state.engine.read().await;
             let inspection = engine.inspect_file_readonly(path);
             graph_version = engine.graph_version;
-            (Some(serde_json::to_value(inspection).unwrap_or(serde_json::Value::Null)), None)
+            (
+                Some(serde_json::to_value(inspection).unwrap_or(serde_json::Value::Null)),
+                None,
+            )
         }
         "perceive" | "evaluate" => {
             let path = req.params["file_path"].as_str().unwrap_or("");
             let engine = state.engine.read().await;
             graph_version = engine.graph_version;
-            (Some(serde_json::json!({
-                "status": "ok",
-                "file": path,
-                "insight": { "risk": "unknown", "confidence": 0.0 },
-                "summary": "Compatibility signal only; use inspect_file or analyze_impact for structural detail.",
-                "meta": { "version": graph_version, "compatibility_only": true }
-            })), None)
+            (
+                Some(serde_json::json!({
+                    "status": "ok",
+                    "file": path,
+                    "insight": { "risk": "unknown", "confidence": 0.0 },
+                    "summary": "Compatibility signal only; use inspect_file or analyze_impact for structural detail.",
+                    "meta": { "version": graph_version, "compatibility_only": true }
+                })),
+                None,
+            )
         }
         "simulate" => {
             let symbol = req.params["symbol"]
@@ -157,35 +183,45 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
                 .or_else(|| req.params["file_path"].as_str())
                 .unwrap_or("");
             if symbol.is_empty() {
-                (Some(serde_json::json!({
-                    "status": "ok",
-                    "impact": { "impacted_nodes": [], "risk_score": 0.0, "symbol_id": "" },
-                    "advisory": "No symbol or file context provided for simulation."
-                })), None)
+                (
+                    Some(serde_json::json!({
+                        "status": "ok",
+                        "impact": { "impacted_nodes": [], "risk_score": 0.0, "symbol_id": "" },
+                        "advisory": "No symbol or file context provided for simulation."
+                    })),
+                    None,
+                )
             } else {
                 let mut engine = state.engine.write().await;
                 let res = engine.analyze_impact_deterministic(symbol, 3);
                 graph_version = engine.graph_version;
-                (Some(serde_json::json!({
-                    "status": "ok",
-                    "impact": res,
-                    "advisory": "Impact is local and deterministic."
-                })), None)
+                (
+                    Some(serde_json::json!({
+                        "status": "ok",
+                        "impact": res,
+                        "advisory": "Impact is local and deterministic."
+                    })),
+                    None,
+                )
             }
         }
-        "set_branch" => {
-            (Some(serde_json::json!({
+        "set_branch" => (
+            Some(serde_json::json!({
                 "status": "ok",
                 "context": "branch_observed",
                 "persisted": false,
                 "advisory": "Branch name observed for IDE context; graph semantics are unchanged."
-            })), None)
-        }
+            })),
+            None,
+        ),
         "record_outcome" => {
             if let Err(e) = log_agent_outcome(&state, &req).await {
                 (None, Some(format!("Failed to record outcome: {}", e)))
             } else {
-                (Some(serde_json::json!({"status": "ok", "message": "Outcome recorded"})), None)
+                (
+                    Some(serde_json::json!({"status": "ok", "message": "Outcome recorded"})),
+                    None,
+                )
             }
         }
         _ => (None, Some(format!("Unknown method: {}", req.method))),
@@ -194,7 +230,14 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
     let elapsed_ms = start_time.elapsed().as_secs_f64() * 1000.0;
 
     let (status, rpc_error) = match err_val {
-        Some(e) => ("error".to_string(), Some(RpcError { code: "ENGINE_ERROR".into(), message: e, details: None })),
+        Some(e) => (
+            "error".to_string(),
+            Some(RpcError {
+                code: "ENGINE_ERROR".into(),
+                message: e,
+                details: None,
+            }),
+        ),
         None => ("ok".to_string(), None),
     };
 
@@ -219,7 +262,12 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
     response
 }
 
-async fn log_mcp_call(state: &Arc<ServerState>, req: &Request, res: &Response, latency_ms: f64) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn log_mcp_call(
+    state: &Arc<ServerState>,
+    req: &Request,
+    res: &Response,
+    latency_ms: f64,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let telemetry_dir = state.telemetry.get_telemetry_path(&state.data_dir);
     let _ = std::fs::create_dir_all(&telemetry_dir);
     let log_path = telemetry_dir.join("mcp_tools.jsonl");
@@ -245,12 +293,18 @@ async fn log_mcp_call(state: &Arc<ServerState>, req: &Request, res: &Response, l
     }
 
     use std::io::Write;
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(log_path)?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)?;
     writeln!(file, "{}", serde_json::to_string(&log_entry)?)?;
     Ok(())
 }
 
-async fn log_agent_outcome(state: &Arc<ServerState>, req: &Request) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn log_agent_outcome(
+    state: &Arc<ServerState>,
+    req: &Request,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let telemetry_dir = state.telemetry.get_telemetry_path(&state.data_dir);
     let _ = std::fs::create_dir_all(&telemetry_dir);
     let log_path = telemetry_dir.join("agent_outcomes.jsonl");
@@ -262,7 +316,15 @@ async fn log_agent_outcome(state: &Arc<ServerState>, req: &Request) -> Result<()
     });
 
     if let Some(obj) = log_entry.as_object_mut() {
-        for field in &["agent", "task_id", "session_id", "workspace", "intent", "tool", "success"] {
+        for field in &[
+            "agent",
+            "task_id",
+            "session_id",
+            "workspace",
+            "intent",
+            "tool",
+            "success",
+        ] {
             if let Some(val) = req.params.get(*field) {
                 obj.insert(field.to_string(), val.clone());
             }
@@ -270,18 +332,25 @@ async fn log_agent_outcome(state: &Arc<ServerState>, req: &Request) -> Result<()
     }
 
     use std::io::Write;
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(log_path)?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)?;
     writeln!(file, "{}", serde_json::to_string(&log_entry)?)?;
     Ok(())
 }
 
-async fn export_status(state: &Arc<ServerState>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn export_status(
+    state: &Arc<ServerState>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let engine = state.engine.read().await;
     let tele = engine.get_telemetry_snapshot_readonly();
     let topology = pi_core_lite::topology::scan_service_topology_cached(&state.root);
     let topology_cache = pi_core_lite::topology::get_topology_cache_stats();
     let snapshot_path = std::path::Path::new(&state.data_dir).join("snapshot.bin");
-    let snapshot_size_kb = std::fs::metadata(snapshot_path).map(|m| m.len() / 1024).unwrap_or(0);
+    let snapshot_size_kb = std::fs::metadata(snapshot_path)
+        .map(|m| m.len() / 1024)
+        .unwrap_or(0);
     let status_report = serde_json::json!({
         "pid": std::process::id(),
         "uptime_seconds": state.start_time.elapsed().as_secs(),

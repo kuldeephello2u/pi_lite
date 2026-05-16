@@ -52,7 +52,9 @@ impl InvalidationState {
 impl GraphEngine {
     pub fn mark_file_dirty(&mut self, file_path: &str, reason: InvalidationReason) {
         let file_key = GraphEngine::canonical_file_key(Path::new(file_path));
-        self.invalidation.dirty_files.insert(DirtyFile { file_key, reason });
+        self.invalidation
+            .dirty_files
+            .insert(DirtyFile { file_key, reason });
     }
 
     pub fn mark_symbol_dirty(&mut self, symbol: impl Into<String>, reason: InvalidationReason) {
@@ -106,7 +108,11 @@ impl GraphEngine {
         report
     }
 
-    pub fn invalidate_file_exact(&mut self, file_path: &str, reason: InvalidationReason) -> InvalidationReport {
+    pub fn invalidate_file_exact(
+        &mut self,
+        file_path: &str,
+        reason: InvalidationReason,
+    ) -> InvalidationReport {
         self.mark_file_dirty(file_path, reason);
         let report = self.drain_invalidations();
         self.remove_file_nodes(file_path);

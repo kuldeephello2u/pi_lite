@@ -1,13 +1,7 @@
+use crate::graph::{EdgeKind, EdgeMetadata, GraphEngine, InvalidationReason, Stopwatch};
+use std::path::Path;
 use tree_sitter::Parser;
 use walkdir::WalkDir;
-use std::path::Path;
-use crate::graph::{
-    GraphEngine,
-    EdgeKind,
-    EdgeMetadata,
-    InvalidationReason,
-    Stopwatch,
-};
 
 impl GraphEngine {
     pub fn index_directory(&mut self, path: &str) -> Result<(), String> {
@@ -37,18 +31,16 @@ impl GraphEngine {
                     }
 
                     // Remove old exact owned state first
-                    self.invalidate_file_exact(p.to_str().unwrap_or(""), InvalidationReason::FileChanged);
-
-                    self.index_source(
-                        &source,
+                    self.invalidate_file_exact(
                         p.to_str().unwrap_or(""),
-                        adapter,
-                        &mut parser,
-                    )?;
+                        InvalidationReason::FileChanged,
+                    );
+
+                    self.index_source(&source, p.to_str().unwrap_or(""), adapter, &mut parser)?;
                 }
             }
         }
-        
+
         self.telemetry.indexing.indexing_total_ms += sw.elapsed_ms();
         Ok(())
     }
@@ -57,7 +49,7 @@ impl GraphEngine {
         let sw = Stopwatch::start();
         let mut parser = Parser::new();
         let adapters = self.adapters.clone();
-        
+
         if let Some(adapter) = adapters.get_adapter(file_path) {
             if let Ok(source) = std::fs::read_to_string(file_path) {
                 let freshness = GraphEngine::compute_file_freshness(Path::new(file_path), &source)?;
@@ -70,15 +62,10 @@ impl GraphEngine {
                 // Remove old exact owned state first
                 self.invalidate_file_exact(file_path, InvalidationReason::FileChanged);
 
-                self.index_source(
-                    &source,
-                    file_path,
-                    adapter,
-                    &mut parser,
-                )?;
+                self.index_source(&source, file_path, adapter, &mut parser)?;
             }
         }
-        
+
         self.telemetry.indexing.indexing_total_ms += sw.elapsed_ms();
         Ok(())
     }
@@ -90,12 +77,14 @@ impl GraphEngine {
         adapter: &dyn crate::indexing::parsers::LanguageAdapter,
         parser: &mut Parser,
     ) -> Result<(), String> {
-        parser.set_language(&adapter.tree_sitter_language()).map_err(|e| e.to_string())?;
+        parser
+            .set_language(&adapter.tree_sitter_language())
+            .map_err(|e| e.to_string())?;
         let tree = parser.parse(source, None).ok_or("Failed to parse")?;
 
         let file_key = GraphEngine::canonical_file_key(Path::new(file_path));
         let freshness = GraphEngine::compute_file_freshness(Path::new(file_path), source)?;
-        
+
         let symbols = adapter.extract_symbols(&tree, source, file_path);
         let calls = adapter.extract_calls(&tree, source, file_path);
 
@@ -120,7 +109,7 @@ impl GraphEngine {
 
         self.file_symbols.insert(file_key.clone(), owned_symbols);
         self.file_freshness.insert(file_key, freshness);
-        
+
         self.telemetry.indexing.indexed_files += 1;
 
         Ok(())

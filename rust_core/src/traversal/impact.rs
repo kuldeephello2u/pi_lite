@@ -35,7 +35,11 @@ impl GraphEngine {
         lookup
     }
 
-    pub fn analyze_impact_deterministic(&mut self, symbol_id: &str, max_depth: u32) -> ImpactResult {
+    pub fn analyze_impact_deterministic(
+        &mut self,
+        symbol_id: &str,
+        max_depth: u32,
+    ) -> ImpactResult {
         let sw = Stopwatch::start();
         self.telemetry.query.analyze_impact_calls += 1;
 
@@ -102,8 +106,14 @@ impl GraphEngine {
         touched_symbols.sort();
         touched_symbols.dedup();
 
-        let direct = impacted_nodes.iter().filter(|node| node.distance == 1).count() as f32;
-        let transitive = impacted_nodes.iter().filter(|node| node.distance > 1).count() as f32;
+        let direct = impacted_nodes
+            .iter()
+            .filter(|node| node.distance == 1)
+            .count() as f32;
+        let transitive = impacted_nodes
+            .iter()
+            .filter(|node| node.distance > 1)
+            .count() as f32;
         let risk_score = ((direct * 0.15) + (transitive * 0.05)).min(1.0);
 
         let result = ImpactResult {
@@ -112,7 +122,8 @@ impl GraphEngine {
             impacted_nodes,
         };
 
-        self.impact_cache.insert(key, result.clone(), touched_symbols);
+        self.impact_cache
+            .insert(key, result.clone(), touched_symbols);
 
         self.telemetry.query.analyze_impact_total_ms += sw.elapsed_ms();
         result
