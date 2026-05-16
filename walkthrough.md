@@ -1,50 +1,43 @@
-# Validation Walkthrough: v0.1.4 Phase C — Config and Constant URL Resolution
+# Validation Walkthrough: v0.1.4 Phase D.1 — Client/Server Role Disambiguation
 
-I have successfully validated the commit `b0fa1b19f5cc6ab1458069e88a171f64d85515c8` for the `pi_lite` project.
+I have successfully validated the commit `b01d849f2b2c834a219c5ddd63961feb41ef2256` for the `pi_lite` project.
 
 ## Summary of Results
 
 | Layer | Status | Observation |
 |---|---|---|
-| **Rust Core** | ✅ PASS | 14 tests passed (+2 new tests for constant resolution). |
+| **Rust Core** | ✅ PASS | 14 tests passed (including new `client_files_do_not_emit_server_routes`). |
 | **Architectural Invariants** | ✅ PASS | No Python topology fallbacks. |
-| **Dart Constant Resolution** | ✅ PASS | `"$prefix/path"` and `prefix + "/path"` resolved in same-file contexts. |
-| **TS Template Strings** | ✅ PASS | Recursive template strings ( `${ADMIN}/logs` where `ADMIN` is `${BASE}/admin`) resolved. |
-| **Dynamic Matching** | ✅ PASS | `/api/admin/users/$userId` correctly matches `/api/admin/users/{user_id}` (confidence 87). |
+| **Ghost Route Elimination** | ✅ PASS | Frontend files (Dart/TS) now show `http_routes: 0`. |
+| **Link Integrity** | ✅ PASS | `route_links` dropped from 90 to 45 (eliminating ghost matches). |
+| **Performance** | ✅ IMPROVED | Latency dropped by ~35% (Cold: 880ms, Warm: 590ms). |
 
 ## Detailed Observations
 
-### 1. Constant Resolution
-Verified that the Rust substrate now recursively resolves constants within the same file for both Dart and TypeScript:
-- **Dart Example**:
-  ```dart
-  const adminPrefix = "/api/admin";
-  final statsUrl = adminPrefix + "/stats"; // Resolved to /api/admin/stats
-  ```
-- **TS Example**:
-  ```typescript
-  const BASE = "/api/v1";
-  const ADMIN = `${BASE}/admin`;
-  const logsPath = `${ADMIN}/logs`; // Resolved to /api/v1/admin/logs
-  ```
+### 1. Role Disambiguation
+The scanner now correctly distinguishes between file types. In `option-chain-app`:
+- **Frontend Files**: `frontend/lib/services/admin_service.dart` now has **0 http_routes** (down from ~30) but still preserves **30 client_calls**.
+- **Backend Files**: `backend/auth/admin_routes.py` still correctly reports **18 http_routes**.
+- **Global Impact**: Total `http_routes` count dropped from **1125** to **1074**.
 
-### 2. Dynamic Route Matching
-The `route_match_confidence` logic successfully handles variable interpolation in client paths:
-- **Client**: `/api/admin/users/$userId`
-- **Server**: `/api/admin/users/{user_id}`
-- **Match**: Detected with **87% confidence**.
+### 2. Route Link Accuracy
+Previously, each client call matched both the real server route and a "ghost" server route in the frontend file.
+- **Baseline (Phase D)**: 45 calls -> 90 links.
+- **Current (Phase D.1)**: 45 calls -> **45 links**.
+Each link now represents a high-fidelity cross-process boundary.
 
-### 3. Latency & Performance
-- **Files Scanned**: 645
-- **Cold Latency**: ~1202 ms
-- **Warm Latency**: ~1004 ms (includes metadata check for 645 files).
-- **Cache**: Substrate cache correctly invalidates and re-indexes on file changes.
+### 3. Latency Metrics
+The refactor has significantly optimized the scan path:
+- **Cold Latency**: ~879 ms (Previous: ~1318 ms)
+- **Warm Latency**: ~593 ms (Previous: ~994 ms)
 
 ## Validation Metrics
 
-- **HEAD SHA**: `b0fa1b19f5cc6ab1458069e88a171f64d85515c8`
-- **Client Calls**: 45 (Baseline) -> 48 (with test files)
-- **Route Links**: 90 (Baseline) -> 94 (with test files)
+- **HEAD SHA**: `b01d849f2b2c834a219c5ddd63961feb41ef2256`
+- **http_routes**: 1125 -> 1074
+- **client_calls**: 45 (Stable)
+- **route_links**: 90 -> 45
+- **Frontend files with ghost routes**: 0
 
 ## Readiness
-The commit is stable. All additive fields (`api_schemas`, `route_schemas`, `websocket_messages`) are preserved and functional.
+The commit is highly stable and provides much cleaner signal-to-noise ratio in the topology dashboard.
