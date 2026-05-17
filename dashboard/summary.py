@@ -146,22 +146,29 @@ def classify_source(row) -> str:
     caller = row.get("caller")
     command = row.get("command")
     
-    if tool == "status":
-        if (caller and "rpc_probe.py" in str(caller)) or (command and "rpc_probe.py" in str(command)):
-            return "cli_probe"
-            
+    # cli_probe check
+    if (caller and any(x in str(caller).lower() for x in ["rpc_probe", "cli", "pi_lite_ensure", "ensure"])) or \
+       (command and any(x in str(command).lower() for x in ["rpc_probe", "cli", "pi_lite_ensure", "ensure"])):
+        return "cli_probe"
+    if tool == "status" and (caller and "rpc_probe" in str(caller)):
+        return "cli_probe"
+    if row.get("source") == "cli" or row.get("caller_type") == "cli":
+        return "cli_probe"
+
+    # dashboard_poll check
     _source = row.get("_source")
     request_path = row.get("request_path")
     if _source and "dashboard" in str(_source).lower():
         return "dashboard_poll"
-    if request_path and "/api/summary" in str(request_path):
+    if request_path and any(p in str(request_path) for p in ["/api/summary", "/api/status", "/api/reboot"]):
         return "dashboard_poll"
-        
-    if tool in {"status", "scan_topology", "get_operational_stats"}:
-        if not caller and not command:
-            return "unknown"
-            
-    if tool == "heartbeat":
+    if caller and "dashboard" in str(caller).lower():
+        return "dashboard_poll"
+
+    # internal check
+    if tool == "heartbeat" or row.get("event") == "heartbeat" or row.get("type") == "heartbeat":
+        return "internal"
+    if row.get("source") == "internal" or row.get("caller_type") == "internal":
         return "internal"
         
     return "unknown"
@@ -206,6 +213,7 @@ def filter_rows_by_range(rows, range_name, current_session_id=None):
 
 
 def build_trust_summary(rows, filtered_rows, outcomes, filtered_outcomes, status_context, range_name):
+    # 1. Compute trust state for range-filtered rows (active selection)
     source_counts = {
         "antigravity_mcp": 0,
         "cli_probe": 0,
@@ -229,18 +237,88 @@ def build_trust_summary(rows, filtered_rows, outcomes, filtered_outcomes, status
     mcp_calls_count = len([r for r in filtered_rows if (r.get("tool") or r.get("name")) != "heartbeat"])
     
     if all_missing_attribution:
-        agent_usage_state = "UNKNOWN"
-        agent_usage_message = "Pi Lite has telemetry, but source attribution is missing."
+        range_state = "UNKNOWN"
     elif source_counts["antigravity_mcp"] > 0:
-        agent_usage_state = "YES"
-        agent_usage_message = f"Antigravity active usage proven ({source_counts['antigravity_mcp']} MCP calls)."
+        range_state = "YES"
     elif mcp_calls_count > 0:
-        agent_usage_state = "PARTIAL"
-        agent_usage_message = "Pi Lite has calls, but Antigravity-origin usage is not proven."
+        range_state = "PARTIAL"
     else:
-        agent_usage_state = "NO"
-        agent_usage_message = "Pi Lite is running, but no MCP usage is recorded for this filter."
-        
+        range_state = "NO"
+
+    # 2. Compute current session details and session ID
+    current_session_id = ""
+    active_root = str(ROOT)
+    if isinstance(status_context, dict):
+        current_session_id = status_context.get("session_id") or ""
+        active_root = status_context.get("repo_root") or str(ROOT)
+
+    # 3. Compute trust state for the current session specifically
+    curr_rows = filter_rows_by_range(rows, "current_session", current_session_id=current_session_id)
+    curr_source_counts = Counter(classify_source(r) for r in curr_rows)
+    curr_mcp_calls = len([r for r in curr_rows if (r.get("tool") or r.get("name")) != "heartbeat"])
+    curr_antigravity_mcp_calls = curr_source_counts["antigravity_mcp"]
+    curr_all_missing = len(curr_rows) > 0 and all(
+        not r.get("agent") and not r.get("context") and not r.get("cmd") and not r.get("source") and not r.get("user_agent")
+        for r in curr_rows
+    )
+    if curr_all_missing:
+        curr_state = "UNKNOWN"
+    elif curr_antigravity_mcp_calls > 0:
+        curr_state = "YES"
+    elif curr_mcp_calls > 0:
+        curr_state = "PARTIAL"
+    else:
+        curr_state = "NO"
+
+    # 4. Compute trust state for all_time
+    all_rows = filter_rows_by_range(rows, "all_time")
+    all_source_counts = Counter(classify_source(r) for r in all_rows)
+    all_mcp_calls = len([r for r in all_rows if (r.get("tool") or r.get("name")) != "heartbeat"])
+    all_antigravity_mcp_calls = all_source_counts["antigravity_mcp"]
+    all_missing_alltime = len(all_rows) > 0 and all(
+        not r.get("agent") and not r.get("context") and not r.get("cmd") and not r.get("source") and not r.get("user_agent")
+        for r in all_rows
+    )
+    if all_missing_alltime:
+        all_state = "UNKNOWN"
+    elif all_antigravity_mcp_calls > 0:
+        all_state = "YES"
+    elif all_mcp_calls > 0:
+        all_state = "PARTIAL"
+    else:
+        all_state = "NO"
+
+    # 5. Resolve combination message logic
+    if range_name == "all_time":
+        agent_usage_state = all_state
+        if all_state == "YES":
+            agent_usage_message = "Historical usage proven."
+        elif all_state == "PARTIAL":
+            agent_usage_message = "Pi Lite has historical calls, but Antigravity-origin usage is not proven."
+        elif all_state == "NO":
+            agent_usage_message = "Pi Lite is running, but no historical MCP usage is recorded."
+        else:
+            agent_usage_message = "Pi Lite has historical telemetry, but source attribution is missing."
+    else:
+        # Range is current_session, today, last_10m, or last_1h
+        agent_usage_state = range_state
+        range_label = range_name.replace("_", " ")
+        if range_state == "YES":
+            agent_usage_message = f"Antigravity is using Pi Lite now ({source_counts['antigravity_mcp']} MCP calls in this {range_label})."
+        elif range_state == "PARTIAL":
+            if all_state == "YES":
+                agent_usage_message = f"Historical Antigravity usage exists, but {range_label} usage is only partial."
+            else:
+                agent_usage_message = f"Pi Lite has calls, but Antigravity-origin usage is not proven in this {range_label}."
+        elif range_state == "NO":
+            if all_state == "YES":
+                agent_usage_message = f"Historical Antigravity usage exists, but {range_label} has no usage."
+            else:
+                agent_usage_message = f"Pi Lite is running, but no MCP usage is recorded for this {range_label}."
+        else: # UNKNOWN
+            agent_usage_message = "Pi Lite has telemetry, but source attribution is missing."
+
+    # 6. Retrieve timestamps of interest
     last_mcp_call_at = ""
     last_topology_scan_at = ""
     last_antigravity_call_at = ""
@@ -269,12 +347,6 @@ def build_trust_summary(rows, filtered_rows, outcomes, filtered_outcomes, status
     edit_completed = len([o for o in filtered_outcomes if o.get("event") == "edit_completed"])
     tests_run = len([o for o in filtered_outcomes if o.get("event") == "tests_run"])
     commit_created = len([o for o in filtered_outcomes if o.get("event") == "commit_created"])
-    
-    current_session_id = ""
-    active_root = str(ROOT)
-    if isinstance(status_context, dict):
-        current_session_id = status_context.get("session_id") or ""
-        active_root = status_context.get("repo_root") or str(ROOT)
         
     return {
         "range": range_name,
@@ -791,6 +863,10 @@ def build_summary(include_file_facts=False, range_name="current_session", source
         warnings.append("Pi Lite has calls, but Antigravity-origin usage is not proven.")
     elif trust["agent_usage_state"] == "UNKNOWN":
         warnings.append("Pi Lite has telemetry, but source attribution is missing.")
+
+    # Add empty-session outcomes warning to ensure we never fake task counts
+    if rng in {"current_session", "today"} and not range_filtered_outcomes:
+        warnings.append("No agent task outcomes (started, completed, edited, committed) recorded in this session. Task-level telemetry is empty.")
 
     # Filter by source (if not "all")
     if source_filter and source_filter != "all":
