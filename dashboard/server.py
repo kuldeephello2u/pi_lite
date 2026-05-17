@@ -8,7 +8,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from summary import build_file_facts, build_summary
+from summary import build_file_facts, build_summary, load_agent_feedback, load_all_agent_feedback, get_active_repo_root
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -277,6 +277,10 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
+                return
+
+            if parsed.path == "/api/agent-feedback":
+                send_json(self, load_all_agent_feedback(get_active_repo_root()))
                 return
 
             if parsed.path == "/api/summary":

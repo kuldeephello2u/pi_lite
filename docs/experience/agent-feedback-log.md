@@ -75,3 +75,14 @@ Confirm this does not add enforcement/governance behavior. (Confirmed: strictly 
 
 **Status:**  
 Observed
+
+---
+
+## 2026-05-17 — option-chain-app — dashboard trust filters
+
+- Category: dashboard
+- Severity: medium
+- Status: done
+- Source: antigravity
+- Summary: Current dashboard did not distinguish current session from historical usage.
+- Suggestion: Add current-session and all-time telemetry filters.

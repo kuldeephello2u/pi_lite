@@ -154,6 +154,7 @@
       <section><h2>Agent Activity</h2><div id="antigravity"></div></section>
       <section><h2>Filtered Trust Metrics</h2><div id="trust-metrics"></div></section>
       <section><h2>Warnings</h2><div id="warnings"></div></section>
+      <section style="grid-column: span 2"><h2>Agent Feedback / Friction Log</h2><div id="feedback-log"></div></section>
       <section style="grid-column: span 2"><h2>MCP Tool Telemetry</h2><table><thead><tr><th>Tool</th><th>Calls</th><th>Failures</th><th>Retries</th><th>Abandoned</th><th>Latency</th><th>Edits</th><th>Telemetry</th></tr></thead><tbody id="toolRows"></tbody></table></section>
       <section><h2>Cache Performance</h2><div id="cache"></div></section>
       <section><h2>Invalidation</h2><div id="invalidation"></div></section>
@@ -334,6 +335,94 @@
       ].join('');
     }
 
+    function renderFeedback(data) {
+      const fb = data.agent_feedback;
+      if (!fb) {
+        $('feedback-log').innerHTML = '<div class="empty">Feedback data not available.</div>';
+        return;
+      }
+      
+      const globalExists = fb.sources?.global?.exists;
+      const workspaceExists = fb.sources?.workspace?.exists;
+      
+      let html = `
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 20px;">
+          <div style="padding: 12px 16px; background: rgba(30,41,59,0.2); border: 1px solid var(--border); border-radius: 8px;">
+            <div style="font-size: 11px; color: var(--muted); text-transform: uppercase; font-weight: bold; letter-spacing: 0.05em; margin-bottom: 4px;">Global Pi Lite Log</div>
+            <div style="font-size: 18px; font-weight: bold; color: var(--primary);">${globalExists ? fb.sources.global.count : '0'} <span style="font-size: 12px; font-weight: normal; color: var(--muted);">entries</span></div>
+            <div style="font-size: 11px; color: var(--muted); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${fb.sources?.global?.source_file || ''}">${fb.sources?.global?.source_file ? fb.sources.global.source_file.split('/').pop() : 'Not Found'}</div>
+          </div>
+          
+          <div style="padding: 12px 16px; background: rgba(30,41,59,0.2); border: 1px solid var(--border); border-radius: 8px;">
+            <div style="font-size: 11px; color: var(--muted); text-transform: uppercase; font-weight: bold; letter-spacing: 0.05em; margin-bottom: 4px;">Workspace Log (.agents/PI_FEEDBACK.md)</div>
+            <div style="font-size: 18px; font-weight: bold; color: var(--primary);">${workspaceExists ? fb.sources.workspace.count : '0'} <span style="font-size: 12px; font-weight: normal; color: var(--muted);">entries</span></div>
+            <div style="font-size: 11px; color: var(--muted); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${fb.sources?.workspace?.source_file || ''}">${workspaceExists ? fb.sources.workspace.source_file.split('/').pop() : 'Not Configured'}</div>
+          </div>
+          
+          <div style="padding: 12px 16px; background: rgba(249,115,22,0.05); border: 1px solid rgba(249,115,22,0.2); border-radius: 8px;">
+            <div style="font-size: 11px; color: var(--orange); text-transform: uppercase; font-weight: bold; letter-spacing: 0.05em; margin-bottom: 4px;">Open Suggestions</div>
+            <div style="font-size: 24px; font-weight: bold; color: var(--orange);">${fb.open_count} <span style="font-size: 12px; font-weight: normal; color: var(--muted);">actionable</span></div>
+          </div>
+        </div>
+      `;
+      
+      if (!fb.total_count) {
+        html += '<div class="empty">No agent feedback entries found.</div>';
+        $('feedback-log').innerHTML = html;
+        return;
+      }
+      
+      html += `
+        <div style="margin-bottom: 12px; font-weight: bold; font-size: 14px; color: var(--muted);">Latest 5 Combined Entries</div>
+        <div style="display: flex; flex-direction: column; gap: 16px;">
+      `;
+      
+      html += fb.latest.map(entry => {
+        const entrySeverity = String(entry.severity || '').toLowerCase();
+        const entryStatus = String(entry.status || '').toLowerCase();
+        const scope = String(entry.scope || 'global').toLowerCase();
+        
+        const badgeStyle = 'font-size: 10px; padding: 2px 6px; border-radius: 4px; font-weight: bold; display: inline-block;';
+        
+        let sevHtml = entry.severity ? `<span style="${badgeStyle} background: ${entrySeverity === 'high' ? 'rgba(239,68,68,0.2); color: #f87171;' : (entrySeverity === 'medium' ? 'rgba(245,158,11,0.2); color: #fbbf24;' : 'rgba(16,185,129,0.2); color: #34d399;')}">${entry.severity.toUpperCase()}</span>` : '';
+        
+        let statHtml = `<span style="${badgeStyle} background: ${(entryStatus === 'open' || entryStatus === 'observed') ? 'rgba(245,158,11,0.2); color: #fbbf24;' : 'rgba(16,185,129,0.2); color: #34d399;'}">${(entry.status || 'OPEN').toUpperCase()}</span>`;
+        
+        let scopeHtml = `<span style="${badgeStyle} background: ${scope === 'workspace' ? 'rgba(14,165,233,0.2); color: #38bdf8;' : 'rgba(139,92,246,0.2); color: #c084fc;'}">${scope.toUpperCase()}</span>`;
+        
+        return `
+          <div style="padding: 16px; background: rgba(30,41,59,0.3); border-radius: 12px; border: 1px solid var(--border);">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 8px; flex-wrap: wrap; gap: 8px;">
+              <div>
+                <span style="font-family: var(--font-mono); font-size: 11px; color: var(--muted);">${entry.date || 'No Date'} — ${entry.workspace || 'Workspace'}</span>
+                <h3 style="margin: 4px 0 0 0; font-size: 15px; color: var(--primary);">${entry.title || 'Untitled'}</h3>
+              </div>
+              <div style="display: flex; gap: 8px; align-items: center;">
+                ${scopeHtml}
+                ${sevHtml}
+                ${statHtml}
+              </div>
+            </div>
+            
+            <div style="display: flex; flex-direction: column; gap: 8px; font-size: 13px; margin-top: 12px; border-top: 1px solid rgba(255,255,255,0.05); padding-top: 12px;">
+              ${entry.category ? `<div><strong style="color: var(--muted);">Category:</strong> <span style="font-family: var(--font-mono); font-size: 12px;">${entry.category}</span></div>` : ''}
+              ${entry.source ? `<div><strong style="color: var(--muted);">Source/Agent:</strong> <span style="font-family: var(--font-mono); font-size: 12px;">${entry.source}</span></div>` : ''}
+              <div><strong style="color: var(--muted);">Summary:</strong> ${entry.summary || '—'}</div>
+              <div style="background: rgba(56, 189, 248, 0.05); padding: 8px 12px; border-radius: 6px; border-left: 2px solid var(--primary); margin-top: 4px;">
+                <strong style="color: var(--primary);">Suggestion/Optimization:</strong> ${entry.suggestion || '—'}
+              </div>
+              <div style="font-size: 10px; color: var(--muted); font-family: var(--font-mono); text-align: right; margin-top: 8px; border-top: 1px dotted rgba(255,255,255,0.03); padding-top: 4px;">
+                Source file: ${entry.source_file}
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+      
+      html += '</div>';
+      $('feedback-log').innerHTML = html;
+    }
+
     let currentAbortController = null;
     async function load() {
       if (currentAbortController) currentAbortController.abort(); currentAbortController = new AbortController(); const { signal } = currentAbortController;
@@ -341,7 +430,7 @@
       const range = $('rangeFilter')?.value || 'current_session';
       const source = $('sourceFilter')?.value || 'all';
       
-      try { const res = await fetch(`/api/summary?range=${range}&source=${source}`, { cache:'no-store', signal }); if (!res.ok) { const err = await res.json().catch(() => ({ error: res.statusText })); throw new Error(err.error || `HTTP ${res.status}`); } const data = await res.json(); const x = normalize(data); renderKpis(x); renderWarnings(x); renderSystem(x); renderBreakdown(x); renderAntigravity(data); renderToolEffectiveness(x); renderCache(x); renderInvalidation(x); renderSecurity(x); renderRouteLinks(data); renderRouteLinkExamples(data); renderRecent(x); renderProvenance(data); renderContext(data); renderTrustBanner(data); renderTrustMetrics(data); $('raw').textContent = JSON.stringify(data, null, 2); $('updated').textContent = `Updated ${new Date().toLocaleTimeString()}`; }
+      try { const res = await fetch(`/api/summary?range=${range}&source=${source}`, { cache:'no-store', signal }); if (!res.ok) { const err = await res.json().catch(() => ({ error: res.statusText })); throw new Error(err.error || `HTTP ${res.status}`); } const data = await res.json(); const x = normalize(data); renderKpis(x); renderWarnings(x); renderSystem(x); renderBreakdown(x); renderAntigravity(data); renderToolEffectiveness(x); renderCache(x); renderInvalidation(x); renderSecurity(x); renderRouteLinks(data); renderRouteLinkExamples(data); renderRecent(x); renderProvenance(data); renderContext(data); renderTrustBanner(data); renderTrustMetrics(data); renderFeedback(data); $('raw').textContent = JSON.stringify(data, null, 2); $('updated').textContent = `Updated ${new Date().toLocaleTimeString()}`; }
       catch (e) { if (e.name === 'AbortError') return; $('warnings').innerHTML = `<div class="warning">Dashboard error: ${e.message}</div>`; $('updated').textContent = 'Error'; }
     }
     load(); setInterval(load, 3000);

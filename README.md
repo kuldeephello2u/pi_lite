@@ -144,6 +144,7 @@ GET /api/file-facts
 GET /api/file-facts?service=backend
 GET /api/file-facts?path=admin_service.dart
 GET /api/topology-readiness
+GET /api/agent-feedback
 POST /api/reboot
 ```
 

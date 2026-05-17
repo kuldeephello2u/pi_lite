@@ -275,6 +275,270 @@ def calculate_confidence(filtered_rows, outcomes, status_context) -> str:
     return "missing"
 
 
+def load_workspace_feedback(root_dir: Path | None = None) -> dict:
+    if root_dir is None:
+        root_dir = ROOT
+    filepath = root_dir / ".agents" / "PI_FEEDBACK.md"
+    
+    result = {
+        "source_file": str(filepath),
+        "exists": False,
+        "count": 0,
+        "entries": []
+    }
+    
+    if not filepath.exists():
+        return result
+        
+    result["exists"] = True
+    try:
+        content = filepath.read_text(encoding="utf-8")
+    except Exception:
+        return result
+        
+    entries = []
+    
+    # 1. Parse Table Rows
+    # Table headers: | Date | Agent | Limitation / Issue Found | Context (File/Task) | Suggested Optimization |
+    import re
+    lines = content.splitlines()
+    
+    for line in lines:
+        line_strip = line.strip()
+        if not line_strip.startswith("|"):
+            continue
+            
+        # Split row by '|' and strip columns
+        cols = [c.strip() for c in line_strip.split("|")][1:-1]
+        if len(cols) < 5:
+            continue
+            
+        # Skip header and separator rows
+        if cols[0].lower() == "date" or all(re.match(r'^:?-+:?$', c) for c in cols):
+            continue
+            
+        date = cols[0]
+        agent = cols[1]
+        limitation = cols[2]
+        context = cols[3]
+        optimization = cols[4]
+        
+        # Check if the optimization suggests it is fixed/done
+        is_fixed = "fixed" in optimization.lower() or "done" in optimization.lower() or "n/a" in optimization.lower()
+        status = "done" if is_fixed else "open"
+        
+        entry = {
+            "date": date,
+            "workspace": root_dir.name,
+            "title": f"Workspace Limitation: {limitation[:50]}...",
+            "category": "limitation",
+            "severity": "",
+            "status": status,
+            "source": agent,
+            "summary": f"Limitation: {limitation}\nContext: {context}",
+            "suggestion": optimization,
+            "scope": "workspace",
+            "source_file": str(filepath),
+            "raw": line_strip
+        }
+        entries.append(entry)
+        
+    # 2. Parse Checklist Items under '## 🛠️ Performance & Coverage Ideas'
+    in_checklist = False
+    for line in lines:
+        line_strip = line.strip()
+        if line_strip.startswith("## ") and "performance & coverage" in line_strip.lower():
+            in_checklist = True
+            continue
+        elif line_strip.startswith("## "):
+            in_checklist = False
+            
+        if in_checklist and (line_strip.startswith("- [ ]") or line_strip.startswith("* [ ]")):
+            # Unchecked idea
+            idea_text = line_strip[5:].strip()
+            bold_match = re.match(r'^\*\*(.*?)\*\*:(.*)', idea_text)
+            if bold_match:
+                title = bold_match.group(1).strip()
+                desc = bold_match.group(2).strip()
+            else:
+                title = "Performance & Coverage Idea"
+                desc = idea_text
+                
+            entry = {
+                "date": datetime.now().strftime("%Y-%m-%d"),
+                "workspace": root_dir.name,
+                "title": title,
+                "category": "performance_coverage",
+                "severity": "",
+                "status": "open",
+                "source": "antigravity",
+                "summary": desc,
+                "suggestion": desc,
+                "scope": "workspace",
+                "source_file": str(filepath),
+                "raw": line_strip
+            }
+            entries.append(entry)
+            
+    result["entries"] = entries
+    result["count"] = len(entries)
+    return result
+
+
+def load_agent_feedback(filepath: str | None = None) -> dict:
+    if filepath is None:
+        pi_lite_root = Path(__file__).resolve().parent.parent
+        filepath = str(pi_lite_root / "docs" / "experience" / "agent-feedback-log.md")
+    
+    path = Path(filepath)
+    result = {
+        "source_file": str(path),
+        "exists": False,
+        "count": 0,
+        "entries": []
+    }
+    
+    if not path.exists():
+        return result
+        
+    result["exists"] = True
+    try:
+        content = path.read_text(encoding="utf-8")
+    except Exception:
+        return result
+        
+    sections = content.split("\n## ")
+    if len(sections) == 1 and not content.startswith("## "):
+        if content.startswith("## "):
+            sections = [""] + content[3:].split("\n## ")
+            
+    entries = []
+    
+    for sec in sections[1:]:
+        lines = sec.split("\n")
+        header = lines[0].strip()
+        
+        parts = [p.strip() for p in header.split(" — ")]
+        if len(parts) >= 3:
+            date = parts[0]
+            workspace = parts[1]
+            title = " — ".join(parts[2:])
+        elif len(parts) == 2:
+            date = parts[0]
+            workspace = "option-chain-app"
+            title = parts[1]
+        else:
+            date = header
+            workspace = ""
+            title = header
+            
+        entry = {
+            "date": date,
+            "workspace": workspace,
+            "title": title,
+            "category": "",
+            "severity": "",
+            "status": "",
+            "source": "",
+            "summary": "",
+            "suggestion": "",
+            "scope": "global",
+            "source_file": str(path),
+            "raw": "## " + sec
+        }
+        
+        import re
+        bold_blocks = {}
+        current_key = None
+        current_val_lines = []
+        
+        for line in lines[1:]:
+            line_strip = line.strip()
+            bold_match = re.match(r'^\*\*(.*?)\*\*:(.*)', line_strip)
+            if bold_match:
+                if current_key:
+                    bold_blocks[current_key] = "\n".join(current_val_lines).strip()
+                current_key = bold_match.group(1).strip().lower()
+                inline_val = bold_match.group(2).strip()
+                current_val_lines = [inline_val] if inline_val else []
+            elif current_key:
+                if re.match(r'^[-*]\s', line_strip):
+                    if current_key:
+                        bold_blocks[current_key] = "\n".join(current_val_lines).strip()
+                        current_key = None
+                        current_val_lines = []
+                else:
+                    current_val_lines.append(line)
+        
+        if current_key:
+            bold_blocks[current_key] = "\n".join(current_val_lines).strip()
+            
+        if "impact" in bold_blocks:
+            entry["severity"] = bold_blocks["impact"]
+        if "proposed improvement" in bold_blocks:
+            entry["suggestion"] = bold_blocks["proposed improvement"]
+        if "status" in bold_blocks:
+            entry["status"] = bold_blocks["status"]
+        if "category" in bold_blocks:
+            entry["category"] = bold_blocks["category"]
+        if "friction observed" in bold_blocks:
+            entry["summary"] = bold_blocks["friction observed"]
+            
+        # Parse bullet fields: - Key: Value
+        for line in lines[1:]:
+            line_strip = line.strip()
+            if line_strip.startswith("- ") or line_strip.startswith("* "):
+                bullet_content = line_strip[2:].strip()
+                if ":" in bullet_content:
+                    k, v = bullet_content.split(":", 1)
+                    k_lower = k.strip().lower()
+                    v_val = v.strip()
+                    if k_lower == "severity":
+                        entry["severity"] = v_val
+                    elif k_lower == "suggestion":
+                        entry["suggestion"] = v_val
+                    elif k_lower in entry:
+                        entry[k_lower] = v_val
+                        
+        entries.append(entry)
+        
+    result["entries"] = entries
+    result["count"] = len(entries)
+    return result
+
+
+def load_all_agent_feedback(root_dir: Path | None = None) -> dict:
+    global_fb = load_agent_feedback()
+    workspace_fb = load_workspace_feedback(root_dir)
+    
+    all_entries = []
+    all_entries.extend(global_fb.get("entries", []))
+    all_entries.extend(workspace_fb.get("entries", []))
+    
+    import re
+    def parse_date_key(e):
+        d_str = e.get("date") or ""
+        match = re.match(r'^(\d{4}-\d{2}-\d{2})', d_str)
+        return match.group(1) if match else d_str
+        
+    try:
+        all_entries.sort(key=parse_date_key, reverse=True)
+    except Exception:
+        pass
+        
+    open_count = len([e for e in all_entries if e.get("status", "").lower() in ("open", "observed", "accepted (moved to backlog)", "accepted")])
+    
+    return {
+        "sources": {
+            "global": global_fb,
+            "workspace": workspace_fb
+        },
+        "total_count": global_fb.get("count", 0) + workspace_fb.get("count", 0),
+        "open_count": open_count,
+        "latest": all_entries[:5]
+    }
+
+
 def build_trust_summary(rows, filtered_rows, outcomes, filtered_outcomes, status_context, range_name):
     # 1. Compute trust state for range-filtered rows (active selection)
     source_counts = {
@@ -472,6 +736,17 @@ def first_json(paths):
         if value is not None:
             return value
     return None
+
+
+def get_active_repo_root() -> Path:
+    status_report = first_json(REPORTS.get("status", []))
+    if isinstance(status_report, dict):
+        context = status_report.get("context")
+        if isinstance(context, dict):
+            repo_root = context.get("repo_root")
+            if repo_root:
+                return Path(repo_root)
+    return ROOT
 
 
 def read_jsonl(path: Path):
@@ -970,9 +1245,13 @@ def build_summary(include_file_facts=False, range_name="current_session", source
         rc["latency"] = r.get("latency_ms") or 0.0
         enriched_filtered_rows.append(rc)
 
+    repo_root_path = get_active_repo_root()
+    agent_feedback = load_all_agent_feedback(repo_root_path)
+
     return {
         "root": str(ROOT),
         "context": context,
+        "agent_feedback": agent_feedback,
         "topology": topology,
         "route_link_summary": summarize_route_links(topology),
         "sources": sources,
