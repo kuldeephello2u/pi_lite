@@ -154,6 +154,7 @@
       <section><h2>Agent Activity</h2><div id="antigravity"></div></section>
       <section><h2>Filtered Trust Metrics</h2><div id="trust-metrics"></div></section>
       <section><h2>Warnings</h2><div id="warnings"></div></section>
+      <section style="grid-column: span 2"><h2>Agent Feedback / Friction Log</h2><div id="feedback-log"></div></section>
       <section style="grid-column: span 2"><h2>MCP Tool Telemetry</h2><table><thead><tr><th>Tool</th><th>Calls</th><th>Failures</th><th>Retries</th><th>Abandoned</th><th>Latency</th><th>Edits</th><th>Telemetry</th></tr></thead><tbody id="toolRows"></tbody></table></section>
       <section><h2>Cache Performance</h2><div id="cache"></div></section>
       <section><h2>Invalidation</h2><div id="invalidation"></div></section>
@@ -334,6 +335,72 @@
       ].join('');
     }
 
+    function renderFeedback(data) {
+      const trust = data.trust || {};
+      const fb = trust.agent_feedback;
+      if (!fb) {
+        $('feedback-log').innerHTML = '<div class="empty">Feedback data not available.</div>';
+        return;
+      }
+      
+      if (!fb.exists) {
+        $('feedback-log').innerHTML = `
+          <div class="warning" style="margin-bottom: 0;">
+            <strong>Feedback logging is not yet configured.</strong><br>
+            Create a canonical feedback file at <code>docs/experience/agent-feedback-log.md</code> to begin logging agent advisory feedback.
+          </div>
+        `;
+        return;
+      }
+      
+      if (!fb.count) {
+        $('feedback-log').innerHTML = '<div class="empty">No agent feedback log found yet.</div>';
+        return;
+      }
+      
+      let html = `
+        <div style="display: flex; gap: 16px; margin-bottom: 16px; font-size: 14px;">
+          <div><strong>Total Entries:</strong> ${fb.count}</div>
+          <div style="border-left: 1px solid var(--border); padding-left: 16px;"><strong>Open Suggestions:</strong> <span style="color: var(--orange); font-weight: bold;">${fb.open_count}</span></div>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 16px;">
+      `;
+      
+      html += fb.latest.map(entry => {
+        const entrySeverity = String(entry.severity || '').toLowerCase();
+        const sevClass = entrySeverity === 'high' ? 'badge bad' : (entrySeverity === 'medium' ? 'badge warn' : 'badge good');
+        const entryStatus = String(entry.status || '').toLowerCase();
+        const statClass = entryStatus === 'open' ? 'badge warn' : 'badge good';
+        
+        return `
+          <div style="padding: 16px; background: rgba(30,41,59,0.3); border-radius: 12px; border: 1px solid var(--border);">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 8px; flex-wrap: wrap; gap: 8px;">
+              <div>
+                <span style="font-family: var(--font-mono); font-size: 11px; color: var(--muted);">${entry.date || 'No Date'} — ${entry.workspace || 'Workspace'}</span>
+                <h3 style="margin: 4px 0 0 0; font-size: 16px; color: var(--primary);">${entry.title || 'Untitled'}</h3>
+              </div>
+              <div style="display: flex; gap: 8px;">
+                <span class="${sevClass}">${entry.severity || 'UNKNOWN SEVERITY'}</span>
+                <span class="${statClass}">${entry.status || 'UNKNOWN STATUS'}</span>
+              </div>
+            </div>
+            
+            <div style="display: flex; flex-direction: column; gap: 8px; font-size: 13px; margin-top: 12px; border-top: 1px solid rgba(255,255,255,0.05); padding-top: 12px;">
+              <div><strong style="color: var(--muted);">Category:</strong> <span style="font-family: var(--font-mono); font-size: 12px;">${entry.category || '—'}</span></div>
+              <div><strong style="color: var(--muted);">Source:</strong> <span style="font-family: var(--font-mono); font-size: 12px;">${entry.source || '—'}</span></div>
+              <div><strong style="color: var(--muted);">Summary:</strong> ${entry.summary || '—'}</div>
+              <div style="background: rgba(56, 189, 248, 0.05); padding: 8px 12px; border-radius: 6px; border-left: 2px solid var(--primary); margin-top: 4px;">
+                <strong style="color: var(--primary);">Suggestion:</strong> ${entry.suggestion || '—'}
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+      
+      html += '</div>';
+      $('feedback-log').innerHTML = html;
+    }
+
     let currentAbortController = null;
     async function load() {
       if (currentAbortController) currentAbortController.abort(); currentAbortController = new AbortController(); const { signal } = currentAbortController;
@@ -341,7 +408,7 @@
       const range = $('rangeFilter')?.value || 'current_session';
       const source = $('sourceFilter')?.value || 'all';
       
-      try { const res = await fetch(`/api/summary?range=${range}&source=${source}`, { cache:'no-store', signal }); if (!res.ok) { const err = await res.json().catch(() => ({ error: res.statusText })); throw new Error(err.error || `HTTP ${res.status}`); } const data = await res.json(); const x = normalize(data); renderKpis(x); renderWarnings(x); renderSystem(x); renderBreakdown(x); renderAntigravity(data); renderToolEffectiveness(x); renderCache(x); renderInvalidation(x); renderSecurity(x); renderRouteLinks(data); renderRouteLinkExamples(data); renderRecent(x); renderProvenance(data); renderContext(data); renderTrustBanner(data); renderTrustMetrics(data); $('raw').textContent = JSON.stringify(data, null, 2); $('updated').textContent = `Updated ${new Date().toLocaleTimeString()}`; }
+      try { const res = await fetch(`/api/summary?range=${range}&source=${source}`, { cache:'no-store', signal }); if (!res.ok) { const err = await res.json().catch(() => ({ error: res.statusText })); throw new Error(err.error || `HTTP ${res.status}`); } const data = await res.json(); const x = normalize(data); renderKpis(x); renderWarnings(x); renderSystem(x); renderBreakdown(x); renderAntigravity(data); renderToolEffectiveness(x); renderCache(x); renderInvalidation(x); renderSecurity(x); renderRouteLinks(data); renderRouteLinkExamples(data); renderRecent(x); renderProvenance(data); renderContext(data); renderTrustBanner(data); renderTrustMetrics(data); renderFeedback(data); $('raw').textContent = JSON.stringify(data, null, 2); $('updated').textContent = `Updated ${new Date().toLocaleTimeString()}`; }
       catch (e) { if (e.name === 'AbortError') return; $('warnings').innerHTML = `<div class="warning">Dashboard error: ${e.message}</div>`; $('updated').textContent = 'Error'; }
     }
     load(); setInterval(load, 3000);

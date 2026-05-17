@@ -275,6 +275,95 @@ def calculate_confidence(filtered_rows, outcomes, status_context) -> str:
     return "missing"
 
 
+def load_agent_feedback(filepath: str | None = None) -> dict:
+    if filepath is None:
+        # Use HERE.parent (which is the pi_lite repository root) so the file is parsed
+        # from the location where it is versioned and committed.
+        pi_lite_root = Path(__file__).resolve().parent.parent
+        filepath = str(pi_lite_root / "docs" / "experience" / "agent-feedback-log.md")
+    
+    path = Path(filepath)
+    result = {
+        "source_file": str(path),
+        "exists": False,
+        "count": 0,
+        "entries": []
+    }
+    
+    if not path.exists():
+        return result
+        
+    result["exists"] = True
+    try:
+        content = path.read_text(encoding="utf-8")
+    except Exception:
+        return result
+        
+    # Split on lines beginning with '## '
+    # The split will return a list where the first element is the text before the first '## ' (usually header), and subsequent elements are the entries
+    sections = content.split("\n## ")
+    if len(sections) == 1 and not content.startswith("## "):
+        # Check if first line starts with '## '
+        if content.startswith("## "):
+            sections = [""] + content[3:].split("\n## ")
+            
+    entries = []
+    
+    # Process sections starting from index 1 (or 0 if the content started with '## ' directly and we want to parse it)
+    start_idx = 1
+    if content.strip().startswith("## "):
+        # If the file begins with a '## ' block directly, the split might make sections[0] have the first entry body or empty
+        # Let's make it robust by checking if sections[0] contains '## '
+        pass
+        
+    for sec in sections[1:]:
+        lines = sec.split("\n")
+        header = lines[0].strip()
+        
+        # Parse title header: [Date] — [Workspace] — [Title]
+        parts = [p.strip() for p in header.split(" — ")]
+        date = parts[0] if len(parts) > 0 else ""
+        workspace = parts[1] if len(parts) > 1 else ""
+        title = " — ".join(parts[2:]) if len(parts) > 2 else (parts[1] if len(parts) == 2 else parts[0])
+        
+        entry = {
+            "date": date,
+            "workspace": workspace,
+            "title": title,
+            "category": "",
+            "severity": "",
+            "status": "",
+            "source": "",
+            "summary": "",
+            "suggestion": "",
+            "raw": "## " + sec
+        }
+        
+        # Parse bullet fields: - Key: Value
+        for line in lines[1:]:
+            line_strip = line.strip()
+            if line_strip.startswith("- "):
+                bullet_content = line_strip[2:].strip()
+                if ":" in bullet_content:
+                    k, v = bullet_content.split(":", 1)
+                    k_lower = k.strip().lower()
+                    v_val = v.strip()
+                    if k_lower in entry:
+                        entry[k_lower] = v_val
+                        
+        entries.append(entry)
+        
+    # Sort newest first based on date string descending
+    try:
+        entries.sort(key=lambda e: e.get("date") or "", reverse=True)
+    except Exception:
+        pass
+        
+    result["entries"] = entries
+    result["count"] = len(entries)
+    return result
+
+
 def build_trust_summary(rows, filtered_rows, outcomes, filtered_outcomes, status_context, range_name):
     # 1. Compute trust state for range-filtered rows (active selection)
     source_counts = {
@@ -426,6 +515,16 @@ def build_trust_summary(rows, filtered_rows, outcomes, filtered_outcomes, status
     tests_run = len([o for o in filtered_outcomes if o.get("event") == "tests_run"])
     commit_created = len([o for o in filtered_outcomes if o.get("event") == "commit_created"])
         
+    feedback_data = load_agent_feedback()
+    feedback_entries = feedback_data.get("entries", [])
+    agent_feedback_summary = {
+        "source_file": feedback_data.get("source_file"),
+        "exists": feedback_data.get("exists", False),
+        "count": feedback_data.get("count", 0),
+        "open_count": len([e for e in feedback_entries if e.get("status", "").lower() == "open"]),
+        "latest": feedback_entries[:5]
+    }
+
     return {
         "range": range_name,
         "current_session_id": current_session_id,
@@ -438,6 +537,7 @@ def build_trust_summary(rows, filtered_rows, outcomes, filtered_outcomes, status
         "agent_usage_state": agent_usage_state,
         "agent_usage_message": agent_usage_message,
         "attribution_confidence": range_confidence,
+        "agent_feedback": agent_feedback_summary,
         "current_metrics": {
             "mcp_calls": mcp_calls,
             "scan_topology_calls": scan_topology_calls,
