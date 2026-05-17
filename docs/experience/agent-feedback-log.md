@@ -86,3 +86,15 @@ Observed
 - Source: antigravity
 - Summary: Current dashboard did not distinguish current session from historical usage.
 - Suggestion: Add current-session and all-time telemetry filters.
+
+---
+
+## 2026-05-17 — option-chain-app — lightweight topology summary
+
+- Category: telemetry
+- Severity: low
+- Status: done
+- Source: antigravity
+- Summary: Added `get_topology_summary` tool and `GET /api/topology-summary` route.
+- Suggestion: Replaces scan_topology calls for smoke-check counts (scanned files, routes, freshness).
+

@@ -1,9 +1,13 @@
+import sys
+from pathlib import Path
+home = Path(__file__).resolve().parents[1]
+if str(home) not in sys.path:
+    sys.path.insert(0, str(home))
+
 import logging
 import os
-import sys
 import json
 import subprocess
-from pathlib import Path
 from time import perf_counter
 from typing import Any
 from fastmcp import FastMCP
@@ -105,6 +109,14 @@ async def scan_topology(agent: str = "antigravity", task_id: str | None = None, 
     start = perf_counter(); params = {"root": target_root(workspace)}; params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
     topo = await rpc.call("scan_topology", params); services = len(topo.get("services", [])) if isinstance(topo, dict) else 0; routes = len(topo.get("http_routes", [])) if isinstance(topo, dict) else 0
     return format_json(response_envelope(f"Scanned topology via Rust: {services} services and {routes} HTTP routes detected.", topo, risk="medium" if isinstance(topo, dict) and topo.get("truncated") else "low", confidence=0.9, scope="repo", actions=["Topology scan reached its file budget; narrow PI_LITE_ROOT if needed."] if isinstance(topo, dict) and topo.get("truncated") else [], meta={"tool": "scan_topology", "latency_ms": elapsed_ms(start), "source": "rust_rpc", "topology_root": target_root(workspace)}))
+
+@mcp.tool()
+async def get_topology_summary(agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
+    """Get a lightweight signal-only summary of the topology."""
+    start = perf_counter()
+    from dashboard.summary import build_topology_summary
+    res = build_topology_summary()
+    return format_json(response_envelope("Lightweight topology summary retrieved.", res, scope="repo", meta={"tool": "get_topology_summary", "latency_ms": elapsed_ms(start)}))
 
 @mcp.tool()
 async def trace_service_flow(service: str, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:

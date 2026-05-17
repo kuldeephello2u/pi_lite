@@ -149,6 +149,17 @@
     </section>
 
     <div class="grid-main">
+      <section>
+        <h2>Topology Summary</h2>
+        <div id="topology-summary">
+          <div class="data-row"><span class="data-label">Status</span><span class="badge state-unknown" id="topo-summary-ready" style="font-size: 11px;">Loading...</span></div>
+          <div class="data-row"><span class="data-label">Files Scanned</span><span class="data-value" id="topo-summary-files">--</span></div>
+          <div class="data-row"><span class="data-label">HTTP Routes</span><span class="data-value" id="topo-summary-routes">--</span></div>
+          <div class="data-row"><span class="data-label">Client Calls</span><span class="data-value" id="topo-summary-calls">--</span></div>
+          <div class="data-row"><span class="data-label">Route Links</span><span class="data-value" id="topo-summary-links">--</span></div>
+          <div class="data-row"><span class="data-label">Freshness Age</span><span class="data-value" id="topo-summary-age">--</span></div>
+        </div>
+      </section>
       <section><h2>System Status</h2><div id="system"></div></section>
       <section><h2>Graph Breakdown</h2><div id="breakdown"></div></section>
       <section><h2>Agent Activity</h2><div id="antigravity"></div></section>
@@ -430,7 +441,56 @@
       const range = $('rangeFilter')?.value || 'current_session';
       const source = $('sourceFilter')?.value || 'all';
       
-      try { const res = await fetch(`/api/summary?range=${range}&source=${source}`, { cache:'no-store', signal }); if (!res.ok) { const err = await res.json().catch(() => ({ error: res.statusText })); throw new Error(err.error || `HTTP ${res.status}`); } const data = await res.json(); const x = normalize(data); renderKpis(x); renderWarnings(x); renderSystem(x); renderBreakdown(x); renderAntigravity(data); renderToolEffectiveness(x); renderCache(x); renderInvalidation(x); renderSecurity(x); renderRouteLinks(data); renderRouteLinkExamples(data); renderRecent(x); renderProvenance(data); renderContext(data); renderTrustBanner(data); renderTrustMetrics(data); renderFeedback(data); $('raw').textContent = JSON.stringify(data, null, 2); $('updated').textContent = `Updated ${new Date().toLocaleTimeString()}`; }
+      try {
+        const res = await fetch(`/api/summary?range=${range}&source=${source}`, { cache:'no-store', signal });
+        if (!res.ok) { const err = await res.json().catch(() => ({ error: res.statusText })); throw new Error(err.error || `HTTP ${res.status}`); }
+        const data = await res.json();
+        const x = normalize(data);
+        renderKpis(x);
+        renderWarnings(x);
+        renderSystem(x);
+        renderBreakdown(x);
+        renderAntigravity(data);
+        renderToolEffectiveness(x);
+        renderCache(x);
+        renderInvalidation(x);
+        renderSecurity(x);
+        renderRouteLinks(data);
+        renderRouteLinkExamples(data);
+        renderRecent(x);
+        renderProvenance(data);
+        renderContext(data);
+        renderTrustBanner(data);
+        renderTrustMetrics(data);
+        renderFeedback(data);
+        $('raw').textContent = JSON.stringify(data, null, 2);
+        
+        // Fetch topology summary
+        const topoRes = await fetch('/api/topology-summary', { cache: 'no-store', signal });
+        if (topoRes.ok) {
+          const topoData = await topoRes.json();
+          const readyBadge = $('topo-summary-ready');
+          if (topoData.ready) {
+            readyBadge.textContent = 'READY';
+            readyBadge.className = 'badge good';
+          } else {
+            readyBadge.textContent = 'NOT READY';
+            readyBadge.className = 'badge bad';
+          }
+          $('topo-summary-files').textContent = topoData.graph?.files_scanned ?? 0;
+          $('topo-summary-routes').textContent = topoData.routes?.http_routes ?? 0;
+          $('topo-summary-calls').textContent = topoData.routes?.client_calls ?? 0;
+          $('topo-summary-links').textContent = topoData.routes?.route_links ?? 0;
+          const age = topoData.freshness?.age_seconds ?? 0;
+          if (age >= 999999) {
+            $('topo-summary-age').textContent = '—';
+          } else {
+            $('topo-summary-age').textContent = age >= 3600 ? `${(age/3600).toFixed(1)}h` : `${Math.floor(age/60)}m ${age%60}s`;
+          }
+        }
+        
+        $('updated').textContent = `Updated ${new Date().toLocaleTimeString()}`;
+      }
       catch (e) { if (e.name === 'AbortError') return; $('warnings').innerHTML = `<div class="warning">Dashboard error: ${e.message}</div>`; $('updated').textContent = 'Error'; }
     }
     load(); setInterval(load, 3000);
