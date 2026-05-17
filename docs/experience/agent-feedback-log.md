@@ -98,3 +98,15 @@ Observed
 - Summary: Added `get_topology_summary` tool and `GET /api/topology-summary` route.
 - Suggestion: Replaces scan_topology calls for smoke-check counts (scanned files, routes, freshness).
 
+---
+
+## 2026-05-18 — option-chain-app — stale script detection & HTTP smoke runner guidance
+
+- Category: static-analysis / telemetry
+- Severity: medium
+- Status: accepted
+- Source: antigravity
+- Summary: Real-world dev scripts (like `seed_history.py`) can reference missing database fields or outdated models without being flagged during static dependency checks. Furthermore, in-memory testing of async server routes via `TestClient` often causes event loop collisions when interacting with async database connection pools (`asyncpg`).
+- Suggestion: 
+  1. Add static checks in Pi Lite to analyze and flag executable script files referencing deleted database schema columns or outdated imported module patterns.
+  2. Document and standardize guidance advocating lightweight live HTTP smoke test execution (e.g. `curl` queries on loopback/running server processes) rather than spawning in-process test runners that collide with running async event loops.
