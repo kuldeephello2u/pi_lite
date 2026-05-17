@@ -76,7 +76,11 @@ recover_stale_lock() {
         return 0
     fi
     local lock_pid
-    lock_pid=$(tr -cd '0-9' < "$LOCK_PATH" || true)
+    if grep -q '"pid"' "$LOCK_PATH" 2>/dev/null; then
+        lock_pid=$(grep -o '"pid"[[:space:]]*:[[:space:]]*[0-9]*' "$LOCK_PATH" | cut -d: -f2 | tr -d ' ' || true)
+    else
+        lock_pid=$(tr -cd '0-9' < "$LOCK_PATH" || true)
+    fi
     if [[ -z "$lock_pid" ]]; then
         echo "🧹 Removing invalid substrate lock: $LOCK_PATH"
         rm -f "$LOCK_PATH"
@@ -119,7 +123,11 @@ fuser -k 8000/tcp 8080/tcp 8081/tcp 8501/tcp 8765/tcp 2>/dev/null || true
 
 SUBSTRATE_PID=""
 if [[ -f "$LOCK_PATH" ]]; then
-    LOCK_PID=$(tr -cd '0-9' < "$LOCK_PATH" || true)
+    if grep -q '"pid"' "$LOCK_PATH" 2>/dev/null; then
+        LOCK_PID=$(grep -o '"pid"[[:space:]]*:[[:space:]]*[0-9]*' "$LOCK_PATH" | cut -d: -f2 | tr -d ' ' || true)
+    else
+        LOCK_PID=$(tr -cd '0-9' < "$LOCK_PATH" || true)
+    fi
     if pid_alive "$LOCK_PID" && pid_cmd_contains "$LOCK_PID" "pi_server" && [[ -S "$SOCKET_PATH" ]]; then
         SUBSTRATE_PID="$LOCK_PID"
         echo "♻️  Reusing live Rust Substrate PID $SUBSTRATE_PID"

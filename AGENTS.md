@@ -27,6 +27,7 @@ See `docs/directory_map.md` for detailed ownership.
 
 ## Entry Points
 
+- `scripts/pi_lite_ensure.sh` is the dynamic, project-neutral ensure launcher to verify, boot, or reuse a background Pi Lite instance.
 - `pi_lite_start.sh` starts substrate, MCP bridge, and telemetry dashboard.
 - `scripts/reboot_bridge.sh` restarts only the Python MCP bridge and dashboard.
 - `rust_core/src/main/mod.rs` is the Rust `pi_server` binary entry.

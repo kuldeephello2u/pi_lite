@@ -214,16 +214,21 @@ To prevent Pi Lite from behaving aggressively or interfering with developer envi
 
 ## 9. Migration Plan from legacy `pi_lite_start.sh`
 
-The migration to the generic service model will proceed in five isolated phases:
+The migration to the generic service model will proceed in isolated phases:
 
 ```
-[Phase A: Doc Plan] ──► [Phase B: Service-Mode] ──► [Phase C: Attach protocol] ──► [Phase D: Dashboard UI] ──► [Phase E: Systemd]
+[Phase A: Doc Plan] ──► [Phase B0: Ensure Launcher] ──► [Phase B1: Service-Mode] ──► [Phase C: Attach protocol] ──► [Phase D: Dashboard UI] ──► [Phase E: Systemd]
 ```
 
-* **Phase A — Documentation Only (Current Phase)**:
+* **Phase A — Documentation Only (Completed)**:
   * Draft the architectural blueprint and dynamic model.
   * Introduce zero runtime changes; keep standard execution paths untouched.
-* **Phase B — Service-Mode Design**:
+* **Phase B0 — Ensure Launcher (Completed & Verified)**:
+  * Create `scripts/pi_lite_ensure.sh`, a generic project-neutral launcher that validates a `--root` argument.
+  * Perform active health checks via `/api/topology-readiness` and `rpc_probe.py` status.
+  * Ensure subsequent health checks do not duplicate processes and reuse healthy running instances.
+  * Provide detached background daemon starting via `nohup`.
+* **Phase B1 — Service-Mode Design**:
   * Implement the `--service-mode` flag in `pi_lite_start.sh`.
   * Update `pi_server` (Rust core) to skip indexing if no `--root` is provided, starting cleanly in idle state.
 * **Phase C — Workspace Attach Protocol**:
