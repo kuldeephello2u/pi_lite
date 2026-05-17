@@ -534,6 +534,7 @@ def build_summary(include_file_facts=False):
             rows.extend(data)
             sources.append(str(path))
 
+    rows.sort(key=lambda r: str(r.get("timestamp", "")))
     outcomes, outcome_sources = load_outcomes()
     raw_reports = {name: first_json(paths) for name, paths in REPORTS.items()}
     reports = prune_reports_payload(raw_reports, include_file_facts=include_file_facts)
