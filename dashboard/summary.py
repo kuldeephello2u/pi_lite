@@ -91,6 +91,367 @@ REPORTS = {
 }
 
 
+def parse_range_filter(range_name: str | None) -> str:
+    if range_name in {"current_session", "today", "last_10m", "last_1h", "all_time"}:
+        return range_name
+    return "current_session"
+
+
+def get_row_timestamp(row) -> datetime | None:
+    ts = row.get("timestamp")
+    if ts:
+        try:
+            if isinstance(ts, str):
+                if ts.endswith("Z"):
+                    ts = ts[:-1] + "+00:00"
+                return datetime.fromisoformat(ts)
+        except Exception:
+            pass
+    mtime = row.get("_source_mtime")
+    if mtime is not None:
+        try:
+            return datetime.fromtimestamp(float(mtime), tz=timezone.utc)
+        except Exception:
+            pass
+    return None
+
+
+def classify_source(row) -> str:
+    # 1. Direct fields indicating active identity
+    agent = row.get("agent")
+    if agent and "antigravity" in str(agent).lower():
+        return "antigravity_mcp"
+    
+    cmd = row.get("cmd")
+    if cmd and "antigravity" in str(cmd).lower():
+        return "antigravity_mcp"
+        
+    command = row.get("command")
+    if command and "antigravity" in str(command).lower():
+        return "antigravity_mcp"
+        
+    source_field = row.get("source") or row.get("_source")
+    if source_field and "antigravity" in str(source_field).lower():
+        return "antigravity_mcp"
+        
+    ua = row.get("user_agent")
+    if ua and "antigravity" in str(ua).lower():
+        return "antigravity_mcp"
+
+    caller = row.get("caller")
+    if caller and "antigravity" in str(caller).lower():
+        return "antigravity_mcp"
+
+    client = row.get("client")
+    if client and "antigravity" in str(client).lower():
+        return "antigravity_mcp"
+
+    # 2. Context dictionary direct caller fields only
+    context = row.get("context")
+    if isinstance(context, dict):
+        for direct_field in ["agent", "source", "caller", "client", "user_agent", "command", "cmd", "caller_type"]:
+            val = context.get(direct_field)
+            if val and "antigravity" in str(val).lower():
+                return "antigravity_mcp"
+
+    tool = row.get("tool") or row.get("name")
+    caller = row.get("caller")
+    command = row.get("command")
+    
+    # cli_probe check
+    if (caller and any(x in str(caller).lower() for x in ["rpc_probe", "cli", "pi_lite_ensure", "ensure"])) or \
+       (command and any(x in str(command).lower() for x in ["rpc_probe", "cli", "pi_lite_ensure", "ensure"])):
+        return "cli_probe"
+    if tool == "status" and (caller and "rpc_probe" in str(caller)):
+        return "cli_probe"
+    if row.get("source") == "cli" or row.get("caller_type") == "cli":
+        return "cli_probe"
+
+    # dashboard_poll check
+    _source = row.get("_source")
+    request_path = row.get("request_path")
+    if _source and "dashboard" in str(_source).lower():
+        return "dashboard_poll"
+    if request_path and any(p in str(request_path) for p in ["/api/summary", "/api/status", "/api/reboot"]):
+        return "dashboard_poll"
+    if caller and "dashboard" in str(caller).lower():
+        return "dashboard_poll"
+
+    # internal check
+    if tool == "heartbeat" or row.get("event") == "heartbeat" or row.get("type") == "heartbeat":
+        return "internal"
+    if row.get("source") == "internal" or row.get("caller_type") == "internal":
+        return "internal"
+        
+    return "unknown"
+
+
+def filter_rows_by_range(rows, range_name, current_session_id=None):
+    from datetime import timedelta
+    now = datetime.now(timezone.utc)
+    filtered = []
+    for r in rows:
+        ts = get_row_timestamp(r)
+        if not ts:
+            if range_name == "all_time":
+                filtered.append(r)
+            continue
+        
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+            
+        if range_name == "current_session":
+            ctx = r.get("context")
+            row_sess_id = None
+            if isinstance(ctx, dict):
+                row_sess_id = ctx.get("session_id")
+            if not row_sess_id:
+                row_sess_id = r.get("session_id")
+            
+            if row_sess_id and current_session_id and row_sess_id == current_session_id:
+                filtered.append(r)
+        elif range_name == "today":
+            if ts.date() == now.date():
+                filtered.append(r)
+        elif range_name == "last_10m":
+            if ts >= now - timedelta(minutes=10):
+                filtered.append(r)
+        elif range_name == "last_1h":
+            if ts >= now - timedelta(hours=1):
+                filtered.append(r)
+        elif range_name == "all_time":
+            filtered.append(r)
+    return filtered
+
+
+def calculate_confidence(filtered_rows, outcomes, status_context) -> str:
+    # 1. Direct MCP call check
+    has_direct_mcp_call = any(classify_source(r) == "antigravity_mcp" for r in filtered_rows)
+    if has_direct_mcp_call:
+        return "high"
+        
+    # 2. Outcome check
+    task_started = len([o for o in outcomes if o.get("event") == "task_started"])
+    task_completed = len([o for o in outcomes if o.get("event") in {"task_completed", "completed"}])
+    task_abandoned = len([o for o in outcomes if o.get("event") in {"task_abandoned", "abandoned"}])
+    edit_completed = len([o for o in outcomes if o.get("event") == "edit_completed"])
+    tests_run = len([o for o in outcomes if o.get("event") == "tests_run"])
+    commit_created = len([o for o in outcomes if o.get("event") == "commit_created"])
+    has_antigravity_outcome = (task_started > 0 or task_completed > 0 or task_abandoned > 0 or edit_completed > 0 or commit_created > 0)
+    if has_antigravity_outcome:
+        return "medium"
+        
+    # 3. Context check
+    has_context_antigravity = False
+    if isinstance(status_context, dict):
+        for k, v in status_context.items():
+            if "antigravity" in str(v).lower():
+                has_context_antigravity = True
+                break
+    if not has_context_antigravity:
+        for r in filtered_rows:
+            ctx = r.get("context")
+            if isinstance(ctx, dict):
+                for k, v in ctx.items():
+                    if "antigravity" in str(v).lower():
+                        has_context_antigravity = True
+                        break
+                if has_context_antigravity:
+                    break
+            elif ctx and "antigravity" in str(ctx).lower():
+                has_context_antigravity = True
+                break
+            for field in ["agent", "source", "_source", "caller", "client", "user_agent", "cmd", "command", "workspace", "root"]:
+                val = r.get(field)
+                if val and "antigravity" in str(val).lower():
+                    has_context_antigravity = True
+                    break
+            if has_context_antigravity:
+                break
+                
+    if has_context_antigravity:
+        return "low"
+        
+    return "missing"
+
+
+def build_trust_summary(rows, filtered_rows, outcomes, filtered_outcomes, status_context, range_name):
+    # 1. Compute trust state for range-filtered rows (active selection)
+    source_counts = {
+        "antigravity_mcp": 0,
+        "cli_probe": 0,
+        "dashboard_poll": 0,
+        "internal": 0,
+        "unknown": 0
+    }
+    
+    for r in filtered_rows:
+        src = classify_source(r)
+        if src in source_counts:
+            source_counts[src] += 1
+        else:
+            source_counts["unknown"] += 1
+            
+    all_missing_attribution = len(filtered_rows) > 0 and all(
+        not r.get("agent") and not r.get("context") and not r.get("cmd") and not r.get("source") and not r.get("user_agent")
+        for r in filtered_rows
+    )
+    
+    mcp_calls_count = len([r for r in filtered_rows if (r.get("tool") or r.get("name")) != "heartbeat"])
+    
+    if all_missing_attribution:
+        range_state = "UNKNOWN"
+    elif source_counts["antigravity_mcp"] > 0:
+        range_state = "YES"
+    elif mcp_calls_count > 0:
+        range_state = "PARTIAL"
+    else:
+        range_state = "NO"
+
+    # 2. Compute current session details and session ID
+    current_session_id = ""
+    active_root = str(ROOT)
+    if isinstance(status_context, dict):
+        current_session_id = status_context.get("session_id") or ""
+        active_root = status_context.get("repo_root") or str(ROOT)
+
+    # 3. Compute trust state for the current session specifically
+    curr_rows = filter_rows_by_range(rows, "current_session", current_session_id=current_session_id)
+    curr_outcomes = filter_rows_by_range(outcomes, "current_session", current_session_id=current_session_id)
+    curr_source_counts = Counter(classify_source(r) for r in curr_rows)
+    curr_mcp_calls = len([r for r in curr_rows if (r.get("tool") or r.get("name")) != "heartbeat"])
+    curr_antigravity_mcp_calls = curr_source_counts["antigravity_mcp"]
+    curr_all_missing = len(curr_rows) > 0 and all(
+        not r.get("agent") and not r.get("context") and not r.get("cmd") and not r.get("source") and not r.get("user_agent")
+        for r in curr_rows
+    )
+    if curr_all_missing:
+        curr_state = "UNKNOWN"
+    elif curr_antigravity_mcp_calls > 0:
+        curr_state = "YES"
+    elif curr_mcp_calls > 0:
+        curr_state = "PARTIAL"
+    else:
+        curr_state = "NO"
+
+    # 4. Compute trust state for all_time
+    all_rows = filter_rows_by_range(rows, "all_time")
+    all_source_counts = Counter(classify_source(r) for r in all_rows)
+    all_mcp_calls = len([r for r in all_rows if (r.get("tool") or r.get("name")) != "heartbeat"])
+    all_antigravity_mcp_calls = all_source_counts["antigravity_mcp"]
+    all_missing_alltime = len(all_rows) > 0 and all(
+        not r.get("agent") and not r.get("context") and not r.get("cmd") and not r.get("source") and not r.get("user_agent")
+        for r in all_rows
+    )
+    if all_missing_alltime:
+        all_state = "UNKNOWN"
+    elif all_antigravity_mcp_calls > 0:
+        all_state = "YES"
+    elif all_mcp_calls > 0:
+        all_state = "PARTIAL"
+    else:
+        all_state = "NO"
+
+    # 5. Compute attribution confidence levels
+    range_confidence = calculate_confidence(filtered_rows, filtered_outcomes, status_context)
+    curr_confidence = calculate_confidence(curr_rows, curr_outcomes, status_context)
+    all_confidence = calculate_confidence(all_rows, outcomes, status_context)
+
+    # 6. Apply safeguards: YES should require high or medium attribution confidence.
+    # Unknown context-only rows should not become YES.
+    if range_state == "YES" and range_confidence not in {"high", "medium"}:
+        range_state = "PARTIAL"
+    if curr_state == "YES" and curr_confidence not in {"high", "medium"}:
+        curr_state = "PARTIAL"
+    if all_state == "YES" and all_confidence not in {"high", "medium"}:
+        all_state = "PARTIAL"
+
+    # 7. Resolve combination message logic
+    if range_name == "all_time":
+        agent_usage_state = all_state
+        if all_state == "YES":
+            agent_usage_message = "Historical usage proven."
+        elif all_state == "PARTIAL":
+            agent_usage_message = "Pi Lite has historical calls, but Antigravity-origin usage is not proven."
+        elif all_state == "NO":
+            agent_usage_message = "Pi Lite is running, but no historical MCP usage is recorded."
+        else:
+            agent_usage_message = "Pi Lite has historical telemetry, but source attribution is missing."
+    else:
+        # Range is current_session, today, last_10m, or last_1h
+        agent_usage_state = range_state
+        range_label = range_name.replace("_", " ")
+        if range_state == "YES":
+            agent_usage_message = f"Antigravity is using Pi Lite now ({source_counts['antigravity_mcp']} MCP calls in this {range_label})."
+        elif range_state == "PARTIAL":
+            if all_state == "YES":
+                agent_usage_message = f"Historical Antigravity usage exists, but {range_label} usage is only partial."
+            else:
+                agent_usage_message = f"Pi Lite has calls, but Antigravity-origin usage is not proven in this {range_label}."
+        elif range_state == "NO":
+            if all_state == "YES":
+                agent_usage_message = f"Historical Antigravity usage exists, but {range_label} has no usage."
+            else:
+                agent_usage_message = f"Pi Lite is running, but no MCP usage is recorded for this {range_label}."
+        else: # UNKNOWN
+            agent_usage_message = "Pi Lite has telemetry, but source attribution is missing."
+
+    # 8. Retrieve timestamps of interest
+    last_mcp_call_at = ""
+    last_topology_scan_at = ""
+    last_antigravity_call_at = ""
+    
+    for r in reversed(filtered_rows):
+        ts = r.get("timestamp")
+        if not ts:
+            continue
+        tool = r.get("tool") or r.get("name")
+        src = classify_source(r)
+        
+        if not last_mcp_call_at and tool != "heartbeat":
+            last_mcp_call_at = ts
+        if not last_topology_scan_at and tool == "scan_topology":
+            last_topology_scan_at = ts
+        if not last_antigravity_call_at and src == "antigravity_mcp":
+            last_antigravity_call_at = ts
+            
+    mcp_calls = len([r for r in filtered_rows if (r.get("tool") or r.get("name")) != "heartbeat"])
+    scan_topology_calls = len([r for r in filtered_rows if (r.get("tool") or r.get("name")) == "scan_topology"])
+    status_calls = len([r for r in filtered_rows if (r.get("tool") or r.get("name")) in {"status", "get_operational_stats"}])
+    
+    task_started = len([o for o in filtered_outcomes if o.get("event") == "task_started"])
+    task_completed = len([o for o in filtered_outcomes if o.get("event") in {"task_completed", "completed"}])
+    task_abandoned = len([o for o in filtered_outcomes if o.get("event") in {"task_abandoned", "abandoned"}])
+    edit_completed = len([o for o in filtered_outcomes if o.get("event") == "edit_completed"])
+    tests_run = len([o for o in filtered_outcomes if o.get("event") == "tests_run"])
+    commit_created = len([o for o in filtered_outcomes if o.get("event") == "commit_created"])
+        
+    return {
+        "range": range_name,
+        "current_session_id": current_session_id,
+        "active_root": active_root,
+        "last_mcp_call_at": last_mcp_call_at,
+        "last_topology_scan_at": last_topology_scan_at,
+        "last_antigravity_call_at": last_antigravity_call_at,
+        "last_dashboard_refresh_at": datetime.now(timezone.utc).isoformat(),
+        "source_counts": source_counts,
+        "agent_usage_state": agent_usage_state,
+        "agent_usage_message": agent_usage_message,
+        "attribution_confidence": range_confidence,
+        "current_metrics": {
+            "mcp_calls": mcp_calls,
+            "scan_topology_calls": scan_topology_calls,
+            "status_calls": status_calls,
+            "task_started": task_started,
+            "task_completed": task_completed,
+            "task_abandoned": task_abandoned,
+            "edit_completed": edit_completed,
+            "tests_run": tests_run,
+            "commit_created": commit_created
+        }
+    }
+
+
 def read_json(path: Path):
     if not path.exists():
         return None
@@ -525,7 +886,7 @@ def build_file_facts(service=None, file=None):
     }
 
 
-def build_summary(include_file_facts=False):
+def build_summary(include_file_facts=False, range_name="current_session", source_filter="all"):
     rows = []
     sources = []
     for path in get_telemetry_logs():
@@ -534,6 +895,7 @@ def build_summary(include_file_facts=False):
             rows.extend(data)
             sources.append(str(path))
 
+    rows.sort(key=lambda r: str(r.get("timestamp", "")))
     outcomes, outcome_sources = load_outcomes()
     raw_reports = {name: first_json(paths) for name, paths in REPORTS.items()}
     reports = prune_reports_payload(raw_reports, include_file_facts=include_file_facts)
@@ -563,6 +925,51 @@ def build_summary(include_file_facts=False):
                 context = r["context"]
                 break
 
+    rng = parse_range_filter(range_name)
+    current_session_id = context.get("session_id") if isinstance(context, dict) else None
+
+    # Filter rows and outcomes by time range
+    range_filtered_rows = filter_rows_by_range(rows, rng, current_session_id=current_session_id)
+    range_filtered_outcomes = filter_rows_by_range(outcomes, rng, current_session_id=current_session_id)
+
+    # Build trust summary using range-filtered data (before applying source filter)
+    trust = build_trust_summary(rows, range_filtered_rows, outcomes, range_filtered_outcomes, context, rng)
+
+    # Append validation state warnings to the warnings array
+    if trust["agent_usage_state"] == "NO":
+        warnings.append("Pi Lite is running, but no MCP usage is recorded for this filter.")
+    elif trust["agent_usage_state"] == "PARTIAL":
+        warnings.append("Pi Lite has calls, but Antigravity-origin usage is not proven.")
+    elif trust["agent_usage_state"] == "UNKNOWN":
+        warnings.append("Pi Lite has telemetry, but source attribution is missing.")
+
+    # Add empty-session outcomes warning to ensure we never fake task counts
+    if rng in {"current_session", "today"} and not range_filtered_outcomes:
+        warnings.append("No agent task outcomes (started, completed, edited, committed) recorded in this session. Task-level telemetry is empty.")
+
+    # Filter by source (if not "all")
+    if source_filter and source_filter != "all":
+        filtered_rows = [r for r in range_filtered_rows if classify_source(r) == source_filter]
+        filtered_outcomes = [o for o in range_filtered_outcomes if classify_source(o) == source_filter]
+    else:
+        filtered_rows = list(range_filtered_rows)
+        filtered_outcomes = list(range_filtered_outcomes)
+
+    filtered_tool_usage = summarize_tools(filtered_rows)
+
+    enriched_filtered_rows = []
+    for r in filtered_rows:
+        rc = dict(r)
+        rc["source"] = classify_source(r)
+        rc["counted_as_agent_usage"] = (rc["source"] == "antigravity_mcp")
+        ctx = r.get("context")
+        rc["session_id"] = (ctx.get("session_id") if isinstance(ctx, dict) else None) or r.get("session_id") or ""
+        rc["root"] = (ctx.get("repo_root") if isinstance(ctx, dict) else None) or r.get("workspace") or ""
+        rc["result"] = "success" if r.get("success") is not False else "failed"
+        rc["cache_hit"] = r.get("cached") or False
+        rc["latency"] = r.get("latency_ms") or 0.0
+        enriched_filtered_rows.append(rc)
+
     return {
         "root": str(ROOT),
         "context": context,
@@ -582,6 +989,15 @@ def build_summary(include_file_facts=False):
             "file_facts_included": bool(include_file_facts),
             "file_facts_count": file_facts_count(topology),
             "file_facts_endpoint": "/api/file-facts",
+        },
+        # Filtered Telemetry Additions
+        "trust": trust,
+        "filtered_tool_usage": filtered_tool_usage,
+        "filtered_recent": enriched_filtered_rows[-100:] if enriched_filtered_rows else [],
+        "filtered_outcomes": filtered_outcomes[-100:] if filtered_outcomes else [],
+        "filter_context": {
+            "range": rng,
+            "source": source_filter or "all",
         },
     }
 

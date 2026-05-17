@@ -52,12 +52,69 @@
     .event-main { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
     .event-meta { display: flex; gap: 12px; font-size: 11px; color: var(--muted); font-family: var(--font-mono); }
     pre { background: #020617; padding: 16px; border-radius: 8px; font-family: var(--font-mono); font-size: 11px; color: #94a3b8; overflow: auto; max-height: 300px; }
+    
+    select {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-family: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+    select:hover {
+      border-color: var(--primary);
+    }
+    
+    .trust-banner {
+      background: rgba(15, 23, 42, 0.6);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px;
+      margin-bottom: 24px;
+      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+    }
+    .trust-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 12px;
+    }
+    .trust-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 16px;
+    }
+    .badge.state-yes { background: rgba(34, 197, 94, 0.15); color: var(--green); border: 1px solid var(--green); }
+    .badge.state-partial { background: rgba(245, 158, 11, 0.15); color: var(--orange); border: 1px solid var(--orange); }
+    .badge.state-no { background: rgba(239, 68, 68, 0.15); color: var(--red); border: 1px solid var(--red); }
+    .badge.state-unknown { background: rgba(148, 163, 184, 0.15); color: var(--muted); border: 1px solid var(--muted); }
   </style>
 </head>
 <body>
   <header>
     <h1>Pi Lite Telemetry Dashboard</h1>
     <div style="display: flex; gap: 16px; align-items: center;">
+      <select id="rangeFilter" onchange="load()">
+        <option value="current_session">Current Session</option>
+        <option value="today">Today</option>
+        <option value="last_10m">Last 10 Minutes</option>
+        <option value="last_1h">Last 1 Hour</option>
+        <option value="all_time">All Time</option>
+      </select>
+      <select id="sourceFilter" onchange="load()">
+        <option value="all">All Sources</option>
+        <option value="antigravity_mcp">Antigravity MCP</option>
+        <option value="cli_probe">CLI Probe</option>
+        <option value="dashboard_poll">Dashboard Poll</option>
+        <option value="internal">Internal</option>
+        <option value="unknown">Unknown</option>
+      </select>
       <button class="btn warn" onclick="rebootBridge()">REBOOT BRIDGE</button>
       <a href="/api/export" class="btn primary">EXPORT BUNDLE</a>
       <div id="updated">Syncing...</div>
@@ -65,6 +122,22 @@
   </header>
 
   <main>
+    <div class="trust-banner" id="trust-banner" style="display: none; margin-bottom: 24px;">
+      <div class="trust-header">
+        <h2 style="margin: 0; border: none; padding: 0;">Telemetry Trust Validation</h2>
+        <span class="badge" id="trust-state" style="font-size: 14px; padding: 4px 12px; border-radius: 8px;">UNKNOWN</span>
+      </div>
+      <div style="font-size: 14px; margin-bottom: 16px; font-weight: 600; color: var(--muted);" id="trust-message">--</div>
+      <div class="trust-grid">
+        <div><div class="kpi-label">Active Root</div><div class="data-value" id="trust-root" style="text-align: left; font-size: 12px;">--</div></div>
+        <div><div class="kpi-label">Session ID</div><div class="data-value" id="trust-session" style="text-align: left; font-size: 12px;">--</div></div>
+        <div><div class="kpi-label">Last MCP Call</div><div class="data-value" id="trust-last-mcp" style="text-align: left; font-size: 12px;">--</div></div>
+        <div><div class="kpi-label">Last Antigravity Call</div><div class="data-value" id="trust-last-ag" style="text-align: left; font-size: 12px;">--</div></div>
+        <div><div class="kpi-label">Last Topology Scan</div><div class="data-value" id="trust-last-scan" style="text-align: left; font-size: 12px;">--</div></div>
+        <div><div class="kpi-label">Active Filter Range</div><div class="data-value" id="trust-active-range" style="text-align: left; font-size: 12px;">--</div></div>
+      </div>
+    </div>
+
     <section style="margin-bottom: 24px;">
       <h2>High-Level KPIs</h2>
       <div class="kpi-grid" id="kpis">
@@ -79,6 +152,7 @@
       <section><h2>System Status</h2><div id="system"></div></section>
       <section><h2>Graph Breakdown</h2><div id="breakdown"></div></section>
       <section><h2>Agent Activity</h2><div id="antigravity"></div></section>
+      <section><h2>Filtered Trust Metrics</h2><div id="trust-metrics"></div></section>
       <section><h2>Warnings</h2><div id="warnings"></div></section>
       <section style="grid-column: span 2"><h2>MCP Tool Telemetry</h2><table><thead><tr><th>Tool</th><th>Calls</th><th>Failures</th><th>Retries</th><th>Abandoned</th><th>Latency</th><th>Edits</th><th>Telemetry</th></tr></thead><tbody id="toolRows"></tbody></table></section>
       <section><h2>Cache Performance</h2><div id="cache"></div></section>
@@ -109,7 +183,7 @@
       catch (e) { $('warnings').innerHTML = `<div class="warning">Bridge reboot failed: ${e.message}</div>`; }
     }
 
-    function normalize(data) { return { status: data.reports?.status || {}, benchmark: data.reports?.benchmark || {}, verification: data.reports?.verification || {}, tools: data.tool_usage?.tools || [], recent: data.recent || [], warnings: data.warnings || [] }; }
+    function normalize(data) { return { status: data.reports?.status || {}, benchmark: data.reports?.benchmark || {}, verification: data.reports?.verification || {}, tools: data.filtered_tool_usage?.tools || data.tool_usage?.tools || [], recent: data.filtered_recent || data.recent || [], warnings: data.warnings || [] }; }
     function renderKpis(x) { $('kpi-nodes').textContent = x.status.graph_nodes || x.status.node_count || '—'; $('kpi-edges').textContent = x.status.graph_edges || x.status.edge_count || '—'; $('kpi-rss').textContent = x.status.rss_mb ? x.status.rss_mb + ' MB' : '—'; const tools = x.tools; const avg = tools.length ? tools.reduce((acc, t) => acc + t.avg_latency_ms, 0) / tools.length : 0; $('kpi-latency').textContent = avg ? avg.toFixed(3) + 'ms' : '—'; }
     function renderWarnings(x) { if (!x.warnings.length) { $('warnings').innerHTML = '<div style="color:var(--green);font-size:13px">✓ No infrastructure warnings</div>'; return; } $('warnings').innerHTML = x.warnings.map(w => `<div class="warning">${w}</div>`).join(''); }
     function renderSystem(x) { $('system').innerHTML = [row('Process ID', x.status.pid || '—'), row('Uptime', (x.status.uptime_seconds || 0) + 's'), row('Snapshot size', (x.status.snapshot_size_kb || 0) + ' KB'), row('Graph version', x.status.graph_version || '—'), row('RSS Peak', (x.status.rss_peak_mb || 0) + ' MB')].join(''); }
@@ -138,7 +212,59 @@
         row('Structural Belongs-To Edges', b.belongs_to_edges ?? '—')
       ].join('');
     }
-    function renderRecent(x) { if (!x.recent.length) { $('recent').innerHTML = '<div class="empty">No recent tool calls recorded.</div>'; return; } $('recent').innerHTML = x.recent.slice(-10).reverse().map(r => `<div class="event"><div class="event-main"><span class="tool">${r.tool || 'unknown'}</span><span class="badge ${r.success === false ? 'bad' : 'good'}">${r.success === false ? 'failed' : 'ok'}</span></div><div class="event-meta"><span>${r.timestamp || '--'}</span><span>${ms(r.latency_ms)}</span><span>${r.result_size_bytes || 0} bytes</span>${r.cached === true ? '<span style="color:var(--green)">cached</span>' : ''}${r.followed_by_edit ? '<span style="color:var(--green)">edit</span>' : ''}${r.abandoned ? '<span style="color:var(--red)">abandoned</span>' : ''}</div></div>`).join(''); }
+    
+    function renderRecent(x) {
+      if (!x.recent.length) {
+        $('recent').innerHTML = '<div class="empty">No recent tool calls matching filters.</div>';
+        return;
+      }
+      
+      const ageStr = (ts) => {
+        if (!ts) return '—';
+        const d = new Date(ts);
+        const secs = Math.floor((new Date() - d) / 1000);
+        if (secs < 0) return 'just now';
+        if (secs < 60) return secs + 's ago';
+        const mins = Math.floor(secs / 60);
+        if (mins < 60) return mins + 'm ago';
+        const hrs = Math.floor(mins / 60);
+        if (hrs < 24) return hrs + 'h ago';
+        return d.toLocaleDateString();
+      };
+
+      $('recent').innerHTML = x.recent.slice(-20).reverse().map(r => {
+        const isSuccess = r.success !== false && !r.error;
+        const countedText = r.counted_as_agent_usage ? 'Yes' : 'No';
+        const countedClass = r.counted_as_agent_usage ? 'badge good' : 'badge state-unknown';
+        const srcText = String(r.source || 'unknown').replace('_', ' ').toUpperCase();
+        const srcBadgeClass = `badge state-${(r.source || 'unknown').replace('_', '-')}`;
+        
+        return `
+          <div class="event" style="padding: 12px; margin-bottom: 12px; background: rgba(30,41,59,0.3); border-radius: 8px; border: 1px solid var(--border);">
+            <div class="event-main" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+              <span class="tool" style="font-size: 14px; font-weight: 700;">${r.tool || 'unknown'}</span>
+              <span class="badge ${isSuccess ? 'good' : 'bad'}">${isSuccess ? 'success' : 'failed'}</span>
+            </div>
+            
+            <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; font-size: 11px; color: var(--muted); margin-bottom: 8px;">
+              <div><strong>Time:</strong> ${r.timestamp || '--'}</div>
+              <div><strong>Age:</strong> ${ageStr(r.timestamp)}</div>
+              <div><strong>Source:</strong> <span class="${srcBadgeClass}">${srcText}</span></div>
+              <div><strong>Agent Usage:</strong> <span class="${countedClass}">${countedText}</span></div>
+              <div><strong>Latency:</strong> ${ms(r.latency ?? r.latency_ms)}</div>
+              <div><strong>Cache:</strong> ${r.cache_hit || r.cached ? '<span style="color:var(--green)">HIT</span>' : 'BYPASS'}</div>
+            </div>
+            
+            <div style="font-size: 10px; font-family: var(--font-mono); color: #64748b; border-top: 1px solid rgba(255,255,255,0.05); padding-top: 6px; overflow-wrap: anywhere;">
+              <div><strong>Session ID:</strong> ${r.session_id || '--'}</div>
+              <div><strong>Workspace Root:</strong> ${r.root || '--'}</div>
+              ${r.error ? `<div style="color:var(--red); margin-top:4px;"><strong>Error:</strong> ${r.error}</div>` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
     function renderProvenance(data) { const p = data.provenance || {}; const conf = p.data_confidence || 'unknown'; let color = 'var(--muted)'; if (conf === 'live') color = 'var(--green)'; else if (conf === 'suspect') color = 'var(--orange)'; else if (conf === 'missing') color = 'var(--red)'; let html = `<div style="margin-bottom:16px"><span class="kpi-label">Confidence:</span><span style="font-family:var(--font-mono);font-weight:bold;color:${color};margin-left:8px">${conf.toUpperCase()}</span></div>`; html += row('Outcome sources', p.outcome_sources?.length || 0); html += row('Telemetry Rows', p.tool_log_rows || 0); html += row('Outcomes', p.outcome_rows || 0); if (p.mock_or_seeded_signals?.length) { html += `<div style="margin-top:12px;font-size:12px;color:var(--orange)">⚠️ Signals:<ul style="padding-left:16px;margin:4px 0">`; html += p.mock_or_seeded_signals.map(s => `<li>${s}</li>`).join(''); html += `</ul></div>`; } $('provenance').innerHTML = html; }
     function renderContext(data) { const ctx = data.context || {}; if (ctx.project_name) document.querySelector('h1').textContent = `Pi Lite Telemetry: ${ctx.project_name}`; const started = ctx.started_at ? new Date(ctx.started_at) : null; const duration = started ? Math.floor((new Date() - started) / 1000) : 0; $('context').innerHTML = [row('Project', ctx.project_name || '—'), row('Branch', ctx.git_branch || '—'), row('Commit', ctx.git_commit ? ctx.git_commit.substring(0, 7) : '—'), row('Session ID', ctx.session_id ? ctx.session_id.substring(0, 8) : '—'), row('Duration', duration + 's')].join(''); }
 
@@ -169,10 +295,53 @@
     function renderRouteLinks(data) { const rl = data.route_link_summary || {}; $('route-links').innerHTML = [row('Client API calls', rl.client_calls ?? 0), row('Server routes', rl.http_routes ?? 0), row('Route links', rl.route_links ?? 0), row('WebSocket links', rl.websocket_links ?? 0), row('Methods', Object.keys(rl.methods || {}).length), row('Top clients', rl.top_client_services?.[0]?.service || '—'), row('Top servers', rl.top_server_services?.[0]?.service || '—')].join(''); }
     function renderRouteLinkExamples(data) { const examples = data.route_link_summary?.examples || []; if (!examples.length) { $('routeLinkExamples').innerHTML = '<tr><td colspan="3" class="empty">No route links discovered.</td></tr>'; return; } $('routeLinkExamples').innerHTML = '<thead><tr><th>Client</th><th>Server</th><th>Confidence</th></tr></thead><tbody>' + examples.map(ex => `<tr><td><div class="tool">${ex.client}</div><div class="event-meta">${ex.client_file}</div></td><td><div class="tool">${ex.server}</div><div class="event-meta">${ex.server_file}</div></td><td><span class="badge ${ex.confidence >= 90 ? 'good' : 'warn'}">${ex.confidence}%</span></td></tr>`).join('') + '</tbody>'; }
 
+    function renderTrustBanner(data) {
+      const trust = data.trust;
+      if (!trust) {
+        $('trust-banner').style.display = 'none';
+        return;
+      }
+      
+      $('trust-banner').style.display = 'block';
+      const state = trust.agent_usage_state || 'UNKNOWN';
+      const stateBadge = $('trust-state');
+      stateBadge.textContent = state;
+      stateBadge.className = `badge state-${state.toLowerCase()}`;
+      
+      $('trust-message').textContent = trust.agent_usage_message || '--';
+      $('trust-root').textContent = trust.active_root || '—';
+      $('trust-session').textContent = trust.current_session_id ? trust.current_session_id.substring(0, 8) + '...' : '—';
+      $('trust-last-mcp').textContent = trust.last_mcp_call_at ? new Date(trust.last_mcp_call_at).toLocaleTimeString() : '—';
+      $('trust-last-ag').textContent = trust.last_antigravity_call_at ? new Date(trust.last_antigravity_call_at).toLocaleTimeString() : '—';
+      $('trust-last-scan').textContent = trust.last_topology_scan_at ? new Date(trust.last_topology_scan_at).toLocaleTimeString() : '—';
+      
+      const rangeText = String(trust.range || '').replace('_', ' ').toUpperCase();
+      $('trust-active-range').textContent = rangeText || '—';
+    }
+
+    function renderTrustMetrics(data) {
+      const trust = data.trust || {};
+      const metrics = trust.current_metrics || {};
+      $('trust-metrics').innerHTML = [
+        row('MCP Calls (No Heartbeats)', metrics.mcp_calls ?? 0),
+        row('scan_topology Calls', metrics.scan_topology_calls ?? 0),
+        row('status Calls', metrics.status_calls ?? 0),
+        row('task_started', metrics.task_started ?? 0),
+        row('task_completed', metrics.task_completed ?? 0),
+        row('edit_completed', metrics.edit_completed ?? 0),
+        row('tests_run', metrics.tests_run ?? 0),
+        row('commit_created', metrics.commit_created ?? 0)
+      ].join('');
+    }
+
     let currentAbortController = null;
     async function load() {
       if (currentAbortController) currentAbortController.abort(); currentAbortController = new AbortController(); const { signal } = currentAbortController;
-      try { const res = await fetch('/api/summary', { cache:'no-store', signal }); if (!res.ok) { const err = await res.json().catch(() => ({ error: res.statusText })); throw new Error(err.error || `HTTP ${res.status}`); } const data = await res.json(); const x = normalize(data); renderKpis(x); renderWarnings(x); renderSystem(x); renderBreakdown(x); renderAntigravity(data); renderToolEffectiveness(x); renderCache(x); renderInvalidation(x); renderSecurity(x); renderRouteLinks(data); renderRouteLinkExamples(data); renderRecent(x); renderProvenance(data); renderContext(data); $('raw').textContent = JSON.stringify(data, null, 2); $('updated').textContent = `Updated ${new Date().toLocaleTimeString()}`; }
+      
+      const range = $('rangeFilter')?.value || 'current_session';
+      const source = $('sourceFilter')?.value || 'all';
+      
+      try { const res = await fetch(`/api/summary?range=${range}&source=${source}`, { cache:'no-store', signal }); if (!res.ok) { const err = await res.json().catch(() => ({ error: res.statusText })); throw new Error(err.error || `HTTP ${res.status}`); } const data = await res.json(); const x = normalize(data); renderKpis(x); renderWarnings(x); renderSystem(x); renderBreakdown(x); renderAntigravity(data); renderToolEffectiveness(x); renderCache(x); renderInvalidation(x); renderSecurity(x); renderRouteLinks(data); renderRouteLinkExamples(data); renderRecent(x); renderProvenance(data); renderContext(data); renderTrustBanner(data); renderTrustMetrics(data); $('raw').textContent = JSON.stringify(data, null, 2); $('updated').textContent = `Updated ${new Date().toLocaleTimeString()}`; }
       catch (e) { if (e.name === 'AbortError') return; $('warnings').innerHTML = `<div class="warning">Dashboard error: ${e.message}</div>`; $('updated').textContent = 'Error'; }
     }
     load(); setInterval(load, 3000);
