@@ -117,6 +117,7 @@ def get_row_timestamp(row) -> datetime | None:
 
 
 def classify_source(row) -> str:
+    # 1. Direct fields indicating active identity
     agent = row.get("agent")
     if agent and "antigravity" in str(agent).lower():
         return "antigravity_mcp"
@@ -125,7 +126,11 @@ def classify_source(row) -> str:
     if cmd and "antigravity" in str(cmd).lower():
         return "antigravity_mcp"
         
-    source_field = row.get("source")
+    command = row.get("command")
+    if command and "antigravity" in str(command).lower():
+        return "antigravity_mcp"
+        
+    source_field = row.get("source") or row.get("_source")
     if source_field and "antigravity" in str(source_field).lower():
         return "antigravity_mcp"
         
@@ -133,14 +138,21 @@ def classify_source(row) -> str:
     if ua and "antigravity" in str(ua).lower():
         return "antigravity_mcp"
 
+    caller = row.get("caller")
+    if caller and "antigravity" in str(caller).lower():
+        return "antigravity_mcp"
+
+    client = row.get("client")
+    if client and "antigravity" in str(client).lower():
+        return "antigravity_mcp"
+
+    # 2. Context dictionary direct caller fields only
     context = row.get("context")
-    if context:
-        if isinstance(context, dict):
-            for k, v in context.items():
-                if "antigravity" in str(v).lower():
-                    return "antigravity_mcp"
-        elif "antigravity" in str(context).lower():
-            return "antigravity_mcp"
+    if isinstance(context, dict):
+        for direct_field in ["agent", "source", "caller", "client", "user_agent", "command", "cmd", "caller_type"]:
+            val = context.get(direct_field)
+            if val and "antigravity" in str(val).lower():
+                return "antigravity_mcp"
 
     tool = row.get("tool") or row.get("name")
     caller = row.get("caller")
@@ -212,6 +224,57 @@ def filter_rows_by_range(rows, range_name, current_session_id=None):
     return filtered
 
 
+def calculate_confidence(filtered_rows, outcomes, status_context) -> str:
+    # 1. Direct MCP call check
+    has_direct_mcp_call = any(classify_source(r) == "antigravity_mcp" for r in filtered_rows)
+    if has_direct_mcp_call:
+        return "high"
+        
+    # 2. Outcome check
+    task_started = len([o for o in outcomes if o.get("event") == "task_started"])
+    task_completed = len([o for o in outcomes if o.get("event") in {"task_completed", "completed"}])
+    task_abandoned = len([o for o in outcomes if o.get("event") in {"task_abandoned", "abandoned"}])
+    edit_completed = len([o for o in outcomes if o.get("event") == "edit_completed"])
+    tests_run = len([o for o in outcomes if o.get("event") == "tests_run"])
+    commit_created = len([o for o in outcomes if o.get("event") == "commit_created"])
+    has_antigravity_outcome = (task_started > 0 or task_completed > 0 or task_abandoned > 0 or edit_completed > 0 or commit_created > 0)
+    if has_antigravity_outcome:
+        return "medium"
+        
+    # 3. Context check
+    has_context_antigravity = False
+    if isinstance(status_context, dict):
+        for k, v in status_context.items():
+            if "antigravity" in str(v).lower():
+                has_context_antigravity = True
+                break
+    if not has_context_antigravity:
+        for r in filtered_rows:
+            ctx = r.get("context")
+            if isinstance(ctx, dict):
+                for k, v in ctx.items():
+                    if "antigravity" in str(v).lower():
+                        has_context_antigravity = True
+                        break
+                if has_context_antigravity:
+                    break
+            elif ctx and "antigravity" in str(ctx).lower():
+                has_context_antigravity = True
+                break
+            for field in ["agent", "source", "_source", "caller", "client", "user_agent", "cmd", "command", "workspace", "root"]:
+                val = r.get(field)
+                if val and "antigravity" in str(val).lower():
+                    has_context_antigravity = True
+                    break
+            if has_context_antigravity:
+                break
+                
+    if has_context_antigravity:
+        return "low"
+        
+    return "missing"
+
+
 def build_trust_summary(rows, filtered_rows, outcomes, filtered_outcomes, status_context, range_name):
     # 1. Compute trust state for range-filtered rows (active selection)
     source_counts = {
@@ -254,6 +317,7 @@ def build_trust_summary(rows, filtered_rows, outcomes, filtered_outcomes, status
 
     # 3. Compute trust state for the current session specifically
     curr_rows = filter_rows_by_range(rows, "current_session", current_session_id=current_session_id)
+    curr_outcomes = filter_rows_by_range(outcomes, "current_session", current_session_id=current_session_id)
     curr_source_counts = Counter(classify_source(r) for r in curr_rows)
     curr_mcp_calls = len([r for r in curr_rows if (r.get("tool") or r.get("name")) != "heartbeat"])
     curr_antigravity_mcp_calls = curr_source_counts["antigravity_mcp"]
@@ -288,7 +352,21 @@ def build_trust_summary(rows, filtered_rows, outcomes, filtered_outcomes, status
     else:
         all_state = "NO"
 
-    # 5. Resolve combination message logic
+    # 5. Compute attribution confidence levels
+    range_confidence = calculate_confidence(filtered_rows, filtered_outcomes, status_context)
+    curr_confidence = calculate_confidence(curr_rows, curr_outcomes, status_context)
+    all_confidence = calculate_confidence(all_rows, outcomes, status_context)
+
+    # 6. Apply safeguards: YES should require high or medium attribution confidence.
+    # Unknown context-only rows should not become YES.
+    if range_state == "YES" and range_confidence not in {"high", "medium"}:
+        range_state = "PARTIAL"
+    if curr_state == "YES" and curr_confidence not in {"high", "medium"}:
+        curr_state = "PARTIAL"
+    if all_state == "YES" and all_confidence not in {"high", "medium"}:
+        all_state = "PARTIAL"
+
+    # 7. Resolve combination message logic
     if range_name == "all_time":
         agent_usage_state = all_state
         if all_state == "YES":
@@ -318,7 +396,7 @@ def build_trust_summary(rows, filtered_rows, outcomes, filtered_outcomes, status
         else: # UNKNOWN
             agent_usage_message = "Pi Lite has telemetry, but source attribution is missing."
 
-    # 6. Retrieve timestamps of interest
+    # 8. Retrieve timestamps of interest
     last_mcp_call_at = ""
     last_topology_scan_at = ""
     last_antigravity_call_at = ""
@@ -359,6 +437,7 @@ def build_trust_summary(rows, filtered_rows, outcomes, filtered_outcomes, status
         "source_counts": source_counts,
         "agent_usage_state": agent_usage_state,
         "agent_usage_message": agent_usage_message,
+        "attribution_confidence": range_confidence,
         "current_metrics": {
             "mcp_calls": mcp_calls,
             "scan_topology_calls": scan_topology_calls,
