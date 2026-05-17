@@ -1281,5 +1281,89 @@ def build_summary(include_file_facts=False, range_name="current_session", source
     }
 
 
+def build_topology_summary() -> dict:
+    import time
+    status_report = first_json(REPORTS.get("status", []))
+    if not isinstance(status_report, dict):
+        status_report = {}
+        
+    context = status_report.get("context") or {}
+    topology = status_report.get("topology") or {}
+    
+    # Ready logic
+    files_scanned = int(topology.get("files_scanned") or 0)
+    has_status_report = bool(status_report.get("_path"))
+    status_error = status_report.get("error")
+    has_topology_object = "topology" in status_report
+    
+    ready = False
+    if has_status_report and not status_error and has_topology_object and files_scanned > 0:
+        ready = True
+        
+    # Graph metrics
+    nodes = int(status_report.get("node_count") or status_report.get("graph_nodes") or 0)
+    edges = int(status_report.get("edge_count") or status_report.get("graph_edges") or 0)
+    
+    file_facts_count_val = file_facts_count(topology)
+    
+    # Routes
+    http_routes = len(topology.get("http_routes") or [])
+    client_calls = len(topology.get("client_calls") or [])
+    route_links = len(topology.get("route_links") or [])
+    websocket_links = len(topology.get("websocket_messages") or topology.get("websocket_links") or [])
+    
+    # Freshness
+    mtime = status_report.get("_mtime")
+    started_at = context.get("started_at") or ""
+    
+    last_status_at_str = ""
+    age_seconds = 999999
+    if mtime:
+        last_status_at_str = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
+        age_seconds = max(0, int(time.time() - mtime))
+    
+    last_scan_at_str = started_at
+    if started_at:
+        try:
+            # Check parsing
+            pass
+        except Exception:
+            pass
+            
+    active_root = str(context.get("repo_root") or ROOT)
+    project = str(context.get("project_name") or active_root.split("/")[-1])
+    session_id = str(context.get("session_id") or "")
+    generation_id = str(status_report.get("graph_version") or "")
+    
+    return {
+      "status": "ok",
+      "ready": ready,
+      "active_root": active_root,
+      "project": project,
+      "session_id": session_id,
+      "generation_id": generation_id,
+      "graph": {
+        "nodes": nodes,
+        "edges": edges,
+        "files_scanned": files_scanned,
+        "file_facts_count": file_facts_count_val
+      },
+      "routes": {
+        "http_routes": http_routes,
+        "client_calls": client_calls,
+        "route_links": route_links,
+        "websocket_links": websocket_links
+      },
+      "freshness": {
+        "last_scan_at": last_scan_at_str or started_at or last_status_at_str,
+        "last_status_at": last_status_at_str or started_at,
+        "age_seconds": age_seconds,
+        "cache_hit": True
+      },
+      "dashboard": "http://localhost:8765"
+    }
+
+
 if __name__ == "__main__":
     print(json.dumps(build_summary(), indent=2, sort_keys=True))
+

@@ -8,7 +8,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from summary import build_file_facts, build_summary, load_agent_feedback, load_all_agent_feedback, get_active_repo_root
+from summary import build_file_facts, build_summary, load_agent_feedback, load_all_agent_feedback, get_active_repo_root, build_topology_summary
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -292,6 +292,10 @@ class Handler(SimpleHTTPRequestHandler):
                     source_filter=source_param
                 )
                 send_json(self, enrich_summary(summary))
+                return
+
+            if parsed.path == "/api/topology-summary":
+                send_json(self, build_topology_summary())
                 return
 
             if parsed.path == "/api/topology-readiness":
