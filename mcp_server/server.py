@@ -1,9 +1,13 @@
+import sys
+from pathlib import Path
+home = Path(__file__).resolve().parents[1]
+if str(home) not in sys.path:
+    sys.path.insert(0, str(home))
+
 import logging
 import os
-import sys
 import json
 import subprocess
-from pathlib import Path
 from time import perf_counter
 from typing import Any
 from fastmcp import FastMCP

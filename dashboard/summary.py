@@ -1323,12 +1323,6 @@ def build_topology_summary() -> dict:
         age_seconds = max(0, int(time.time() - mtime))
     
     last_scan_at_str = started_at
-    if started_at:
-        try:
-            # Check parsing
-            pass
-        except Exception:
-            pass
             
     active_root = str(context.get("repo_root") or ROOT)
     project = str(context.get("project_name") or active_root.split("/")[-1])
