@@ -39,6 +39,25 @@ The startup script is script-location aware, so it can be run from outside the P
 /path/to/pi_lite/pi_lite_start.sh --root /path/to/target-repo
 ```
 
+### Reliable IDE Startup (Ensure Launcher)
+
+For an IDE or agent calling Pi Lite prior to commencing work, use the generic, project-neutral ensure launcher. It validates readiness, starts services detached in the background if they are missing/unhealthy, and reuses them if they are already healthy for the same root:
+
+```bash
+bash scripts/pi_lite_ensure.sh --root /path/to/target-repo [--timeout 60] [--no-prime]
+```
+
+On success, it prints:
+```text
+=========================================
+PI_LITE_READY=1
+DASHBOARD=http://localhost:8765
+ROOT=/path/to/target-repo
+=========================================
+```
+
+This guarantees zero process leakage and highly reliable startup semantics.
+
 Useful runtime diagnostics:
 
 ```bash

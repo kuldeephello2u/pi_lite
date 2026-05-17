@@ -43,3 +43,35 @@ Confirm this does not add enforcement/governance behavior. (Confirmed: improveme
 
 **Status:**  
 Accepted (Moved to backlog)
+
+---
+
+## 2026-05-17 03:17 IST — Payload Bloat for Verification Tasks
+
+**Context:**  
+Phase 2A — P0 Safety Cleanup in `option-chain-app`.
+
+**Pi Lite signal used:**  
+CLI `rpc_probe.py` (Fallback from MCP `scan_topology`).
+
+**What worked:**  
+- The underlying substrate correctly tracks 119 routes.
+
+**Friction observed:**  
+- **Payload Bloat**: Using the `scan_topology` MCP tool to verify a single number (route count) requires parsing a massive JSON object. This is inefficient for "smoke check" tasks.
+- **Agent Behavior**: The agent defaulted to a CLI script instead of the MCP tool because the script was easier to pipe and summarize in a one-liner.
+
+**Impact:**  
+Low (Speed/Efficiency)
+
+**Category:**  
+Telemetry UX / Performance
+
+**Proposed improvement:**  
+Add a `get_topology_summary` tool (MCP) and RPC method that returns only the counts (nodes, edges, routes, links) without the full detail.
+
+**Guardrail:**  
+Confirm this does not add enforcement/governance behavior. (Confirmed: strictly metadata-only).
+
+**Status:**  
+Observed
