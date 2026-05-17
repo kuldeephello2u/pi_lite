@@ -18,7 +18,6 @@ struct LockMeta {
 
 pub struct LockGuard {
     _file: File, // MUST stay alive
-    path: String,
 }
 
 impl LockGuard {
@@ -77,16 +76,15 @@ impl LockGuard {
 
         Ok(Self {
             _file: file,
-            path: path_str.to_string(),
         })
     }
 }
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        // Optional: remove file on graceful exit.
-        // OS will release flock anyway.
-        let _ = std::fs::remove_file(&self.path);
+        // OS automatically releases flock on close or exit.
+        // We DO NOT remove the file on exit to prevent inode change race conditions,
+        // ensuring that a new process cannot obtain a lock on a new inode while this one is alive.
     }
 }
 

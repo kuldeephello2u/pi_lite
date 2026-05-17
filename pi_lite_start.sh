@@ -82,21 +82,18 @@ recover_stale_lock() {
         lock_pid=$(tr -cd '0-9' < "$LOCK_PATH" || true)
     fi
     if [[ -z "$lock_pid" ]]; then
-        echo "🧹 Removing invalid substrate lock: $LOCK_PATH"
-        rm -f "$LOCK_PATH"
+        echo "🧹 Invalid substrate lock format: $LOCK_PATH (will be overwritten by substrate)"
         return 0
     fi
     if pid_alive "$lock_pid" && pid_cmd_contains "$lock_pid" "pi_server"; then
         if [[ "$STOP_EXISTING" == "1" ]]; then
             echo "🧹 Existing substrate lock points to live PID $lock_pid; stopping because --stop-existing was requested"
             stop_pid_gracefully "$lock_pid" "substrate"
-            rm -f "$LOCK_PATH"
         else
             echo "ℹ️  Existing live substrate detected from lock PID $lock_pid. Reusing if socket is healthy."
         fi
     else
-        echo "🧹 Removing stale substrate lock for dead/non-substrate PID: $LOCK_PATH"
-        rm -f "$LOCK_PATH"
+        echo "🧹 Stale substrate lock detected for dead PID: $LOCK_PATH (will be overwritten by substrate)"
     fi
 }
 
@@ -114,12 +111,17 @@ wait_for_rpc() {
 }
 
 echo "🧹 [Phase 1] Preparing Pi Lite lifecycle..."
-recover_stale_lock
 
-pkill -f "mcp_server/server.py" 2>/dev/null || true
-pkill -f "mcp_server.server" 2>/dev/null || true
-pkill -f "dashboard/server.py" 2>/dev/null || true
-fuser -k 8000/tcp 8080/tcp 8081/tcp 8501/tcp 8765/tcp 2>/dev/null || true
+if [[ "$STOP_EXISTING" == "1" ]]; then
+    # Invoke the root-scoped stop script to clean up existing processes for this root
+    bash "$PI_LITE_HOME/pi_lite_stop.sh" --root "$PROJECT_ROOT"
+fi
+
+# Write wrapper PID now that existing wrappers are stopped
+mkdir -p "$PROJECT_ROOT/.pi_lite"
+echo "$$" > "$PROJECT_ROOT/.pi_lite/wrapper.pid"
+
+recover_stale_lock
 
 SUBSTRATE_PID=""
 if [[ -f "$LOCK_PATH" ]]; then
@@ -177,6 +179,7 @@ fi
 
 MCP_TRANSPORT=sse PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" "$VENV_PYTHON" -m mcp_server.server > "$LOG_DIR/mcp_bridge.log" 2>&1 &
 MCP_PID=$!
+echo "$MCP_PID" > "$PROJECT_ROOT/.pi_lite/mcp.pid"
 echo "✅ MCP Bridge started on port 8000 (PID: $MCP_PID)"
 
 if [[ "$PRIME_TOPOLOGY" == "1" ]]; then
@@ -191,6 +194,7 @@ fi
 echo "📊 Starting Telemetry Dashboard..."
 PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" python3 "$PI_LITE_HOME/dashboard/server.py" > "$LOG_DIR/dashboard.log" 2>&1 &
 DASHBOARD_PID=$!
+echo "$DASHBOARD_PID" > "$PROJECT_ROOT/.pi_lite/dashboard.pid"
 echo "✅ Dashboard active at http://localhost:8765"
 
 echo ""
@@ -204,5 +208,5 @@ echo "   Lock file:    $LOCK_PATH"
 echo ""
 echo "Press Ctrl+C to terminate services started by this script."
 
-trap "echo ''; echo '🛑 Shutting down bridge/dashboard...'; kill $MCP_PID ${DASHBOARD_PID:-} 2>/dev/null; if [[ -n \"$SUBSTRATE_PID\" ]]; then kill $SUBSTRATE_PID 2>/dev/null || true; rm -f \"$LOCK_PATH\"; fi; echo 'Done.'; exit" INT TERM
+trap "echo ''; echo '🛑 Shutting down bridge/dashboard...'; kill \$MCP_PID \${DASHBOARD_PID:-} 2>/dev/null; if [[ -n \"\$SUBSTRATE_PID\" ]]; then kill \$SUBSTRATE_PID 2>/dev/null || true; fi; rm -f \"\$PROJECT_ROOT/.pi_lite/mcp.pid\" \"\$PROJECT_ROOT/.pi_lite/dashboard.pid\" \"\$PROJECT_ROOT/.pi_lite/wrapper.pid\"; echo 'Done.'; exit" INT TERM
 wait
