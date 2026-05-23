@@ -401,12 +401,13 @@ def test_checklist_parsing():
 - [/] **Idea 2**: This is in progress
 - [x] **Idea 3**: This is completed
 - [X] **Idea 4**: This is also completed
+- [-] **Idea 5**: This is rejected
 """
         feedback_md.write_text(feedback_content, encoding="utf-8")
         
         res = load_workspace_feedback(workspace_path)
         assert res["exists"] is True
-        assert res["count"] == 4
+        assert res["count"] == 5
         
         entries = res["entries"]
         assert entries[0]["title"] == "Idea 1"
@@ -420,3 +421,6 @@ def test_checklist_parsing():
         
         assert entries[3]["title"] == "Idea 4"
         assert entries[3]["status"] == "done"
+
+        assert entries[4]["title"] == "Idea 5"
+        assert entries[4]["status"] == "rejected"

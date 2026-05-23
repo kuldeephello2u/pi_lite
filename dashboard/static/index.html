@@ -385,23 +385,21 @@
       }
       
       const allEntries = fb.all_entries || fb.latest || [];
+      
+      const activeStatuses = ["open", "in progress", "accepted", "observed", "accepted (moved to backlog)", ""];
+      const activeEntries = allEntries.filter(entry => {
+        const s = String(entry.status || '').toLowerCase();
+        return activeStatuses.includes(s);
+      });
+      const completedEntries = allEntries.filter(entry => {
+        const s = String(entry.status || '').toLowerCase();
+        return !activeStatuses.includes(s);
+      });
+
       const showAll = window.showAllFeedback || false;
-      const entriesToShow = showAll ? allEntries : allEntries.slice(0, 5);
-      
-      html += `
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
-          <div style="font-weight: bold; font-size: 14px; color: var(--muted);">${showAll ? `All Combined Entries (${allEntries.length})` : 'Latest 5 Combined Entries'}</div>
-          ${allEntries.length > 5 ? `
-            <button onclick="window.showAllFeedback = !window.showAllFeedback; renderFeedback(window.latestFeedbackData);" 
-                    style="background: rgba(56,189,248,0.1); border: 1px solid var(--primary); color: var(--primary); padding: 4px 12px; border-radius: 6px; cursor: pointer; font-size: 11px; font-weight: 700; transition: all 0.2s;">
-              ${showAll ? 'Show Less' : `Show All (${allEntries.length})`}
-            </button>
-          ` : ''}
-        </div>
-        <div style="display: flex; flex-direction: column; gap: 16px;">
-      `;
-      
-      html += entriesToShow.map(entry => {
+      const activeToShow = showAll ? activeEntries : activeEntries.slice(0, 5);
+
+      function renderEntry(entry) {
         const entrySeverity = String(entry.severity || '').toLowerCase();
         const entryStatus = String(entry.status || '').toLowerCase();
         const scope = String(entry.scope || 'global').toLowerCase();
@@ -411,10 +409,12 @@
         let sevHtml = entry.severity ? `<span style="${badgeStyle} background: ${entrySeverity === 'high' ? 'rgba(239,68,68,0.2); color: #f87171;' : (entrySeverity === 'medium' ? 'rgba(245,158,11,0.2); color: #fbbf24;' : 'rgba(16,185,129,0.2); color: #34d399;')}">${entry.severity.toUpperCase()}</span>` : '';
         
         let statHtml = '';
-        if (entryStatus === 'open' || entryStatus === 'observed') {
+        if (entryStatus === 'open' || entryStatus === 'observed' || entryStatus === 'accepted') {
           statHtml = `<span style="${badgeStyle} background: rgba(245,158,11,0.2); color: #fbbf24;">${(entry.status || 'OPEN').toUpperCase()}</span>`;
         } else if (entryStatus === 'in progress') {
           statHtml = `<span style="${badgeStyle} background: rgba(14,165,233,0.2); color: #38bdf8;">IN PROGRESS</span>`;
+        } else if (entryStatus === 'rejected' || entryStatus === 'not planned') {
+          statHtml = `<span style="${badgeStyle} background: rgba(239,68,68,0.2); color: #f87171;">REJECTED</span>`;
         } else {
           statHtml = `<span style="${badgeStyle} background: rgba(16,185,129,0.2); color: #34d399;">${(entry.status || 'DONE').toUpperCase()}</span>`;
         }
@@ -448,18 +448,34 @@
             </div>
           </div>
         `;
-      }).join('');
+      }
       
-      html += '</div>';
-      
-      if (allEntries.length > 5) {
-        html += `
-          <div style="display: flex; justify-content: center; margin-top: 16px;">
+      html += `
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+          <div style="font-weight: bold; font-size: 14px; color: var(--muted);">${showAll ? `Active Suggestions (${activeEntries.length})` : 'Active Suggestions (Latest 5)'}</div>
+          ${activeEntries.length > 5 ? `
             <button onclick="window.showAllFeedback = !window.showAllFeedback; renderFeedback(window.latestFeedbackData);" 
-                    style="background: rgba(30,41,59,0.5); border: 1px solid var(--border); color: var(--primary); padding: 8px 24px; border-radius: 8px; cursor: pointer; font-size: 12px; font-weight: 700; transition: all 0.2s;">
-              ${showAll ? 'Collapse' : `View All ${allEntries.length} Entries`}
+                    style="background: rgba(56,189,248,0.1); border: 1px solid var(--primary); color: var(--primary); padding: 4px 12px; border-radius: 6px; cursor: pointer; font-size: 11px; font-weight: 700; transition: all 0.2s;">
+              ${showAll ? 'Show Less' : `Show All Active (${activeEntries.length})`}
             </button>
-          </div>
+          ` : ''}
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 16px;">
+          ${activeToShow.map(renderEntry).join('')}
+        </div>
+      `;
+      
+      if (completedEntries.length > 0) {
+        html += `
+          <details style="margin-top: 24px; border: 1px solid var(--border); border-radius: 12px; background: rgba(30,41,59,0.15); overflow: hidden;">
+            <summary style="cursor: pointer; padding: 16px; font-weight: bold; color: var(--muted); display: flex; justify-content: space-between; align-items: center; user-select: none;">
+              <span style="font-size: 14px; color: var(--primary);">Completed & Rejected Suggestions (${completedEntries.length})</span>
+              <span style="font-size: 11px; background: rgba(255,255,255,0.08); padding: 2px 8px; border-radius: 20px; font-weight: normal; color: var(--muted);">Click to expand</span>
+            </summary>
+            <div style="padding: 16px; display: flex; flex-direction: column; gap: 16px; border-top: 1px solid var(--border); background: rgba(15,23,42,0.2);">
+              ${completedEntries.map(renderEntry).join('')}
+            </div>
+          </details>
         `;
       }
       

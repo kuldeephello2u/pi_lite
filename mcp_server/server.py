@@ -16,6 +16,8 @@ from mcp_server.rpc_client import RpcClient
 from mcp_server.path_translator import PathTranslator
 from mcp_server.polling_verifier import PollingVerifier
 from mcp_server.open_api_checker import compare_openapi_schemas, get_generated_openapi, get_online_openapi
+from mcp_server.rule_expert import RuleExpert, DEFAULT_RULES
+from mcp_server.skill_sync_expert import SkillSyncExpert
 
 logging.basicConfig(
     level=logging.INFO,
@@ -353,6 +355,61 @@ def filter_correlation(agent: str, task_id: str | None, session_id: str | None, 
     if workspace: fields["workspace"] = workspace
     if intent: fields["intent"] = intent
     return fields
+
+@mcp.tool()
+async def scan_multiline_rules(path: str, workspace: str | None = None) -> str:
+    """Scan a target file or sub-path with RuleExpert multiline contract rules."""
+    start = perf_counter()
+    root = target_root(workspace)
+    translator = PathTranslator(root)
+    host_path = translator.to_host(path)
+    
+    expert = RuleExpert(DEFAULT_RULES)
+    results = []
+    
+    p = Path(host_path)
+    if p.is_file():
+        results = expert.scan_file(p)
+    elif p.is_dir():
+        for file in p.rglob("*"):
+            if file.is_file() and file.suffix in [".py", ".dart", ".rs", ".js", ".ts", ".json", ".yaml"]:
+                results.extend(expert.scan_file(file))
+                
+    serialized = [r.to_dict() for r in results]
+    translated = translator.translate_object_paths(serialized)
+    
+    return format_json(response_envelope(
+        f"Scanned {path}: {len(results)} multiline rule matches found.",
+        translated,
+        scope="project",
+        meta={"tool": "scan_multiline_rules", "latency_ms": elapsed_ms(start)}
+    ))
+
+@mcp.tool()
+async def normalize_skill_path(path: str, workspace: str | None = None) -> str:
+    """Normalize a redundant or candidate file path using SkillSyncExpert."""
+    start = perf_counter()
+    root = target_root(workspace)
+    expert = SkillSyncExpert(root)
+    
+    normalized, confidence, warning = expert.normalize_candidate_path(path)
+    
+    # Translate normalized host path back to container path for output consistency
+    translator = PathTranslator(root)
+    container_normalized = translator.to_container(normalized)
+    
+    return format_json(response_envelope(
+        f"Normalized {path} with confidence {confidence}.",
+        {
+            "original_path": path,
+            "normalized_path": container_normalized,
+            "confidence": confidence,
+            "warning": warning
+        },
+        risk="low",
+        scope="workspace",
+        meta={"tool": "normalize_skill_path", "latency_ms": elapsed_ms(start)}
+    ))
 
 if __name__ == "__main__":
     transport = os.environ.get("MCP_TRANSPORT", "stdio")

@@ -354,7 +354,7 @@ def load_workspace_feedback(root_dir: Path | None = None) -> dict:
             in_checklist = False
             
         if in_checklist:
-            match = re.match(r'^[-*]\s+\[([\sxX/])\]\s+(.*)', line_strip)
+            match = re.match(r'^[-*]\s+\[([\sxX/\-])\]\s+(.*)', line_strip)
             if match:
                 marker = match.group(1).lower()
                 idea_text = match.group(2).strip()
@@ -363,6 +363,8 @@ def load_workspace_feedback(root_dir: Path | None = None) -> dict:
                     status = "done"
                 elif marker == '/':
                     status = "in progress"
+                elif marker == '-':
+                    status = "rejected"
                 else:
                     status = "open"
                 
