@@ -115,6 +115,11 @@
         <option value="internal">Internal</option>
         <option value="unknown">Unknown</option>
       </select>
+      <select id="telemetryFilter" onchange="load()">
+        <option value="all">All Telemetry</option>
+        <option value="live">Live Only</option>
+        <option value="backfill">Backfilled Only</option>
+      </select>
       <button class="btn warn" onclick="rebootBridge()">REBOOT BRIDGE</button>
       <a href="/api/export" class="btn primary">EXPORT BUNDLE</a>
       <div id="updated">Syncing...</div>
@@ -183,7 +188,13 @@
     const $ = (id) => document.getElementById(id);
     const deep = (obj, paths) => { for (const path of paths) { let current = obj; const parts = path.split('.'); for (const part of parts) { if (!current || typeof current !== 'object') { current = null; break; } current = current[part]; } if (current !== null && current !== undefined) return current; } return null; };
     const pick = (...vals) => vals.find(v => v !== null && v !== undefined);
-    const ms = (v) => typeof v === 'number' ? v.toFixed(2) + 'ms' : '—';
+    const ms = (v, type) => {
+      if (type === 'unavailable') return '—';
+      if (typeof v === 'number') {
+        return v.toFixed(2) + 'ms' + (type === 'estimated' ? ' (Est.)' : '');
+      }
+      return '—';
+    };
     const pct = (v) => typeof v === 'number' ? (v * 100).toFixed(1) + '%' : '—';
     const row = (label, val) => `<div class="data-row"><span class="data-label">${label}</span><span class="data-value">${val}</span></div>`;
 
@@ -200,7 +211,7 @@
     function renderWarnings(x) { if (!x.warnings.length) { $('warnings').innerHTML = '<div style="color:var(--green);font-size:13px">✓ No infrastructure warnings</div>'; return; } $('warnings').innerHTML = x.warnings.map(w => `<div class="warning">${w}</div>`).join(''); }
     function renderSystem(x) { $('system').innerHTML = [row('Process ID', x.status.pid || '—'), row('Uptime', (x.status.uptime_seconds || 0) + 's'), row('Snapshot size', (x.status.snapshot_size_kb || 0) + ' KB'), row('Graph version', x.status.graph_version || '—'), row('RSS Peak', (x.status.rss_peak_mb || 0) + ' MB')].join(''); }
     function signalClass(s) { if (s.startsWith('needs attention')) return 'bad'; if (s.includes('observed') || s.includes('recorded')) return 'good'; return 'warn'; }
-    function renderToolEffectiveness(x) { if (!x.tools.length) { $('toolRows').innerHTML = '<tr><td colspan="8" class="muted">No MCP tool logs found yet.</td></tr>'; return; } $('toolRows').innerHTML = x.tools.map(t => { const retry = Number(t.retry_rate) || 0; const abandoned = t.abandonment_rate !== undefined ? Number(t.abandonment_rate) : ((Number(t.abandoned)||0) / Math.max(1, Number(t.calls)||1)); const signal = t.effectiveness_signal || 'stable'; return `<tr><td class="tool">${t.tool}</td><td>${t.calls}</td><td>${pct(t.failure_rate)}</td><td>${pct(retry)}<div class="progress"><span style="width:${Math.min(100,retry*100)}%"></span></div></td><td>${pct(abandoned)}</td><td>${ms(t.avg_latency_ms)}</td><td>${t.edit_followups || 0}</td><td><span class="badge ${signalClass(signal)}">${signal}</span></td></tr>`; }).join(''); }
+    function renderToolEffectiveness(x) { if (!x.tools.length) { $('toolRows').innerHTML = '<tr><td colspan="8" class="muted">No MCP tool logs found yet.</td></tr>'; return; } $('toolRows').innerHTML = x.tools.map(t => { const retry = Number(t.retry_rate) || 0; const abandoned = t.abandonment_rate !== undefined ? Number(t.abandonment_rate) : ((Number(t.abandoned)||0) / Math.max(1, Number(t.calls)||1)); const signal = t.effectiveness_signal || 'stable'; return `<tr><td class="tool">${t.tool}</td><td>${t.calls}</td><td>${pct(t.failure_rate)}</td><td>${pct(retry)}<div class="progress"><span style="width:${Math.min(100,retry*100)}%"></span></div></td><td>${pct(abandoned)}</td><td>${ms(t.avg_latency_ms, t.latency_type)}</td><td>${t.edit_followups || 0}</td><td><span class="badge ${signalClass(signal)}">${signal}</span></td></tr>`; }).join(''); }
     function renderCache(x) { const impact = pick(deep(x.status, ['impact_cache','telemetry.impact_cache']), deep(x.benchmark, ['impact_cache'])) || {}; const topo = pick(deep(x.status, ['topology_cache']), deep(x.benchmark, ['topology_cache'])) || {}; const impactHits = Number(impact.hits || 0), impactMisses = Number(impact.misses || 0); const topoHits = Number(topo.hits || 0), topoMisses = Number(topo.misses || 0); const impactHitRate = (impactHits + impactMisses) ? `${((impactHits/(impactHits+impactMisses))*100).toFixed(1)}%` : '—'; const topoHitRate = (topoHits + topoMisses) ? `${((topoHits/(topoHits+topoMisses))*100).toFixed(1)}%` : '—'; $('cache').innerHTML = [row('Topology hits', topoHits), row('Topology misses', topoMisses), row('Topology hit rate', topoHitRate), row('Topology invalidations', topo.invalidations ?? 0), row('Topology roots', topo.roots ?? '—'), row('Last root', topo.last_root || '—'), row('Last cached', topo.last_cached === true ? 'true' : topo.last_cached === false ? 'false' : '—'), row('Impact hits', impactHits), row('Impact misses', impactMisses), row('Impact hit rate', impactHitRate), row('Impact entries', impact.entries ?? '—')].join(''); }
     function renderInvalidation(x) { const watcher = pick(deep(x.status, ['watcher','telemetry.watcher']), deep(x.benchmark, ['watcher'])) || {}; const invalidation = pick(deep(x.status, ['invalidation']), deep(x.benchmark, ['invalidation'])) || {}; $('invalidation').innerHTML = [row('Watcher events', watcher.filesystem_events ?? watcher.events ?? '—'), row('Dirty symbols', invalidation.dirty_symbols ?? '—'), row('Dirty files', invalidation.dirty_files ?? '—'), row('Reindex count', watcher.files_reindexed ?? watcher.reindexed_files ?? '—')].join(''); }
     function renderSecurity(x) {
@@ -263,7 +274,7 @@
               <div><strong>Age:</strong> ${ageStr(r.timestamp)}</div>
               <div><strong>Source:</strong> <span class="${srcBadgeClass}">${srcText}</span></div>
               <div><strong>Agent Usage:</strong> <span class="${countedClass}">${countedText}</span></div>
-              <div><strong>Latency:</strong> ${ms(r.latency ?? r.latency_ms)}</div>
+              <div><strong>Latency:</strong> ${ms(r.latency ?? r.latency_ms, r.reconstructed ? 'estimated' : 'exact')}</div>
               <div><strong>Cache:</strong> ${r.cache_hit || r.cached ? '<span style="color:var(--green)">HIT</span>' : 'BYPASS'}</div>
             </div>
             
@@ -488,9 +499,10 @@
       
       const range = $('rangeFilter')?.value || 'current_session';
       const source = $('sourceFilter')?.value || 'all';
+      const telemetryFilter = $('telemetryFilter')?.value || 'all';
       
       try {
-        const res = await fetch(`/api/summary?range=${range}&source=${source}`, { cache:'no-store', signal });
+        const res = await fetch(`/api/summary?range=${range}&source=${source}&telemetry_filter=${telemetryFilter}`, { cache:'no-store', signal });
         if (!res.ok) { const err = await res.json().catch(() => ({ error: res.statusText })); throw new Error(err.error || `HTTP ${res.status}`); }
         const data = await res.json();
         const x = normalize(data);

@@ -424,3 +424,57 @@ def test_checklist_parsing():
 
         assert entries[4]["title"] == "Idea 5"
         assert entries[4]["status"] == "rejected"
+
+
+def test_telemetry_backfill_vs_live_classification():
+    from dashboard.summary import build_summary
+    
+    mock_logs = [
+        {
+            "timestamp": "2026-05-23T19:00:00.000Z",
+            "tool": "inspect_file",
+            "success": True,
+            "latency_ms": 15.5,
+            "agent": "antigravity",
+        },
+        {
+            "timestamp": "2026-05-23T18:00:00.000Z",
+            "tool": "scan_topology",
+            "success": True,
+            "latency_ms": 120.0,
+            "reconstructed": True,
+            "source": "backfill",
+            "agent": "antigravity",
+        }
+    ]
+    
+    with patch("dashboard.summary.get_telemetry_logs", return_value=["mock_telemetry.jsonl"]), \
+         patch("dashboard.summary.read_jsonl", return_value=mock_logs), \
+         patch("dashboard.summary.load_outcomes", return_value=([], [])):
+         
+         res_all = build_summary(telemetry_filter="all", range_name="all_time")
+         assert res_all["filtered_tool_usage"]["total_calls"] == 2
+         
+         tools_all = {t["tool"]: t for t in res_all["filtered_tool_usage"]["tools"]}
+         assert tools_all["inspect_file"]["calls"] == 1
+         assert tools_all["inspect_file"]["latency_type"] == "exact"
+         assert tools_all["inspect_file"]["avg_latency_ms"] == 15.5
+         
+         assert tools_all["scan_topology"]["calls"] == 1
+         assert tools_all["scan_topology"]["latency_type"] == "estimated"
+         assert tools_all["scan_topology"]["avg_latency_ms"] == 120.0
+         
+         res_live = build_summary(telemetry_filter="live", range_name="all_time")
+         assert res_live["filtered_tool_usage"]["total_calls"] == 1
+         tools_live = {t["tool"]: t for t in res_live["filtered_tool_usage"]["tools"]}
+         assert tools_live["inspect_file"]["calls"] == 1
+         assert tools_live["scan_topology"]["calls"] == 0
+         assert tools_live["scan_topology"]["latency_type"] == "unavailable"
+         
+         res_bf = build_summary(telemetry_filter="backfill", range_name="all_time")
+         assert res_bf["filtered_tool_usage"]["total_calls"] == 1
+         tools_bf = {t["tool"]: t for t in res_bf["filtered_tool_usage"]["tools"]}
+         assert tools_bf["inspect_file"]["calls"] == 0
+         assert tools_bf["inspect_file"]["latency_type"] == "unavailable"
+         assert tools_bf["scan_topology"]["calls"] == 1
+

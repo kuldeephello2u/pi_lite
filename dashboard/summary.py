@@ -935,6 +935,16 @@ ALL_REGISTERED_TOOLS = {
 }
 
 
+def is_backfill_event(row: dict) -> bool:
+    if not isinstance(row, dict):
+        return False
+    return (
+        row.get("source") == "backfill" or 
+        row.get("reconstructed") is True or 
+        str(row.get("reconstructed")).lower() in {"true", "yes", "1"}
+    )
+
+
 def summarize_tools(rows):
     calls = Counter()
     failures = Counter()
@@ -943,6 +953,7 @@ def summarize_tools(rows):
     used = Counter()
     edits = Counter()
     latencies = defaultdict(list)
+    backfill_latencies = defaultdict(list)
     previous = None
 
     for row in rows:
@@ -950,8 +961,15 @@ def summarize_tools(rows):
         calls[tool] += 1
         if row.get("success") is False or row.get("error"):
             failures[tool] += 1
-        if isinstance(row.get("latency_ms"), (int, float)):
-            latencies[tool].append(float(row["latency_ms"]))
+        
+        is_bf = is_backfill_event(row)
+        if is_bf:
+            if isinstance(row.get("latency_ms"), (int, float)):
+                backfill_latencies[tool].append(float(row["latency_ms"]))
+        else:
+            if isinstance(row.get("latency_ms"), (int, float)):
+                latencies[tool].append(float(row["latency_ms"]))
+
         if previous == tool and tool != "record_outcome":
             retries[tool] += 1
         previous = tool
@@ -970,8 +988,22 @@ def summarize_tools(rows):
     
     for tool in sorted(all_tools):
         vals = latencies[tool]
+        bf_vals = backfill_latencies[tool]
         all_latencies.extend(vals)
-        avg = statistics.mean(vals) if vals else 0.0
+        
+        if vals:
+            avg = statistics.mean(vals)
+            p95 = percentile(vals, 95)
+            latency_type = "exact"
+        elif bf_vals:
+            avg = statistics.mean(bf_vals)
+            p95 = percentile(bf_vals, 95)
+            latency_type = "estimated"
+        else:
+            avg = 0.0
+            p95 = 0.0
+            latency_type = "unavailable"
+            
         count = calls[tool]
         latency_budget_ms = latency_threshold_for(tool)
         result.append({
@@ -981,13 +1013,14 @@ def summarize_tools(rows):
             "failure_rate": round(failures[tool] / count, 4) if count > 0 else 0.0,
             "retry_rate": round(retries[tool] / count, 4) if count > 0 else 0.0,
             "avg_latency_ms": round(avg, 3),
-            "p95_latency_ms": round(percentile(vals, 95), 3),
+            "p95_latency_ms": round(p95, 3),
+            "latency_type": latency_type,
             "latency_budget_ms": latency_budget_ms,
             "abandoned": abandoned[tool],
             "abandonment_rate": round(abandoned[tool] / count, 4) if count > 0 else 0.0,
             "used_followups": used[tool],
             "edit_followups": edits[tool],
-            "effectiveness_signal": effectiveness(tool, count, failures[tool], retries[tool], avg, abandoned[tool], used[tool], edits[tool]),
+            "effectiveness_signal": effectiveness(tool, count, failures[tool], retries[tool], avg if latency_type == "exact" else 0.0, abandoned[tool], used[tool], edits[tool]),
         })
 
     return {
@@ -1000,6 +1033,7 @@ def summarize_tools(rows):
             "latency_samples": len(all_latencies),
         },
     }
+
 
 
 def summarize_tasks(rows, outcomes):
@@ -1197,7 +1231,7 @@ def build_file_facts(service=None, file=None):
     }
 
 
-def build_summary(include_file_facts=False, range_name="current_session", source_filter="all"):
+def build_summary(include_file_facts=False, range_name="current_session", source_filter="all", telemetry_filter="all"):
     rows = []
     sources = []
     for path in get_telemetry_logs():
@@ -1242,6 +1276,14 @@ def build_summary(include_file_facts=False, range_name="current_session", source
     # Filter rows and outcomes by time range
     range_filtered_rows = filter_rows_by_range(rows, rng, current_session_id=current_session_id)
     range_filtered_outcomes = filter_rows_by_range(outcomes, rng, current_session_id=current_session_id)
+
+    # Apply telemetry_filter (live, backfill, all)
+    if telemetry_filter == "live":
+        range_filtered_rows = [r for r in range_filtered_rows if not is_backfill_event(r)]
+        range_filtered_outcomes = [o for o in range_filtered_outcomes if not is_backfill_event(o)]
+    elif telemetry_filter == "backfill":
+        range_filtered_rows = [r for r in range_filtered_rows if is_backfill_event(r)]
+        range_filtered_outcomes = [o for o in range_filtered_outcomes if is_backfill_event(o)]
 
     # Build trust summary using range-filtered data (before applying source filter)
     trust = build_trust_summary(rows, range_filtered_rows, outcomes, range_filtered_outcomes, context, rng)
@@ -1313,6 +1355,7 @@ def build_summary(include_file_facts=False, range_name="current_session", source
         "filter_context": {
             "range": rng,
             "source": source_filter or "all",
+            "telemetry_filter": telemetry_filter or "all",
         },
     }
 

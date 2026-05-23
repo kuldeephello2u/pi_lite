@@ -286,10 +286,12 @@ class Handler(SimpleHTTPRequestHandler):
             if parsed.path == "/api/summary":
                 range_param = params.get("range", ["current_session"])[0]
                 source_param = params.get("source", ["all"])[0]
+                telemetry_filter_param = params.get("telemetry_filter", ["all"])[0]
                 summary = build_summary(
                     include_file_facts=query_flag(params, "include_file_facts"),
                     range_name=range_param,
-                    source_filter=source_param
+                    source_filter=source_param,
+                    telemetry_filter=telemetry_filter_param
                 )
                 send_json(self, enrich_summary(summary))
                 return
