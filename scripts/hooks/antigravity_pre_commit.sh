@@ -112,6 +112,22 @@ try:
             print(f'   • {title} ({c[\"risk\"].upper()} Risk) - Status: {c[\"status\"]}')
             
     res = registry.scan_business_logic()
+    health = res.get('health', {})
+    ca = health.get('change_awareness', {})
+    
+    if ca.get('changed_concepts'):
+        print('💡 [Pi-Lite] Business Logic Change Awareness:')
+        print('Changed concepts:')
+        for cc in ca['changed_concepts']:
+            print(f'  {cc}')
+        print('\nRequired checks:')
+        if ca.get('required_checks'):
+            for chk in ca['required_checks']:
+                print(f'  {chk}')
+        else:
+            print('  none')
+        print(f'\nTelemetry:\n  {ca.get("telemetry", "missing")}\n')
+            
     warnings = res.get('warnings', [])
     if warnings:
         print('⚠️ BUSINESS_LOGIC_WARN: Drift or validation errors found in registry:')

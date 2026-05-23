@@ -91,6 +91,11 @@ class BusinessLogicRegistry:
                 "status": c.get("status") or "unknown",
                 "risk": c.get("risk") or "low",
                 "description": c.get("description") or "",
+                "owner": c.get("owner") or "unknown",
+                "maturity": c.get("maturity") or "unknown",
+                "last_reviewed": c.get("last_reviewed") or "unknown",
+                "telemetry_required": bool(c.get("telemetry_required")) if "telemetry_required" in c else False,
+                "concept_tags": c.get("concept_tags") or [],
                 "files": c.get("files") or [],
                 "routes": c.get("routes") or [],
                 "schemas": c.get("schemas") or [],
@@ -101,7 +106,7 @@ class BusinessLogicRegistry:
             }
             
             # Ensure lists are lists
-            for field in ["files", "routes", "schemas", "invariants", "required_checks", "failure_modes", "related_concepts"]:
+            for field in ["files", "routes", "schemas", "invariants", "required_checks", "failure_modes", "related_concepts", "concept_tags"]:
                 val = concept[field]
                 if not isinstance(val, list):
                     concept[field] = [val] if val is not None else []
@@ -199,6 +204,23 @@ class BusinessLogicRegistry:
                 
         return routes
 
+    def get_codebase_critical_files(self) -> List[str]:
+        critical_files = []
+        for root, dirs, files in os.walk(self.workspace):
+            # Prune directories to keep walk fast
+            dirs[:] = [d for d in dirs if not d.startswith('.') and d not in ["node_modules", "build", "dist", "tests", "scripts", "docs", "venv", ".venv", "env", ".env", "temp", "tmp", "artifacts", "brain"]]
+            for file in files:
+                full_path = os.path.join(root, file)
+                try:
+                    rel_path = os.path.relpath(full_path, self.workspace)
+                except ValueError:
+                    rel_path = full_path
+                # Normalize path to forward slashes
+                rel_path_norm = rel_path.replace("\\", "/")
+                if is_critical_file(rel_path_norm):
+                    critical_files.append(rel_path_norm)
+        return critical_files
+
     def scan_business_logic(self) -> Dict[str, Any]:
         warnings = []
         
@@ -208,26 +230,127 @@ class BusinessLogicRegistry:
                 "version": self.version,
                 "project": self.project,
                 "concepts": [],
-                "warnings": []
+                "warnings": [],
+                "health": {
+                    "coverage": {
+                        "percentage": 0.0,
+                        "total_critical_files": 0,
+                        "mapped_critical_files": 0,
+                        "unmapped_critical_files": []
+                    },
+                    "drift": {
+                        "missing_files_count": 0,
+                        "missing_routes_count": 0,
+                        "unmapped_changes_count": 0,
+                        "drift_warnings": []
+                    },
+                    "stale_concepts": [],
+                    "orphan_concepts": [],
+                    "change_awareness": {
+                        "changed_concepts": [],
+                        "required_checks": [],
+                        "telemetry": "missing"
+                    },
+                    "summary": {
+                        "healthy_count": 0,
+                        "drifting_count": 0,
+                        "deprecated_count": 0
+                    }
+                }
             }
             
+        import datetime
+        
+        allowed_owners = {"backend", "frontend", "shared", "telemetry", "agent", "platform"}
+        allowed_maturities = {"experimental", "active", "stable", "deprecated", "archived"}
+        
         openapi_routes = self.get_openapi_routes()
         changed_files = self.get_git_changed_files()
+        
+        # Gather all codebase files
+        critical_files = self.get_codebase_critical_files()
+        mapped_files_in_codebase = set()
+        
+        stale_concepts = []
+        orphan_concepts = []
+        changed_concepts_titles = []
+        required_checks = []
+        telemetry_required_any_changed = False
+        
+        today = datetime.date.today()
+        
+        healthy_count = 0
+        drifting_count = 0
+        deprecated_count = 0
+        
+        drift_warnings = []
+        governance_warnings = []
         
         mapped_files_all = set()
         
         for concept in self.concepts:
             title = concept["title"]
+            owner = concept["owner"]
+            maturity = concept["maturity"]
+            last_reviewed_str = concept["last_reviewed"]
+            telemetry_required = concept["telemetry_required"]
             
-            # 1. Warning: mapped file missing
+            concept_has_drift = False
+            concept_is_orphan = False
+            concept_missing_files = []
+            concept_missing_routes = []
+            
+            # 1. Owner validation
+            if owner == "unknown" or owner not in allowed_owners:
+                w_msg = f"ownership validation warning: owner '{owner}' is not allowed or is missing in concept '{title}'"
+                warnings.append(w_msg)
+                governance_warnings.append(w_msg)
+                
+            # 2. Maturity validation
+            if maturity == "unknown" or maturity not in allowed_maturities:
+                w_msg = f"governance warning: maturity '{maturity}' is not allowed or is missing in concept '{title}'"
+                warnings.append(w_msg)
+                governance_warnings.append(w_msg)
+                
+            # 3. Last Reviewed / Stale concepts check
+            days_since_reviewed = 999
+            if not last_reviewed_str or last_reviewed_str == "unknown":
+                stale_concepts.append(title)
+                w_msg = f"governance: concept '{title}' review is stale (last reviewed: unknown)"
+                warnings.append(w_msg)
+                governance_warnings.append(w_msg)
+            else:
+                try:
+                    rev_date = datetime.datetime.strptime(last_reviewed_str, "%Y-%m-%d").date()
+                    days_since_reviewed = (today - rev_date).days
+                    if days_since_reviewed > 90:
+                        stale_concepts.append(title)
+                        w_msg = f"governance: concept '{title}' review is stale (last reviewed: {last_reviewed_str})"
+                        warnings.append(w_msg)
+                        governance_warnings.append(w_msg)
+                except ValueError:
+                    stale_concepts.append(title)
+                    w_msg = f"governance: concept '{title}' review is stale (last reviewed: {last_reviewed_str})"
+                    warnings.append(w_msg)
+                    governance_warnings.append(w_msg)
+            
+            # 4. Mapped file missing check
+            has_matching_files = False
             for f in concept["files"]:
+                f_norm = f.replace("\\", "/").strip("/")
                 f_abs = os.path.join(self.workspace, f)
                 if not os.path.exists(f_abs):
+                    concept_missing_files.append(f)
                     warnings.append(f"mapped file missing: '{f}' in concept '{title}'")
                 else:
-                    mapped_files_all.add(f.replace("\\", "/").strip("/"))
+                    has_matching_files = True
+                    mapped_files_all.add(f_norm)
+                    # Match against codebase critical files
+                    for cf in critical_files:
+                        if cf == f_norm or cf.endswith("/" + f_norm) or f_norm.endswith("/" + cf):
+                            mapped_files_in_codebase.add(cf)
             
-            # 2. Warning: mapped route missing from OpenAPI
+            # 5. OpenAPI route check
             if openapi_routes:
                 for r in concept["routes"]:
                     method, path = parse_route_string(r)
@@ -246,9 +369,11 @@ class BusinessLogicRegistry:
                                 found = True
                                 break
                     if not found:
+                        concept_missing_routes.append(r)
                         warnings.append(f"mapped route missing from OpenAPI: '{r}' in concept '{title}'")
             
-            # 3. Warning: required check command/path missing
+            # 6. Required checks path check
+            missing_checks = []
             for check in concept["required_checks"]:
                 words = check.split()
                 has_file_ref = False
@@ -262,24 +387,101 @@ class BusinessLogicRegistry:
                             file_exists = True
                             
                 if has_file_ref and not file_exists:
+                    missing_checks.append(check)
                     warnings.append(f"required check command/path missing: '{check}' in concept '{title}'")
+            
+            # 7. Dead concept check
+            if not has_matching_files and not concept["routes"] and not concept["schemas"]:
+                orphan_concepts.append(title)
+                concept_is_orphan = True
+                warnings.append(f"dead concept detection: concept '{title}' is a candidate for archive (no matching files, telemetry, or tests)")
+                drift_warnings.append(f"dead concept: concept '{title}' has no active files, routes, or schemas")
+            
+            # 8. Concept untouched but files changed (Drift)
+            changed_mapped_files = []
+            for f in concept["files"]:
+                f_norm = f.replace("\\", "/").strip("/")
+                for cf in changed_files:
+                    cf_norm = cf.replace("\\", "/").strip("/")
+                    if cf_norm == f_norm or cf_norm.endswith("/" + f_norm) or f_norm.endswith("/" + cf_norm):
+                        changed_mapped_files.append(cf)
+                        
+            if changed_mapped_files:
+                changed_concepts_titles.append(title)
+                for chk in concept["required_checks"]:
+                    if chk not in required_checks:
+                        required_checks.append(chk)
+                if telemetry_required:
+                    telemetry_required_any_changed = True
                     
-        # 4. Warning: changed critical file not mapped to any concept
+                if days_since_reviewed > 14:
+                    concept_has_drift = True
+                    warnings.append(f"drift warning: concept '{title}' has {len(changed_mapped_files)} changed files but has not been reviewed in {days_since_reviewed} days. Suggestion: Review concept definition")
+                    drift_warnings.append(f"untouched: concept '{title}' has changes but registry was untouched for {days_since_reviewed} days")
+            
+            # Calculate counts
+            if maturity == "deprecated":
+                deprecated_count += 1
+            
+            if concept_missing_files or concept_missing_routes or missing_checks or concept_has_drift:
+                drifting_count += 1
+            elif not concept_is_orphan and maturity != "deprecated":
+                healthy_count += 1
+                
+        # 9. Changed critical file not mapped to any concept warning
+        unmapped_changed_count = 0
         for cf in changed_files:
             if is_critical_file(cf):
                 cf_norm = cf.replace("\\", "/").strip("/")
-                # Check ifcf_norm matches or is a prefix/suffix of any mapped file in any concept
                 mapped = False
                 for mf in mapped_files_all:
                     if cf_norm == mf or cf_norm.endswith("/" + mf) or mf.endswith("/" + cf_norm):
                         mapped = True
                         break
                 if not mapped:
+                    unmapped_changed_count += 1
                     warnings.append(f"changed critical file not mapped to any concept: '{cf}'")
                     
+        # Compute coverage score
+        total_cf_count = len(critical_files)
+        mapped_cf_count = len(mapped_files_in_codebase)
+        coverage_pct = round((mapped_cf_count / total_cf_count * 100), 1) if total_cf_count > 0 else 0.0
+        
+        unmapped_critical_files = sorted(list(set(critical_files) - mapped_files_in_codebase))
+        
+        telemetry_status = "missing" if telemetry_required_any_changed else "not required"
+        
+        health_data = {
+            "coverage": {
+                "percentage": coverage_pct,
+                "total_critical_files": total_cf_count,
+                "mapped_critical_files": mapped_cf_count,
+                "unmapped_critical_files": unmapped_critical_files
+            },
+            "drift": {
+                "missing_files_count": sum(len(c.get("files", [])) for c in self.concepts if any(not os.path.exists(os.path.join(self.workspace, f)) for f in c.get("files", []))),
+                "missing_routes_count": sum(len(c.get("routes", [])) for c in self.concepts if openapi_routes), # rough estimate or detailed count
+                "unmapped_changes_count": unmapped_changed_count,
+                "drift_warnings": drift_warnings
+            },
+            "stale_concepts": stale_concepts,
+            "orphan_concepts": orphan_concepts,
+            "change_awareness": {
+                "changed_concepts": changed_concepts_titles,
+                "required_checks": required_checks,
+                "telemetry": telemetry_status
+            },
+            "summary": {
+                "healthy_count": healthy_count,
+                "drifting_count": drifting_count,
+                "deprecated_count": deprecated_count
+            }
+        }
+        
         return {
             "version": self.version,
             "project": self.project,
             "concepts": self.concepts,
-            "warnings": warnings
+            "warnings": warnings,
+            "health": health_data
         }

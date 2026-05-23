@@ -434,6 +434,9 @@
       const bl = data.business_logic || {};
       const concepts = bl.concepts || [];
       const warnings = bl.warnings || [];
+      const health = bl.health || {};
+      const summary = health.summary || { healthy_count: 0, drifting_count: 0, deprecated_count: 0 };
+      const coverage = health.coverage || { percentage: 0, total_critical_files: 0, mapped_critical_files: 0 };
       const container = $('business-concepts');
       if (!container) return;
 
@@ -469,6 +472,32 @@
         return;
       }
 
+      // Render Concept Health Summary Dashboard Card
+      html += `
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 20px;">
+          <div style="padding: 12px 16px; background: rgba(30, 41, 59, 0.2); border: 1px solid var(--border); border-radius: 12px; text-align: center;">
+            <div style="font-size: 10px; color: var(--muted); text-transform: uppercase; font-weight: bold; margin-bottom: 4px;">Business Coverage</div>
+            <div style="font-size: 24px; font-weight: bold; color: var(--primary);">${coverage.percentage}%</div>
+            <div style="font-size: 10px; color: var(--muted); margin-top: 2px;">${coverage.mapped_critical_files} / ${coverage.total_critical_files} files</div>
+          </div>
+          <div style="padding: 12px 16px; background: rgba(16, 185, 129, 0.05); border: 1px solid rgba(16, 185, 129, 0.2); border-radius: 12px; text-align: center;">
+            <div style="font-size: 10px; color: #34d399; text-transform: uppercase; font-weight: bold; margin-bottom: 4px;">Healthy Concepts</div>
+            <div style="font-size: 24px; font-weight: bold; color: #34d399;">${summary.healthy_count}</div>
+            <div style="font-size: 10px; color: var(--muted); margin-top: 2px;">No active drift</div>
+          </div>
+          <div style="padding: 12px 16px; background: rgba(245, 158, 11, 0.05); border: 1px solid rgba(245, 158, 11, 0.2); border-radius: 12px; text-align: center;">
+            <div style="font-size: 10px; color: #fbbf24; text-transform: uppercase; font-weight: bold; margin-bottom: 4px;">Drifting Concepts</div>
+            <div style="font-size: 24px; font-weight: bold; color: #fbbf24;">${summary.drifting_count}</div>
+            <div style="font-size: 10px; color: var(--muted); margin-top: 2px;">Needs review</div>
+          </div>
+          <div style="padding: 12px 16px; background: rgba(239, 68, 68, 0.05); border: 1px solid rgba(239, 68, 68, 0.2); border-radius: 12px; text-align: center;">
+            <div style="font-size: 10px; color: #f87171; text-transform: uppercase; font-weight: bold; margin-bottom: 4px;">Deprecated Concepts</div>
+            <div style="font-size: 24px; font-weight: bold; color: #f87171;">${summary.deprecated_count}</div>
+            <div style="font-size: 10px; color: var(--muted); margin-top: 2px;">Archived/outdated</div>
+          </div>
+        </div>
+      `;
+
       // Grid of concept cards
       html += `<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px;">`;
 
@@ -478,17 +507,33 @@
         const statusColor = concept.status === 'active' ? '#34d399' : '#94a3b8';
         const statusBg = concept.status === 'active' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(148, 163, 184, 0.1)';
 
+        const owner = concept.owner || 'unknown';
+        const ownerColor = owner === 'backend' ? '#60a5fa' : owner === 'frontend' ? '#c084fc' : owner === 'shared' ? '#34d399' : '#94a3b8';
+        const ownerBg = owner === 'backend' ? 'rgba(59, 130, 246, 0.1)' : owner === 'frontend' ? 'rgba(167, 139, 250, 0.1)' : owner === 'shared' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(148, 163, 184, 0.1)';
+
+        const maturity = concept.maturity || 'unknown';
+        const maturityColor = maturity === 'stable' ? '#34d399' : maturity === 'active' ? '#60a5fa' : maturity === 'experimental' ? '#fbbf24' : '#f87171';
+        const maturityBg = maturity === 'stable' ? 'rgba(16, 185, 129, 0.1)' : maturity === 'active' ? 'rgba(59, 130, 246, 0.1)' : maturity === 'experimental' ? 'rgba(245, 158, 11, 0.1)' : 'rgba(239, 68, 68, 0.1)';
+
         html += `
           <div style="padding: 18px; background: rgba(30, 41, 59, 0.4); border: 1px solid var(--border); border-radius: 12px; display: flex; flex-direction: column; justify-content: space-between;">
             <div>
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-                <h3 style="margin: 0; font-size: 15px; color: var(--primary); font-weight: 600;">${concept.title}</h3>
-                <div style="display: flex; gap: 6px;">
+              <div style="display: flex; flex-direction: column; margin-bottom: 12px; gap: 8px;">
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                  <h3 style="margin: 0; font-size: 15px; color: var(--primary); font-weight: 600;">${concept.title}</h3>
+                </div>
+                <div style="display: flex; flex-wrap: wrap; gap: 6px;">
                   <span style="font-size: 10px; font-weight: bold; padding: 2px 8px; border-radius: 4px; color: ${riskColor}; background: ${riskBg}; text-transform: uppercase;">
                     ${concept.risk} Risk
                   </span>
                   <span style="font-size: 10px; font-weight: bold; padding: 2px 8px; border-radius: 4px; color: ${statusColor}; background: ${statusBg}; text-transform: uppercase;">
                     ${concept.status}
+                  </span>
+                  <span style="font-size: 10px; font-weight: bold; padding: 2px 8px; border-radius: 4px; color: ${ownerColor}; background: ${ownerBg}; text-transform: uppercase;">
+                    Owner: ${owner}
+                  </span>
+                  <span style="font-size: 10px; font-weight: bold; padding: 2px 8px; border-radius: 4px; color: ${maturityColor}; background: ${maturityBg}; text-transform: uppercase;">
+                    Maturity: ${maturity}
                   </span>
                 </div>
               </div>
@@ -525,6 +570,15 @@
             </div>
 
             <div style="border-top: 1px solid rgba(255,255,255,0.05); padding-top: 12px; margin-top: auto; font-size: 11px; color: var(--muted); display: flex; flex-direction: column; gap: 6px;">
+              <div style="display: flex; justify-content: space-between; margin-bottom: 4px;">
+                <span><strong>Reviewed:</strong> ${concept.last_reviewed || 'unknown'}</span>
+                <span><strong>Telemetry:</strong> ${concept.telemetry_required ? 'Required 📡' : 'Not Required'}</span>
+              </div>
+              ${concept.concept_tags && concept.concept_tags.length ? `
+                <div style="display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px;">
+                  ${concept.concept_tags.map(t => `<span style="font-size: 9px; padding: 1px 5px; border-radius: 3px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.05); color: var(--muted);">#${t}</span>`).join('')}
+                </div>
+              ` : ''}
               ${concept.invariants && concept.invariants.length ? `<div><strong>Invariants:</strong> ${concept.invariants.join(', ')}</div>` : ''}
               ${concept.required_checks && concept.required_checks.length ? `<div><strong>Checks:</strong> <code style="color: var(--orange);">${concept.required_checks.join(', ')}</code></div>` : ''}
               ${concept.failure_modes && concept.failure_modes.length ? `<div><strong>Failure Modes:</strong> ${concept.failure_modes.join(', ')}</div>` : ''}

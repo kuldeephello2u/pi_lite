@@ -226,3 +226,93 @@ def test_no_registry_fallback_preserves_behavior(temp_workspace):
     assert registry.concepts == []
     assert registry.scan_business_logic()["concepts"] == []
     assert registry.scan_business_logic()["warnings"] == []
+
+def test_governance_fields_and_validation(temp_workspace):
+    yaml_content = {
+        "concepts": [
+            {
+                "title": "Gov Concept",
+                "owner": "backend",
+                "maturity": "stable",
+                "last_reviewed": "2026-05-10",
+                "telemetry_required": True,
+                "concept_tags": ["compute", "greeks"],
+                "files": ["backend/mps.py"]
+            },
+            {
+                "title": "Invalid Gov Concept",
+                "owner": "invalid_owner",
+                "maturity": "invalid_maturity",
+                "last_reviewed": "invalid_date",
+                "files": ["backend/mps.py"]
+            }
+        ]
+    }
+    config_path = temp_workspace / ".pi_lite" / "business_logic.yaml"
+    with open(config_path, "w") as f:
+        yaml.dump(yaml_content, f)
+        
+    registry = BusinessLogicRegistry(str(temp_workspace))
+    assert len(registry.concepts) == 2
+    c1 = registry.concepts[0]
+    assert c1["owner"] == "backend"
+    assert c1["maturity"] == "stable"
+    assert c1["last_reviewed"] == "2026-05-10"
+    assert c1["telemetry_required"] is True
+    assert c1["concept_tags"] == ["compute", "greeks"]
+    
+    res = registry.scan_business_logic()
+    warnings = res["warnings"]
+    
+    # Ownership and maturity validation warnings
+    assert any("ownership validation warning: owner 'invalid_owner'" in w for w in warnings)
+    assert any("governance warning: maturity 'invalid_maturity'" in w for w in warnings)
+    
+    # Stale last_reviewed validation warning
+    assert any("governance: concept 'Invalid Gov Concept' review is stale" in w for w in warnings)
+
+def test_registry_health_engine(temp_workspace):
+    # Setup files: total critical files in temp_workspace: backend/mps.py + frontend/lib/main.dart
+    frontend_dir = temp_workspace / "frontend" / "lib"
+    frontend_dir.mkdir(parents=True)
+    main_dart = frontend_dir / "main.dart"
+    main_dart.write_text("void main() {}")
+    
+    yaml_content = {
+        "concepts": [
+            {
+                "title": "MPS Detection",
+                "owner": "backend",
+                "maturity": "stable",
+                "last_reviewed": "2026-05-10",
+                "files": ["backend/mps.py"]
+            },
+            {
+                "title": "Orphan Concept",
+                "owner": "shared",
+                "maturity": "experimental",
+                "last_reviewed": "2026-05-20",
+                "files": []
+            }
+        ]
+    }
+    config_path = temp_workspace / ".pi_lite" / "business_logic.yaml"
+    with open(config_path, "w") as f:
+        yaml.dump(yaml_content, f)
+        
+    registry = BusinessLogicRegistry(str(temp_workspace))
+    res = registry.scan_business_logic()
+    health = res["health"]
+    
+    # Assert coverage
+    # Total critical files: backend/mps.py, frontend/lib/main.dart (2 files)
+    # Mapped: backend/mps.py (1 file)
+    # Coverage: 50.0%
+    assert health["coverage"]["percentage"] == 50.0
+    assert health["coverage"]["total_critical_files"] == 2
+    assert health["coverage"]["mapped_critical_files"] == 1
+    assert "frontend/lib/main.dart" in health["coverage"]["unmapped_critical_files"]
+    
+    # Assert stale/orphan
+    assert "Orphan Concept" in health["orphan_concepts"]
+    assert any("dead concept detection: concept 'Orphan Concept'" in w for w in res["warnings"])
