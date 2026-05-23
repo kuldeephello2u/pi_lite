@@ -381,3 +381,42 @@ async def test_integrated_path_translation():
              flow_res_str = await trace_service_flow(service="backend", workspace=tmp_dir)
              flow_res = json.loads(flow_res_str)
              assert os.path.normpath(flow_res["data"]["deployments"][0]["path"]) == os.path.normpath(os.path.join(tmp_dir, "service.py"))
+
+
+def test_checklist_parsing():
+    import tempfile
+    from pathlib import Path
+    from dashboard.summary import load_workspace_feedback
+    
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        workspace_path = Path(tmp_dir)
+        agents_dir = workspace_path / ".agents"
+        agents_dir.mkdir(parents=True, exist_ok=True)
+        
+        feedback_md = agents_dir / "PI_FEEDBACK.md"
+        feedback_content = """# Workspace Feedback
+        
+## 🛠️ Performance & Coverage Ideas
+- [ ] **Idea 1**: This is open
+- [/] **Idea 2**: This is in progress
+- [x] **Idea 3**: This is completed
+- [X] **Idea 4**: This is also completed
+"""
+        feedback_md.write_text(feedback_content, encoding="utf-8")
+        
+        res = load_workspace_feedback(workspace_path)
+        assert res["exists"] is True
+        assert res["count"] == 4
+        
+        entries = res["entries"]
+        assert entries[0]["title"] == "Idea 1"
+        assert entries[0]["status"] == "open"
+        
+        assert entries[1]["title"] == "Idea 2"
+        assert entries[1]["status"] == "in progress"
+        
+        assert entries[2]["title"] == "Idea 3"
+        assert entries[2]["status"] == "done"
+        
+        assert entries[3]["title"] == "Idea 4"
+        assert entries[3]["status"] == "done"

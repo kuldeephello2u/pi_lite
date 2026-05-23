@@ -353,32 +353,42 @@ def load_workspace_feedback(root_dir: Path | None = None) -> dict:
         elif line_strip.startswith("## "):
             in_checklist = False
             
-        if in_checklist and (line_strip.startswith("- [ ]") or line_strip.startswith("* [ ]")):
-            # Unchecked idea
-            idea_text = line_strip[5:].strip()
-            bold_match = re.match(r'^\*\*(.*?)\*\*:(.*)', idea_text)
-            if bold_match:
-                title = bold_match.group(1).strip()
-                desc = bold_match.group(2).strip()
-            else:
-                title = "Performance & Coverage Idea"
-                desc = idea_text
+        if in_checklist:
+            match = re.match(r'^[-*]\s+\[([\sxX/])\]\s+(.*)', line_strip)
+            if match:
+                marker = match.group(1).lower()
+                idea_text = match.group(2).strip()
                 
-            entry = {
-                "date": datetime.now().strftime("%Y-%m-%d"),
-                "workspace": root_dir.name,
-                "title": title,
-                "category": "performance_coverage",
-                "severity": "",
-                "status": "open",
-                "source": "antigravity",
-                "summary": desc,
-                "suggestion": desc,
-                "scope": "workspace",
-                "source_file": str(filepath),
-                "raw": line_strip
-            }
-            entries.append(entry)
+                if marker == 'x':
+                    status = "done"
+                elif marker == '/':
+                    status = "in progress"
+                else:
+                    status = "open"
+                
+                bold_match = re.match(r'^\*\*(.*?)\*\*:(.*)', idea_text)
+                if bold_match:
+                    title = bold_match.group(1).strip()
+                    desc = bold_match.group(2).strip()
+                else:
+                    title = "Performance & Coverage Idea"
+                    desc = idea_text
+                    
+                entry = {
+                    "date": datetime.now().strftime("%Y-%m-%d"),
+                    "workspace": root_dir.name,
+                    "title": title,
+                    "category": "performance_coverage",
+                    "severity": "",
+                    "status": status,
+                    "source": "antigravity",
+                    "summary": desc,
+                    "suggestion": desc,
+                    "scope": "workspace",
+                    "source_file": str(filepath),
+                    "raw": line_strip
+                }
+                entries.append(entry)
             
     result["entries"] = entries
     result["count"] = len(entries)
@@ -535,7 +545,8 @@ def load_all_agent_feedback(root_dir: Path | None = None) -> dict:
         },
         "total_count": global_fb.get("count", 0) + workspace_fb.get("count", 0),
         "open_count": open_count,
-        "latest": all_entries[:5]
+        "latest": all_entries[:5],
+        "all_entries": all_entries
     }
 
 
@@ -903,6 +914,25 @@ def correlate_outcomes(calls, outcomes):
     return enriched, dict(outcome_counts)
 
 
+ALL_REGISTERED_TOOLS = {
+    "inspect_file",
+    "analyze_impact",
+    "trace_dependencies",
+    "status",
+    "check_architecture",
+    "scan_topology",
+    "get_topology_summary",
+    "trace_service_flow",
+    "record_outcome",
+    "task_started",
+    "edit_completed",
+    "tests_run",
+    "commit_created",
+    "task_abandoned",
+    "reboot_bridge"
+}
+
+
 def summarize_tools(rows):
     calls = Counter()
     failures = Counter()
@@ -932,7 +962,11 @@ def summarize_tools(rows):
 
     result = []
     all_latencies = []
-    for tool in sorted(calls):
+    
+    # Union logged tools with registered tools to ensure complete listing
+    all_tools = ALL_REGISTERED_TOOLS.union(calls.keys())
+    
+    for tool in sorted(all_tools):
         vals = latencies[tool]
         all_latencies.extend(vals)
         avg = statistics.mean(vals) if vals else 0.0
@@ -942,13 +976,13 @@ def summarize_tools(rows):
             "tool": tool,
             "calls": count,
             "failures": failures[tool],
-            "failure_rate": round(failures[tool] / count, 4),
-            "retry_rate": round(retries[tool] / count, 4),
+            "failure_rate": round(failures[tool] / count, 4) if count > 0 else 0.0,
+            "retry_rate": round(retries[tool] / count, 4) if count > 0 else 0.0,
             "avg_latency_ms": round(avg, 3),
             "p95_latency_ms": round(percentile(vals, 95), 3),
             "latency_budget_ms": latency_budget_ms,
             "abandoned": abandoned[tool],
-            "abandonment_rate": round(abandoned[tool] / count, 4),
+            "abandonment_rate": round(abandoned[tool] / count, 4) if count > 0 else 0.0,
             "used_followups": used[tool],
             "edit_followups": edits[tool],
             "effectiveness_signal": effectiveness(tool, count, failures[tool], retries[tool], avg, abandoned[tool], used[tool], edits[tool]),
