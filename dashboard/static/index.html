@@ -187,6 +187,7 @@
       <section><h2>Agent Activity</h2><div id="antigravity"></div></section>
       <section><h2>Filtered Trust Metrics</h2><div id="trust-metrics"></div></section>
       <section><h2>Warnings</h2><div id="warnings"></div></section>
+      <section style="grid-column: span 2"><h2>Business Concepts & Rules</h2><div id="business-concepts"></div></section>
       <section style="grid-column: span 2"><h2>Stale Script & Test Loop Contention Alerts</h2><div id="stale-script-log"></div></section>
       <section style="grid-column: span 2"><h2>Agent Feedback / Friction Log</h2><div id="feedback-log"></div></section>
       <section style="grid-column: span 2"><h2>MCP Tool Telemetry</h2><table><thead><tr><th>Tool</th><th>Calls</th><th>Failures</th><th>Retries</th><th>Abandoned</th><th>Latency</th><th>Edits</th><th>Telemetry</th></tr></thead><tbody id="toolRows"></tbody></table></section>
@@ -420,6 +421,114 @@
               <div style="background: rgba(249,115,22,0.05); padding: 8px 12px; border-radius: 6px; border-left: 2px solid var(--orange); margin-top: 4px;">
                 <strong style="color: var(--orange);">Suggested Action:</strong> ${alert.suggested_action}
               </div>
+            </div>
+          </div>
+        `;
+      });
+
+      html += `</div>`;
+      container.innerHTML = html;
+    }
+
+    function renderBusinessLogic(data, repoId = 'all') {
+      const bl = data.business_logic || {};
+      const concepts = bl.concepts || [];
+      const warnings = bl.warnings || [];
+      const container = $('business-concepts');
+      if (!container) return;
+
+      let html = '';
+
+      // Render warnings if there are any
+      if (warnings.length > 0) {
+        html += `
+          <div style="margin-bottom: 20px; padding: 16px; background: rgba(239, 68, 68, 0.05); border: 1px solid rgba(239, 68, 68, 0.2); border-radius: 12px;">
+            <h4 style="margin: 0 0 10px 0; color: #f87171; display: flex; align-items: center; gap: 8px;">
+              ⚠️ Business Logic Warnings & Drift (${warnings.length})
+            </h4>
+            <ul style="margin: 0; padding-left: 20px; color: #f87171; font-family: var(--font-mono); font-size: 12px; display: flex; flex-direction: column; gap: 6px;">
+              ${warnings.map(w => `<li>${w}</li>`).join('')}
+            </ul>
+          </div>
+        `;
+      } else if (concepts.length > 0) {
+        html += `
+          <div style="margin-bottom: 20px; padding: 12px 16px; background: rgba(16, 185, 129, 0.05); border: 1px solid rgba(16, 185, 129, 0.2); border-radius: 12px; color: #34d399; font-size: 13px;">
+            ✅ Business Registry conforms to codebase. No drift detected.
+          </div>
+        `;
+      }
+
+      if (concepts.length === 0) {
+        html += `
+          <div class="empty" style="padding: 24px; border-radius: 12px; text-align: center; color: var(--muted); border: 1px dashed var(--border);">
+            No business concepts defined. Create a <code>.pi_lite/business_logic.yaml</code> or <code>.agents/BUSINESS_LOGIC.yaml</code> file to document business rules.
+          </div>
+        `;
+        container.innerHTML = html;
+        return;
+      }
+
+      // Grid of concept cards
+      html += `<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px;">`;
+
+      concepts.forEach((concept, idx) => {
+        const riskColor = concept.risk === 'high' ? '#f87171' : concept.risk === 'medium' ? '#fbbf24' : '#60a5fa';
+        const riskBg = concept.risk === 'high' ? 'rgba(239, 68, 68, 0.1)' : concept.risk === 'medium' ? 'rgba(245, 158, 11, 0.1)' : 'rgba(59, 130, 246, 0.1)';
+        const statusColor = concept.status === 'active' ? '#34d399' : '#94a3b8';
+        const statusBg = concept.status === 'active' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(148, 163, 184, 0.1)';
+
+        html += `
+          <div style="padding: 18px; background: rgba(30, 41, 59, 0.4); border: 1px solid var(--border); border-radius: 12px; display: flex; flex-direction: column; justify-content: space-between;">
+            <div>
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                <h3 style="margin: 0; font-size: 15px; color: var(--primary); font-weight: 600;">${concept.title}</h3>
+                <div style="display: flex; gap: 6px;">
+                  <span style="font-size: 10px; font-weight: bold; padding: 2px 8px; border-radius: 4px; color: ${riskColor}; background: ${riskBg}; text-transform: uppercase;">
+                    ${concept.risk} Risk
+                  </span>
+                  <span style="font-size: 10px; font-weight: bold; padding: 2px 8px; border-radius: 4px; color: ${statusColor}; background: ${statusBg}; text-transform: uppercase;">
+                    ${concept.status}
+                  </span>
+                </div>
+              </div>
+              <p style="margin: 0 0 16px 0; font-size: 13px; color: var(--muted); line-height: 1.5;">${concept.description}</p>
+              
+              <div style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px;">
+                ${concept.files && concept.files.length ? `
+                  <div>
+                    <strong style="font-size: 11px; color: var(--muted); text-transform: uppercase; display: block; margin-bottom: 4px;">📁 Files</strong>
+                    <div style="display: flex; flex-wrap: wrap; gap: 4px;">
+                      ${concept.files.map(f => `<span style="font-family: var(--font-mono); font-size: 11px; background: rgba(255,255,255,0.05); padding: 2px 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.08); color: var(--primary);">${f.split('/').pop()}</span>`).join('')}
+                    </div>
+                  </div>
+                ` : ''}
+
+                ${concept.routes && concept.routes.length ? `
+                  <div>
+                    <strong style="font-size: 11px; color: var(--muted); text-transform: uppercase; display: block; margin-bottom: 4px;">🔗 Routes</strong>
+                    <div style="display: flex; flex-wrap: wrap; gap: 4px;">
+                      ${concept.routes.map(r => `<span style="font-family: var(--font-mono); font-size: 11px; background: rgba(59,130,246,0.1); padding: 2px 6px; border-radius: 4px; color: #60a5fa; border: 1px solid rgba(59,130,246,0.15);">${r}</span>`).join('')}
+                    </div>
+                  </div>
+                ` : ''}
+
+                ${concept.schemas && concept.schemas.length ? `
+                  <div>
+                    <strong style="font-size: 11px; color: var(--muted); text-transform: uppercase; display: block; margin-bottom: 4px;">⚙️ Schemas</strong>
+                    <div style="display: flex; flex-wrap: wrap; gap: 4px;">
+                      ${concept.schemas.map(s => `<span style="font-family: var(--font-mono); font-size: 11px; background: rgba(167,139,250,0.1); padding: 2px 6px; border-radius: 4px; color: #c084fc; border: 1px solid rgba(167,139,250,0.15);">${s}</span>`).join('')}
+                    </div>
+                  </div>
+                ` : ''}
+              </div>
+            </div>
+
+            <div style="border-top: 1px solid rgba(255,255,255,0.05); padding-top: 12px; margin-top: auto; font-size: 11px; color: var(--muted); display: flex; flex-direction: column; gap: 6px;">
+              ${concept.invariants && concept.invariants.length ? `<div><strong>Invariants:</strong> ${concept.invariants.join(', ')}</div>` : ''}
+              ${concept.required_checks && concept.required_checks.length ? `<div><strong>Checks:</strong> <code style="color: var(--orange);">${concept.required_checks.join(', ')}</code></div>` : ''}
+              ${concept.failure_modes && concept.failure_modes.length ? `<div><strong>Failure Modes:</strong> ${concept.failure_modes.join(', ')}</div>` : ''}
+              ${concept.related_concepts && concept.related_concepts.length ? `<div><strong>Related:</strong> ${concept.related_concepts.join(', ')}</div>` : ''}
             </div>
           </div>
         `;
@@ -664,6 +773,7 @@
       if (repoId === 'all') {
         renderFeedback(data);
         renderStaleScripts(data);
+        renderBusinessLogic(data, 'all');
       } else {
         const filteredFb = JSON.parse(JSON.stringify(data.agent_feedback));
         if (filteredFb.all_entries) {
@@ -693,6 +803,7 @@
 
         renderFeedback(filteredData);
         renderStaleScripts(filteredData);
+        renderBusinessLogic(filteredData, repoId);
       }
     }
 
@@ -750,6 +861,7 @@
         renderTrustMetrics(data);
         renderFeedback(data);
         renderStaleScripts(data);
+        renderBusinessLogic(data);
         renderProjectHeaderCard(data);
         filterDashboardByRepo();
         $('raw').textContent = JSON.stringify(data, null, 2);

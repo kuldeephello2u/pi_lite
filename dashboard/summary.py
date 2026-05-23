@@ -1358,7 +1358,24 @@ def build_summary(include_file_facts=False, range_name="current_session", source
     registry = ProjectRegistry(repo_root_path)
     active_repo_id = os.environ.get("PI_LITE_ACTIVE_REPO") or repo_root_path.name
     
+    # Load Business Logic Registry
+    business_logic = {
+        "concepts": [],
+        "warnings": [],
+        "version": "unknown",
+        "project": "unknown"
+    }
+    try:
+        from mcp_server.business_logic_registry import BusinessLogicRegistry
+        bl_registry = BusinessLogicRegistry(str(repo_root_path))
+        business_logic = bl_registry.scan_business_logic()
+        for w in business_logic.get("warnings", []):
+            warnings.append(f"BUSINESS LOGIC: {w}")
+    except Exception as e:
+        warnings.append(f"BUSINESS LOGIC: Failed to load registry: {e}")
+    
     agent_feedback = load_all_agent_feedback(repo_root_path)
+
 
     # Passive Stale Script & Test Warnings scan across each configured repository
     stale_script_alerts = []
@@ -1422,6 +1439,7 @@ def build_summary(include_file_facts=False, range_name="current_session", source
             "per_repo_telemetry_counts": per_repo_telemetry_counts
         },
         "agent_feedback": agent_feedback,
+        "business_logic": business_logic,
         "stale_script_alerts": stale_script_alerts,
         "topology": topology,
         "route_link_summary": summarize_route_links(topology),

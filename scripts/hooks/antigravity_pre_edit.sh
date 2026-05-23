@@ -23,9 +23,29 @@ else
 fi
 
 # Run inspect_file and analyze_impact if socket is active and arguments are provided
-if [ "$socket_active" = true ] && [ "$#" -gt 0 ]; then
+if [ "$#" -gt 0 ]; then
   for file in "$@"; do
-    if [ -f "$file" ]; then
+    # Check if this file is mapped to any business concepts
+    python3 -c "
+import sys
+sys.path.insert(0, '$PI_LITE_HOME')
+from mcp_server.business_logic_registry import BusinessLogicRegistry
+registry = BusinessLogicRegistry('$WORKSPACE_ROOT')
+concepts = registry.get_affected_concepts('$file')
+if concepts:
+    print('======================================================================')
+    print('💡 [Pi-Lite] Business Logic Context for:', '$file')
+    for c in concepts:
+        print(f'   • {c[\"title\"]} ({c[\"risk\"].upper()} Risk) - Status: {c[\"status\"]}')
+        print(f'     Description: {c[\"description\"]}')
+        if c[\"invariants\"]:
+            print(f'     Invariants: ' + ', '.join(c[\"invariants\"]))
+        if c[\"required_checks\"]:
+            print(f'     Required Checks: ' + ', '.join(c[\"required_checks\"]))
+    print('======================================================================')
+" 2>/dev/null || true
+
+    if [ "$socket_active" = true ] && [ -f "$file" ]; then
       echo "🔍 [Pi-Lite] Inspecting file: $file"
       python3 "$CLI_PATH" inspect_file "{\"path\": \"$file\"}" >/dev/null 2>&1 || true
       

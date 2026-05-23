@@ -1,0 +1,228 @@
+import os
+import yaml
+import pytest
+from unittest.mock import AsyncMock, patch
+
+from mcp_server.business_logic_registry import BusinessLogicRegistry
+from mcp_server.server import inspect_file, analyze_impact
+
+@pytest.fixture
+def temp_workspace(tmp_path):
+    # Set up a mock project workspace
+    workspace = tmp_path / "my_project"
+    workspace.mkdir()
+    
+    # Create subdirs
+    pi_lite_dir = workspace / ".pi_lite"
+    pi_lite_dir.mkdir()
+    
+    # Create some dummy project files
+    backend_dir = workspace / "backend"
+    backend_dir.mkdir()
+    mps_file = backend_dir / "mps.py"
+    mps_file.write_text("def test(): pass")
+    
+    # Create a basic openapi.json
+    openapi = {
+        "paths": {
+            "/api/v1/mps": {
+                "get": {
+                    "responses": {}
+                }
+            }
+        }
+    }
+    openapi_file = backend_dir / "openapi.json"
+    with open(openapi_file, "w") as f:
+        import json
+        json.dump(openapi, f)
+        
+    return workspace
+
+def test_valid_registry_loads(temp_workspace):
+    yaml_content = {
+        "version": "1.0.0",
+        "project": "test_app",
+        "concepts": [
+            {
+                "title": "MPS Detection",
+                "status": "active",
+                "risk": "high",
+                "description": "Calculates Market Pressure Shift",
+                "files": ["backend/mps.py"],
+                "routes": ["GET /api/v1/mps"],
+                "schemas": ["MpsShift"],
+                "invariants": ["CE/PE balance"],
+                "required_checks": ["pytest backend/mps.py"],
+                "failure_modes": ["div by zero"],
+                "related_concepts": ["Greeks"]
+            }
+        ]
+    }
+    
+    config_path = temp_workspace / ".pi_lite" / "business_logic.yaml"
+    with open(config_path, "w") as f:
+        yaml.dump(yaml_content, f)
+        
+    registry = BusinessLogicRegistry(str(temp_workspace))
+    assert registry.version == "1.0.0"
+    assert registry.project == "test_app"
+    assert len(registry.concepts) == 1
+    
+    concept = registry.concepts[0]
+    assert concept["title"] == "MPS Detection"
+    assert concept["risk"] == "high"
+    assert concept["status"] == "active"
+    assert concept["files"] == ["backend/mps.py"]
+    assert concept["routes"] == ["GET /api/v1/mps"]
+
+def test_invalid_registry_fails_gracefully(temp_workspace):
+    # Write invalid/malformed YAML
+    config_path = temp_workspace / ".pi_lite" / "business_logic.yaml"
+    config_path.write_text("invalid_yaml: [ : unmatched brackets")
+    
+    # Should not raise exception
+    registry = BusinessLogicRegistry(str(temp_workspace))
+    assert registry.concepts == []
+    
+    # Check scan_business_logic works on empty registry
+    res = registry.scan_business_logic()
+    assert res["concepts"] == []
+    assert res["warnings"] == []
+
+def test_file_to_concept_mapping(temp_workspace):
+    yaml_content = {
+        "concepts": {
+            "MPS": {
+                "title": "MPS Detection",
+                "files": ["backend/mps.py", "backend/planes/compute/workers/fetcher.py"]
+            }
+        }
+    }
+    config_path = temp_workspace / ".pi_lite" / "business_logic.yaml"
+    with open(config_path, "w") as f:
+        yaml.dump(yaml_content, f)
+        
+    registry = BusinessLogicRegistry(str(temp_workspace))
+    
+    # Test exact match
+    affected = registry.get_affected_concepts("backend/mps.py")
+    assert len(affected) == 1
+    assert affected[0]["title"] == "MPS Detection"
+    
+    # Test absolute path resolution match
+    abs_path = os.path.join(temp_workspace, "backend", "mps.py")
+    affected_abs = registry.get_affected_concepts(abs_path)
+    assert len(affected_abs) == 1
+    
+    # Test partial/suffix match
+    affected_suffix = registry.get_affected_concepts("fetcher.py")
+    assert len(affected_suffix) == 1
+    
+    # Test non-matching file
+    affected_none = registry.get_affected_concepts("non_existent.py")
+    assert len(affected_none) == 0
+
+def test_route_to_concept_mapping(temp_workspace):
+    yaml_content = {
+        "concepts": [
+            {
+                "title": "MPS Route",
+                "routes": ["GET /api/v1/mps", "/api/v1/other"]
+            }
+        ]
+    }
+    config_path = temp_workspace / ".pi_lite" / "business_logic.yaml"
+    with open(config_path, "w") as f:
+        yaml.dump(yaml_content, f)
+        
+    registry = BusinessLogicRegistry(str(temp_workspace))
+    res = registry.scan_business_logic()
+    
+    # GET /api/v1/mps is in openapi.json (staged in temp_workspace), so no warning for it
+    # /api/v1/other is NOT in openapi.json, so it should trigger a warning
+    warnings = res["warnings"]
+    assert any("mapped route missing from OpenAPI: '/api/v1/other'" in w for w in warnings)
+    assert not any("GET /api/v1/mps" in w for w in warnings)
+
+def test_missing_file_warning(temp_workspace):
+    yaml_content = {
+        "concepts": [
+            {
+                "title": "Missing File Concept",
+                "files": ["backend/nonexistent.py"]
+            }
+        ]
+    }
+    config_path = temp_workspace / ".pi_lite" / "business_logic.yaml"
+    with open(config_path, "w") as f:
+        yaml.dump(yaml_content, f)
+        
+    registry = BusinessLogicRegistry(str(temp_workspace))
+    res = registry.scan_business_logic()
+    assert any("mapped file missing: 'backend/nonexistent.py'" in w for w in res["warnings"])
+
+@pytest.mark.asyncio
+async def test_inspect_file_concept_output(temp_workspace):
+    yaml_content = {
+        "concepts": [
+            {
+                "title": "MPS Detection",
+                "files": ["backend/mps.py"]
+            }
+        ]
+    }
+    config_path = temp_workspace / ".pi_lite" / "business_logic.yaml"
+    with open(config_path, "w") as f:
+        yaml.dump(yaml_content, f)
+        
+    with patch("mcp_server.server.rpc.call", new_callable=AsyncMock) as mock_call:
+        mock_call.return_value = {"file": "backend/mps.py", "symbols": [], "outgoing_calls": []}
+        
+        # Call inspect_file
+        import json
+        res_str = await inspect_file("backend/mps.py", workspace=str(temp_workspace))
+        res = json.loads(res_str)
+        
+        assert "affected_business_concepts" in res["data"]
+        assert len(res["data"]["affected_business_concepts"]) == 1
+        assert res["data"]["affected_business_concepts"][0]["title"] == "MPS Detection"
+
+@pytest.mark.asyncio
+async def test_analyze_impact_concept_output(temp_workspace):
+    yaml_content = {
+        "concepts": [
+            {
+                "title": "MPS Detection",
+                "files": ["backend/mps.py"]
+            }
+        ]
+    }
+    config_path = temp_workspace / ".pi_lite" / "business_logic.yaml"
+    with open(config_path, "w") as f:
+        yaml.dump(yaml_content, f)
+        
+    with patch("mcp_server.server.rpc.call", new_callable=AsyncMock) as mock_call:
+        mock_call.return_value = {
+            "symbol_id": "test_symbol",
+            "risk_score": 0.5,
+            "impacted_nodes": [
+                {"symbol": "test_symbol", "file_path": "backend/mps.py", "distance": 1, "weight": 1.0}
+            ]
+        }
+        
+        # Call analyze_impact
+        import json
+        res_str = await analyze_impact("test_symbol", workspace=str(temp_workspace))
+        res = json.loads(res_str)
+        
+        assert "affected_business_concepts" in res["data"]
+        assert len(res["data"]["affected_business_concepts"]) == 1
+        assert res["data"]["affected_business_concepts"][0]["title"] == "MPS Detection"
+
+def test_no_registry_fallback_preserves_behavior(temp_workspace):
+    # No yaml file is written
+    registry = BusinessLogicRegistry(str(temp_workspace))
+    assert registry.concepts == []
+    assert registry.scan_business_logic()["concepts"] == []
+    assert registry.scan_business_logic()["warnings"] == []

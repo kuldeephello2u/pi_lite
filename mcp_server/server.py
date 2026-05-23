@@ -82,6 +82,13 @@ async def inspect_file(path: str, agent: str = "antigravity", task_id: str | Non
     symbols = count_field(translated_res, "symbols")
     calls = count_field(translated_res, "outgoing_calls")
     
+    # Inject affected business concepts
+    from mcp_server.business_logic_registry import BusinessLogicRegistry
+    registry = BusinessLogicRegistry(root)
+    affected = registry.get_affected_concepts(path)
+    if isinstance(translated_res, dict):
+        translated_res["affected_business_concepts"] = affected
+    
     return format_json(response_envelope(
         f"Inspected {path}: {symbols} symbols and {calls} outgoing calls found.",
         translated_res,
@@ -89,6 +96,7 @@ async def inspect_file(path: str, agent: str = "antigravity", task_id: str | Non
         actions=["Use analyze_impact for symbols with broad graph reach."] if symbols else [],
         meta={"tool": "inspect_file", "latency_ms": elapsed_ms(start)}
     ))
+
 
 @mcp.tool()
 async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
@@ -103,6 +111,13 @@ async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str |
     impacted = count_field(translated_res, "impact_nodes") or count_field(translated_res, "nodes") or count_field(translated_res, "affected")
     risk = "high" if impacted >= 25 else "medium" if impacted >= 8 else "low"
     
+    # Inject affected business concepts
+    from mcp_server.business_logic_registry import BusinessLogicRegistry
+    registry = BusinessLogicRegistry(root)
+    affected = registry.get_affected_concepts_for_symbol_impact(translated_res)
+    if isinstance(translated_res, dict):
+        translated_res["affected_business_concepts"] = affected
+    
     return format_json(response_envelope(
         f"Impact analysis for {symbol}: {impacted} impacted graph objects estimated.",
         translated_res,
@@ -112,6 +127,7 @@ async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str |
         actions=["Trace dependencies before editing this symbol."] if risk != "low" else [],
         meta={"tool": "analyze_impact", "latency_ms": elapsed_ms(start)}
     ))
+
 
 @mcp.tool()
 async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
@@ -434,9 +450,28 @@ async def scan_stale_scripts(workspace: str | None = None) -> str:
     ))
 
 
+@mcp.tool()
+async def scan_business_logic(workspace: str | None = None) -> str:
+    """Scan the workspace for business concepts and return standard warnings."""
+    start = perf_counter()
+    root = target_root(workspace)
+    
+    from mcp_server.business_logic_registry import BusinessLogicRegistry
+    registry = BusinessLogicRegistry(root)
+    res = registry.scan_business_logic()
+    
+    return format_json(response_envelope(
+        f"Scanned business logic in {root}: {len(res['concepts'])} concepts and {len(res['warnings'])} warnings found.",
+        res,
+        scope="project",
+        meta={"tool": "scan_business_logic", "latency_ms": elapsed_ms(start)}
+    ))
+
+
 if __name__ == "__main__":
     transport = os.environ.get("MCP_TRANSPORT", "stdio")
     if transport == "sse":
         mcp.run(transport="sse", host="0.0.0.0", port=8000)
     else:
         mcp.run(transport="stdio")
+

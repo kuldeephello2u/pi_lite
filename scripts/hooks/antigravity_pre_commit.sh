@@ -89,6 +89,47 @@ except Exception as e:
   fi
 fi
 
+# 3.5 Run Business Logic Registry check
+echo "🔍 [Pi-Lite] Querying Business Logic Registry..."
+bl_output=$(python3 -c "
+import sys, subprocess, os
+sys.path.append('$PI_LITE_HOME')
+try:
+    from mcp_server.business_logic_registry import BusinessLogicRegistry
+    registry = BusinessLogicRegistry('$WORKSPACE_ROOT')
+    
+    # Get staged files
+    staged = subprocess.run(['git', 'diff', '--cached', '--name-only'], cwd='$WORKSPACE_ROOT', capture_output=True, text=True).stdout.splitlines()
+    
+    affected = {}
+    for f in staged:
+        for c in registry.get_affected_concepts(f):
+            affected[c['title']] = c
+            
+    if affected:
+        print('💡 [Pi-Lite] Changed Business Concepts in this commit:')
+        for title, c in affected.items():
+            print(f'   • {title} ({c[\"risk\"].upper()} Risk) - Status: {c[\"status\"]}')
+            
+    res = registry.scan_business_logic()
+    warnings = res.get('warnings', [])
+    if warnings:
+        print('⚠️ BUSINESS_LOGIC_WARN: Drift or validation errors found in registry:')
+        for w in warnings:
+            print(f'   - {w}')
+        sys.exit(1)
+except Exception as e:
+    print(f'⚠️ BUSINESS_LOGIC_ERR: {e}')
+")
+
+bl_exit=$?
+if [[ -n "$bl_output" ]]; then
+  echo "$bl_output"
+fi
+if [[ $bl_exit -ne 0 ]]; then
+  warnings_found=$((warnings_found + 1))
+fi
+
 # 4. Emit record_outcome telemetry event
 if [[ -f "$CLI_PATH" && -S "$SOCKET_PATH" ]]; then
   TASK_ID="${PI_LITE_TASK_ID:-pre_commit_task}"
