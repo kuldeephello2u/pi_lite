@@ -1,0 +1,8 @@
+{
+  "hooks": {
+    "pre-edit": "bash scripts/hooks/antigravity_pre_edit.sh",
+    "pre-commit": "bash scripts/hooks/antigravity_pre_commit.sh",
+    "after-tests": "bash scripts/hooks/antigravity_after_tests.sh",
+    "finish-summary": "bash scripts/hooks/antigravity_finish_summary.sh"
+  }
+}
