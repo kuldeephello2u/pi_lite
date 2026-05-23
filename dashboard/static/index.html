@@ -170,6 +170,7 @@
       <section><h2>Agent Activity</h2><div id="antigravity"></div></section>
       <section><h2>Filtered Trust Metrics</h2><div id="trust-metrics"></div></section>
       <section><h2>Warnings</h2><div id="warnings"></div></section>
+      <section style="grid-column: span 2"><h2>Stale Script & Test Loop Contention Alerts</h2><div id="stale-script-log"></div></section>
       <section style="grid-column: span 2"><h2>Agent Feedback / Friction Log</h2><div id="feedback-log"></div></section>
       <section style="grid-column: span 2"><h2>MCP Tool Telemetry</h2><table><thead><tr><th>Tool</th><th>Calls</th><th>Failures</th><th>Retries</th><th>Abandoned</th><th>Latency</th><th>Edits</th><th>Telemetry</th></tr></thead><tbody id="toolRows"></tbody></table></section>
       <section><h2>Cache Performance</h2><div id="cache"></div></section>
@@ -357,6 +358,59 @@
       ].join('');
     }
 
+    function renderStaleScripts(data) {
+      const alerts = data.stale_script_alerts || [];
+      const container = $('stale-script-log');
+      if (!container) return;
+
+      if (alerts.length === 0) {
+        container.innerHTML = `
+          <div class="empty" style="color: #34d399; background: rgba(16,185,129,0.05); border: 1px solid rgba(16,185,129,0.2); padding: 16px; border-radius: 8px;">
+            ✅ No stale scripts or async event loop collisions detected.
+          </div>
+        `;
+        return;
+      }
+
+      let html = `
+        <div style="margin-bottom: 12px; font-weight: bold; font-size: 13px; color: var(--red);">
+          ⚠️ Detected ${alerts.length} potential scripting issues or loop contentions:
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 16px;">
+      `;
+
+      alerts.forEach(alert => {
+        const severity = String(alert.severity).toLowerCase();
+        const badgeStyle = 'font-size: 10px; padding: 2px 6px; border-radius: 4px; font-weight: bold; display: inline-block;';
+        const sevHtml = `<span style="${badgeStyle} background: ${severity === 'high' ? 'rgba(239,68,68,0.2); color: #f87171;' : 'rgba(245,158,11,0.2); color: #fbbf24;'}">${alert.severity.toUpperCase()}</span>`;
+        const fileName = alert.filepath.split('/').pop();
+
+        html += `
+          <div style="padding: 16px; background: rgba(30,41,59,0.3); border-radius: 12px; border: 1px solid ${severity === 'high' ? 'rgba(239,68,68,0.3)' : 'var(--border)'};">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 8px;">
+              <div>
+                <span style="font-family: var(--font-mono); font-size: 11px; color: var(--muted);">${alert.filepath} : Line ${alert.line_number}</span>
+                <h3 style="margin: 4px 0 0 0; font-size: 14px; color: var(--primary);">${fileName} — Rule: ${alert.rule_id}</h3>
+              </div>
+              <div>${sevHtml}</div>
+            </div>
+            <div style="font-family: var(--font-mono); font-size: 12px; background: rgba(0,0,0,0.2); padding: 8px 12px; border-radius: 6px; overflow-x: auto; color: #f87171; border: 1px solid rgba(255,255,255,0.05); margin-top: 8px;">
+              ${alert.line_content}
+            </div>
+            <div style="margin-top: 12px; font-size: 13px; display: flex; flex-direction: column; gap: 4px;">
+              <div><strong style="color: var(--muted);">Problem:</strong> ${alert.description}</div>
+              <div style="background: rgba(249,115,22,0.05); padding: 8px 12px; border-radius: 6px; border-left: 2px solid var(--orange); margin-top: 4px;">
+                <strong style="color: var(--orange);">Suggested Action:</strong> ${alert.suggested_action}
+              </div>
+            </div>
+          </div>
+        `;
+      });
+
+      html += `</div>`;
+      container.innerHTML = html;
+    }
+
     function renderFeedback(data) {
       window.latestFeedbackData = data;
       const fb = data.agent_feedback;
@@ -523,6 +577,7 @@
         renderTrustBanner(data);
         renderTrustMetrics(data);
         renderFeedback(data);
+        renderStaleScripts(data);
         $('raw').textContent = JSON.stringify(data, null, 2);
         
         // Fetch topology summary

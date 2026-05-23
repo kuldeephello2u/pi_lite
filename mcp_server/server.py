@@ -411,6 +411,29 @@ async def normalize_skill_path(path: str, workspace: str | None = None) -> str:
         meta={"tool": "normalize_skill_path", "latency_ms": elapsed_ms(start)}
     ))
 
+
+@mcp.tool()
+async def scan_stale_scripts(workspace: str | None = None) -> str:
+    """Scan the target workspace's scripts directory for legacy database references, outdated imports, and async event loop collisions."""
+    start = perf_counter()
+    root = target_root(workspace)
+    
+    from mcp_server.stale_script_expert import StaleScriptExpert
+    expert = StaleScriptExpert(root)
+    warnings = expert.scan_scripts()
+    
+    translator = PathTranslator(root)
+    serialized = [w.to_dict() for w in warnings]
+    translated = translator.translate_object_paths(serialized)
+    
+    return format_json(response_envelope(
+        f"Scanned scripts in {root}: {len(warnings)} stale script/test warnings found.",
+        translated,
+        scope="project",
+        meta={"tool": "scan_stale_scripts", "latency_ms": elapsed_ms(start)}
+    ))
+
+
 if __name__ == "__main__":
     transport = os.environ.get("MCP_TRANSPORT", "stdio")
     if transport == "sse":

@@ -1326,10 +1326,24 @@ def build_summary(include_file_facts=False, range_name="current_session", source
     repo_root_path = get_active_repo_root()
     agent_feedback = load_all_agent_feedback(repo_root_path)
 
+    # Passive Stale Script & Test Warnings scan
+    stale_script_alerts = []
+    try:
+        from mcp_server.stale_script_expert import StaleScriptExpert
+        expert = StaleScriptExpert(str(repo_root_path))
+        warnings_obj = expert.scan_scripts()
+        stale_script_alerts = [w.to_dict() for w in warnings_obj]
+    except Exception:
+        pass
+
+    if stale_script_alerts:
+        warnings.append(f"STALE SCRIPTS: {len(stale_script_alerts)} stale scripts or loop contention test issues detected in /scripts.")
+
     return {
         "root": str(ROOT),
         "context": context,
         "agent_feedback": agent_feedback,
+        "stale_script_alerts": stale_script_alerts,
         "topology": topology,
         "route_link_summary": summarize_route_links(topology),
         "sources": sources,
