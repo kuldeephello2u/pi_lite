@@ -275,7 +275,7 @@ def calculate_confidence(filtered_rows, outcomes, status_context) -> str:
     return "missing"
 
 
-def load_workspace_feedback(root_dir: Path | None = None) -> dict:
+def load_workspace_feedback(root_dir: Path | None = None, repo_id: str | None = None, repo_role: str | None = None) -> dict:
     if root_dir is None:
         root_dir = ROOT
     filepath = root_dir / ".agents" / "PI_FEEDBACK.md"
@@ -339,7 +339,9 @@ def load_workspace_feedback(root_dir: Path | None = None) -> dict:
             "suggestion": optimization,
             "scope": "workspace",
             "source_file": str(filepath),
-            "raw": line_strip
+            "raw": line_strip,
+            "repo_id": repo_id or root_dir.name,
+            "repo_role": repo_role or "unknown"
         }
         entries.append(entry)
         
@@ -388,7 +390,9 @@ def load_workspace_feedback(root_dir: Path | None = None) -> dict:
                     "suggestion": desc,
                     "scope": "workspace",
                     "source_file": str(filepath),
-                    "raw": line_strip
+                    "raw": line_strip,
+                    "repo_id": repo_id or root_dir.name,
+                    "repo_role": repo_role or "unknown"
                 }
                 entries.append(entry)
             
@@ -397,7 +401,7 @@ def load_workspace_feedback(root_dir: Path | None = None) -> dict:
     return result
 
 
-def load_agent_feedback(filepath: str | None = None) -> dict:
+def load_agent_feedback(filepath: str | None = None, repo_id: str | None = None, repo_role: str | None = None) -> dict:
     if filepath is None:
         pi_lite_root = Path(__file__).resolve().parent.parent
         filepath = str(pi_lite_root / "docs" / "experience" / "agent-feedback-log.md")
@@ -456,7 +460,9 @@ def load_agent_feedback(filepath: str | None = None) -> dict:
             "suggestion": "",
             "scope": "global",
             "source_file": str(path),
-            "raw": "## " + sec
+            "raw": "## " + sec,
+            "repo_id": repo_id or "pi_lite",
+            "repo_role": repo_role or "telemetry-engine"
         }
         
         import re
@@ -520,12 +526,39 @@ def load_agent_feedback(filepath: str | None = None) -> dict:
 
 
 def load_all_agent_feedback(root_dir: Path | None = None) -> dict:
-    global_fb = load_agent_feedback()
-    workspace_fb = load_workspace_feedback(root_dir)
+    from mcp_server.project_registry import ProjectRegistry
+    registry = ProjectRegistry(root_dir)
     
     all_entries = []
+    sources = {}
+    total_count = 0
+    
+    # 1. Load global/pi-lite feedback from its natural file: docs/experience/agent-feedback-log.md
+    pi_lite_repo = registry.repos.get("pi_lite")
+    if pi_lite_repo:
+        global_filepath = pi_lite_repo["path"] / "docs" / "experience" / "agent-feedback-log.md"
+    else:
+        global_filepath = Path(__file__).resolve().parent.parent / "docs" / "experience" / "agent-feedback-log.md"
+        
+    global_fb = load_agent_feedback(
+        str(global_filepath) if global_filepath.exists() else None,
+        repo_id="pi_lite",
+        repo_role=pi_lite_repo["role"] if pi_lite_repo else "telemetry-engine"
+    )
+    sources["global"] = global_fb
     all_entries.extend(global_fb.get("entries", []))
-    all_entries.extend(workspace_fb.get("entries", []))
+    total_count += global_fb.get("count", 0)
+    
+    # 2. Load workspace feedback from each configured repository
+    for r_id, r_info in registry.repos.items():
+        fb = load_workspace_feedback(
+            r_info["path"],
+            repo_id=r_id,
+            repo_role=r_info["role"]
+        )
+        sources[r_id] = fb
+        all_entries.extend(fb.get("entries", []))
+        total_count += fb.get("count", 0)
     
     import re
     def parse_date_key(e):
@@ -541,11 +574,8 @@ def load_all_agent_feedback(root_dir: Path | None = None) -> dict:
     open_count = len([e for e in all_entries if e.get("status", "").lower() in ("open", "observed", "accepted (moved to backlog)", "accepted")])
     
     return {
-        "sources": {
-            "global": global_fb,
-            "workspace": workspace_fb
-        },
-        "total_count": global_fb.get("count", 0) + workspace_fb.get("count", 0),
+        "sources": sources,
+        "total_count": total_count,
         "open_count": open_count,
         "latest": all_entries[:5],
         "all_entries": all_entries
@@ -1324,24 +1354,73 @@ def build_summary(include_file_facts=False, range_name="current_session", source
         enriched_filtered_rows.append(rc)
 
     repo_root_path = get_active_repo_root()
+    from mcp_server.project_registry import ProjectRegistry
+    registry = ProjectRegistry(repo_root_path)
+    active_repo_id = os.environ.get("PI_LITE_ACTIVE_REPO") or repo_root_path.name
+    
     agent_feedback = load_all_agent_feedback(repo_root_path)
 
-    # Passive Stale Script & Test Warnings scan
+    # Passive Stale Script & Test Warnings scan across each configured repository
     stale_script_alerts = []
-    try:
-        from mcp_server.stale_script_expert import StaleScriptExpert
-        expert = StaleScriptExpert(str(repo_root_path))
-        warnings_obj = expert.scan_scripts()
-        stale_script_alerts = [w.to_dict() for w in warnings_obj]
-    except Exception:
-        pass
+    per_repo_stale_counts = {r_id: 0 for r_id in registry.repos}
+    for r_id, r_info in registry.repos.items():
+        try:
+            from mcp_server.stale_script_expert import StaleScriptExpert
+            expert = StaleScriptExpert(str(r_info["path"]))
+            warnings_obj = expert.scan_scripts()
+            for w in warnings_obj:
+                w_dict = w.to_dict()
+                w_dict["repo_id"] = r_id
+                stale_script_alerts.append(w_dict)
+                per_repo_stale_counts[r_id] = per_repo_stale_counts.get(r_id, 0) + 1
+        except Exception:
+            pass
 
     if stale_script_alerts:
-        warnings.append(f"STALE SCRIPTS: {len(stale_script_alerts)} stale scripts or loop contention test issues detected in /scripts.")
+        warnings.append(f"STALE SCRIPTS: {len(stale_script_alerts)} stale scripts or loop contention test issues detected in project.")
+
+    # Calculate per-repo feedback counts
+    per_repo_feedback_counts = {}
+    sources_dict = agent_feedback.get("sources", {})
+    for r_id in registry.repos:
+        if r_id in sources_dict:
+            per_repo_feedback_counts[r_id] = sources_dict[r_id].get("count", 0)
+        else:
+            per_repo_feedback_counts[r_id] = 0
+
+    # Calculate per-repo telemetry counts
+    per_repo_telemetry_counts = {r_id: 0 for r_id in registry.repos}
+    for r in rows:
+        ctx = r.get("context")
+        w_root = (ctx.get("repo_root") if isinstance(ctx, dict) else None) or r.get("workspace") or ""
+        if w_root:
+            matched_repo_id = None
+            try:
+                w_path = Path(w_root).resolve()
+                for r_id, r_info in registry.repos.items():
+                    if r_info["path"].resolve() == w_path or r_info["path"].name == w_path.name:
+                        matched_repo_id = r_id
+                        break
+            except Exception:
+                pass
+            if matched_repo_id:
+                per_repo_telemetry_counts[matched_repo_id] = per_repo_telemetry_counts.get(matched_repo_id, 0) + 1
+
+    project_summary = registry.get_project_summary(active_repo_id=active_repo_id)
 
     return {
         "root": str(ROOT),
         "context": context,
+        "project": {
+            "name": project_summary["project_name"],
+            "primary_repo": project_summary["primary_repo"],
+            "is_multi_repo": project_summary["is_multi_repo"],
+            "active_repo": active_repo_id,
+            "repos": project_summary["repos"],
+            "per_repo_feedback_counts": per_repo_feedback_counts,
+            "per_repo_stale_counts": per_repo_stale_counts,
+            "per_repo_telemetry_counts": per_repo_telemetry_counts
+        },
         "agent_feedback": agent_feedback,
         "stale_script_alerts": stale_script_alerts,
         "topology": topology,

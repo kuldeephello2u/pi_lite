@@ -120,6 +120,9 @@
         <option value="live">Live Only</option>
         <option value="backfill">Backfilled Only</option>
       </select>
+      <select id="repoFilter" onchange="filterDashboardByRepo()" style="display: none;">
+        <option value="all">All Repositories</option>
+      </select>
       <button class="btn warn" onclick="rebootBridge()">REBOOT BRIDGE</button>
       <a href="/api/export" class="btn primary">EXPORT BUNDLE</a>
       <div id="updated">Syncing...</div>
@@ -127,6 +130,20 @@
   </header>
 
   <main>
+    <!-- Project Awareness Summary Card -->
+    <div id="project-card" style="display: none; margin-bottom: 24px; padding: 20px; background: rgba(30,41,59,0.4); border: 1px solid var(--border); border-radius: 12px; backdrop-filter: blur(10px);">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; border-bottom: 1px solid rgba(255,255,255,0.05); padding-bottom: 12px;">
+        <div>
+          <span style="font-size: 11px; text-transform: uppercase; font-weight: bold; color: var(--muted); letter-spacing: 0.1em;">Deterministic Project Hub</span>
+          <h2 style="margin: 4px 0 0 0; padding: 0; border: none; font-size: 18px; color: var(--primary);" id="project-card-title">Project: --</h2>
+        </div>
+        <span class="badge" id="project-card-multi-badge" style="font-size: 11px; padding: 4px 10px; border-radius: 6px;">SINGLE-REPO MODE</span>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px;" id="project-card-repos-grid">
+        <!-- Dyn Repos -->
+      </div>
+    </div>
+
     <div class="trust-banner" id="trust-banner" style="display: none; margin-bottom: 24px;">
       <div class="trust-header">
         <h2 style="margin: 0; border: none; padding: 0;">Telemetry Trust Validation</h2>
@@ -383,6 +400,7 @@
         const severity = String(alert.severity).toLowerCase();
         const badgeStyle = 'font-size: 10px; padding: 2px 6px; border-radius: 4px; font-weight: bold; display: inline-block;';
         const sevHtml = `<span style="${badgeStyle} background: ${severity === 'high' ? 'rgba(239,68,68,0.2); color: #f87171;' : 'rgba(245,158,11,0.2); color: #fbbf24;'}">${alert.severity.toUpperCase()}</span>`;
+        const repoHtml = alert.repo_id ? `<span style="${badgeStyle} background: rgba(59,130,246,0.2); color: #60a5fa; border: 1px solid rgba(59,130,246,0.3); margin-right: 4px;">${alert.repo_id}</span>` : '';
         const fileName = alert.filepath.split('/').pop();
 
         html += `
@@ -392,7 +410,7 @@
                 <span style="font-family: var(--font-mono); font-size: 11px; color: var(--muted);">${alert.filepath} : Line ${alert.line_number}</span>
                 <h3 style="margin: 4px 0 0 0; font-size: 14px; color: var(--primary);">${fileName} — Rule: ${alert.rule_id}</h3>
               </div>
-              <div>${sevHtml}</div>
+              <div style="display: flex; gap: 4px; align-items: center;">${repoHtml}${sevHtml}</div>
             </div>
             <div style="font-family: var(--font-mono); font-size: 12px; background: rgba(0,0,0,0.2); padding: 8px 12px; border-radius: 6px; overflow-x: auto; color: #f87171; border: 1px solid rgba(255,255,255,0.05); margin-top: 8px;">
               ${alert.line_content}
@@ -485,6 +503,7 @@
         }
         
         let scopeHtml = `<span style="${badgeStyle} background: ${scope === 'workspace' ? 'rgba(14,165,233,0.2); color: #38bdf8;' : 'rgba(139,92,246,0.2); color: #c084fc;'}">${scope.toUpperCase()}</span>`;
+        let repoHtml = entry.repo_id ? `<span style="${badgeStyle} background: rgba(59,130,246,0.2); color: #60a5fa; border: 1px solid rgba(59,130,246,0.3); margin-right: 4px;">${entry.repo_id}</span>` : '';
         
         return `
           <div style="padding: 16px; background: rgba(30,41,59,0.3); border-radius: 12px; border: 1px solid var(--border);">
@@ -494,6 +513,7 @@
                 <h3 style="margin: 4px 0 0 0; font-size: 15px; color: var(--primary);">${entry.title || 'Untitled'}</h3>
               </div>
               <div style="display: flex; gap: 8px; align-items: center;">
+                ${repoHtml}
                 ${scopeHtml}
                 ${sevHtml}
                 ${statHtml}
@@ -547,6 +567,135 @@
       $('feedback-log').innerHTML = html;
     }
 
+    function renderProjectHeaderCard(data) {
+      const project = data.project || {};
+      const card = $('project-card');
+      if (!card) return;
+
+      if (!project.is_multi_repo) {
+        card.style.display = 'block';
+        $('project-card-title').textContent = `Project: ${project.name || 'Single-Repository'}`;
+        const badge = $('project-card-multi-badge');
+        badge.textContent = 'SINGLE-REPO';
+        badge.style.background = 'rgba(156,163,175,0.2)';
+        badge.style.color = '#d1d5db';
+        badge.style.border = '1px solid rgba(156,163,175,0.3)';
+
+        const repoGrid = $('project-card-repos-grid');
+        repoGrid.innerHTML = `
+          <div style="padding: 12px; background: rgba(0,0,0,0.15); border-radius: 8px; border: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px;">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <strong style="color: var(--primary); font-size: 14px;">Active Workspace</strong>
+              <span class="badge" style="font-size: 9px; padding: 2px 6px; background: rgba(59,130,246,0.2); color: #60a5fa; border: 1px solid rgba(59,130,246,0.3);">active</span>
+            </div>
+            <div style="font-size: 11px; font-family: var(--font-mono); color: var(--muted); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${data.root}</div>
+            <div style="display: flex; gap: 12px; font-size: 12px; margin-top: 8px; border-top: 1px dotted rgba(255,255,255,0.05); padding-top: 8px;">
+              <div><span style="color: var(--muted);">Telemetry:</span> <strong style="color: var(--primary);">${data.trust?.current_metrics?.mcp_calls ?? 0}</strong></div>
+              <div><span style="color: var(--muted);">Suggestions:</span> <strong style="color: var(--orange);">${data.agent_feedback?.open_count ?? 0}</strong></div>
+              <div><span style="color: var(--muted);">Stale Scripts:</span> <strong style="color: var(--red);">${data.stale_script_alerts?.length ?? 0}</strong></div>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      card.style.display = 'block';
+      $('project-card-title').textContent = `Project: ${project.name}`;
+      const badge = $('project-card-multi-badge');
+      badge.textContent = 'MULTI-REPO AWARE';
+      badge.style.background = 'rgba(16,185,129,0.2)';
+      badge.style.color = '#34d399';
+      badge.style.border = '1px solid rgba(16,185,129,0.3)';
+
+      const repoGrid = $('project-card-repos-grid');
+      let html = '';
+
+      Object.keys(project.repos).forEach(rId => {
+        const repo = project.repos[rId];
+        const isActive = (rId === project.active_repo);
+        const isPrimary = (rId === project.primary_repo);
+        
+        const telCount = project.per_repo_telemetry_counts?.[rId] ?? 0;
+        const fbCount = project.per_repo_feedback_counts?.[rId] ?? 0;
+        const staleCount = project.per_repo_stale_counts?.[rId] ?? 0;
+
+        let badges = '';
+        if (isActive) {
+          badges += `<span class="badge" style="font-size: 9px; padding: 2px 6px; background: rgba(59,130,246,0.2); color: #60a5fa; border: 1px solid rgba(59,130,246,0.3);">active</span> `;
+        }
+        if (isPrimary) {
+          badges += `<span class="badge" style="font-size: 9px; padding: 2px 6px; background: rgba(16,185,129,0.2); color: #34d399; border: 1px solid rgba(16,185,129,0.3);">primary</span>`;
+        }
+
+        const dirtyColor = repo.git?.dirty ? 'var(--orange)' : 'var(--muted)';
+        const branchHtml = repo.git ? `<span style="color: var(--muted); font-size: 11px;">git: 🌿 ${repo.git.branch || 'detached'} (<span style="color: ${dirtyColor}">${repo.git.dirty ? 'dirty' : 'clean'}</span>)</span>` : '<span style="color: var(--muted); font-size: 11px;">git: unavailable</span>';
+
+        html += `
+          <div style="padding: 12px; background: ${isActive ? 'rgba(59,130,246,0.05)' : 'rgba(0,0,0,0.15)'}; border-radius: 8px; border: 1px solid ${isActive ? 'rgba(59,130,246,0.3)' : 'var(--border)'}; display: flex; flex-direction: column; gap: 4px;">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <strong style="color: var(--primary); font-size: 14px;">${rId}</strong>
+              <div style="display: flex; gap: 4px;">${badges}</div>
+            </div>
+            <div style="font-size: 10px; color: var(--muted); text-transform: uppercase; font-weight: bold; letter-spacing: 0.05em;">Role: ${repo.role}</div>
+            <div style="font-size: 11px; font-family: var(--font-mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${repo.path}">${repo.path}</div>
+            <div style="margin-top: 4px; display: flex; flex-direction: column; gap: 2px;">
+              ${branchHtml}
+              ${repo.git?.head_sha ? `<span style="font-family: var(--font-mono); font-size: 10px; color: var(--muted);">SHA: ${repo.git.head_sha.substring(0,8)}</span>` : ''}
+            </div>
+            <div style="display: flex; gap: 12px; font-size: 12px; margin-top: 8px; border-top: 1px dotted rgba(255,255,255,0.05); padding-top: 8px;">
+              <div><span style="color: var(--muted);">Telemetry:</span> <strong style="color: var(--primary);">${telCount}</strong></div>
+              <div><span style="color: var(--muted);">Suggestions:</span> <strong style="color: var(--orange);">${fbCount}</strong></div>
+              <div><span style="color: var(--muted);">Stale Scripts:</span> <strong style="color: var(--red);">${staleCount}</strong></div>
+            </div>
+          </div>
+        `;
+      });
+
+      repoGrid.innerHTML = html;
+    }
+
+    function filterDashboardByRepo() {
+      const select = $('repoFilter');
+      if (!select) return;
+      const repoId = select.value;
+      const data = window.lastSummaryData;
+      if (!data) return;
+
+      if (repoId === 'all') {
+        renderFeedback(data);
+        renderStaleScripts(data);
+      } else {
+        const filteredFb = JSON.parse(JSON.stringify(data.agent_feedback));
+        if (filteredFb.all_entries) {
+          filteredFb.all_entries = filteredFb.all_entries.filter(e => e.repo_id === repoId);
+        }
+        if (filteredFb.latest) {
+          filteredFb.latest = filteredFb.latest.filter(e => e.repo_id === repoId);
+        }
+        filteredFb.total_count = filteredFb.all_entries ? filteredFb.all_entries.length : 0;
+        filteredFb.open_count = filteredFb.all_entries ? filteredFb.all_entries.filter(e => ["open", "observed", "accepted", "in progress"].includes(String(e.status).toLowerCase())).length : 0;
+        
+        const sourcesDict = filteredFb.sources || {};
+        const filteredSources = {};
+        if (sourcesDict[repoId]) {
+          filteredSources[repoId] = sourcesDict[repoId];
+        }
+        if (repoId === 'pi_lite' && sourcesDict['global']) {
+          filteredSources['global'] = sourcesDict['global'];
+        }
+        filteredFb.sources = filteredSources;
+
+        const filteredData = {
+          ...data,
+          agent_feedback: filteredFb,
+          stale_script_alerts: data.stale_script_alerts ? data.stale_script_alerts.filter(a => a.repo_id === repoId) : []
+        };
+
+        renderFeedback(filteredData);
+        renderStaleScripts(filteredData);
+      }
+    }
+
     let currentAbortController = null;
     async function load() {
       if (currentAbortController) currentAbortController.abort(); currentAbortController = new AbortController(); const { signal } = currentAbortController;
@@ -559,6 +708,29 @@
         const res = await fetch(`/api/summary?range=${range}&source=${source}&telemetry_filter=${telemetryFilter}`, { cache:'no-store', signal });
         if (!res.ok) { const err = await res.json().catch(() => ({ error: res.statusText })); throw new Error(err.error || `HTTP ${res.status}`); }
         const data = await res.json();
+        
+        window.lastSummaryData = data;
+        const project = data.project || {};
+        const repoFilterSelect = $('repoFilter');
+        if (repoFilterSelect) {
+          if (project.is_multi_repo) {
+            repoFilterSelect.style.display = 'inline-block';
+            const selectedVal = repoFilterSelect.value;
+            repoFilterSelect.innerHTML = '<option value="all">All Repositories</option>';
+            Object.keys(project.repos).forEach(rId => {
+              const opt = document.createElement('option');
+              opt.value = rId;
+              opt.textContent = `${rId} (${project.repos[rId].role})`;
+              repoFilterSelect.appendChild(opt);
+            });
+            if (selectedVal && repoFilterSelect.querySelector(`option[value="${selectedVal}"]`)) {
+              repoFilterSelect.value = selectedVal;
+            }
+          } else {
+            repoFilterSelect.style.display = 'none';
+          }
+        }
+
         const x = normalize(data);
         renderKpis(x);
         renderWarnings(x);
@@ -578,6 +750,8 @@
         renderTrustMetrics(data);
         renderFeedback(data);
         renderStaleScripts(data);
+        renderProjectHeaderCard(data);
+        filterDashboardByRepo();
         $('raw').textContent = JSON.stringify(data, null, 2);
         
         // Fetch topology summary

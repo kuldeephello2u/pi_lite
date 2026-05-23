@@ -21,11 +21,14 @@ stale_output=$(python3 -c "
 import sys
 sys.path.append('$PI_LITE_HOME')
 try:
+    from mcp_server.project_registry import ProjectRegistry
     from mcp_server.stale_script_expert import StaleScriptExpert
-    expert = StaleScriptExpert('$WORKSPACE_ROOT')
-    warnings = expert.scan_scripts()
-    for w in warnings:
-        print(f\"⚠️ STALE_SCRIPT_WARN: {w.filepath}:{w.line_number} [{w.rule_id}]: {w.description}\")
+    registry = ProjectRegistry('$WORKSPACE_ROOT')
+    for r_id, r_info in registry.repos.items():
+        expert = StaleScriptExpert(str(r_info['path']))
+        warnings = expert.scan_scripts()
+        for w in warnings:
+            print(f\"⚠️ STALE_SCRIPT_WARN: [{r_id}] {w.filepath}:{w.line_number} [{w.rule_id}]: {w.description}\")
 except Exception as e:
     print(f\"⚠️ STALE_SCRIPT_ERR: {e}\")
 ")
