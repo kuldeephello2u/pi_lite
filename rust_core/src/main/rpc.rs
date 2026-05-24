@@ -409,6 +409,16 @@ pub async fn export_status_forced(
     export_status_impl(state, reason, true, true).await
 }
 
+pub async fn export_status_shutdown(
+    state: &Arc<ServerState>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let current_version = state.graph_version.load(Ordering::Relaxed);
+    let last_exported = state.last_exported_graph_version.load(Ordering::Relaxed);
+    let full_needed = current_version > last_exported;
+
+    export_status_impl(state, "shutdown", true, full_needed).await
+}
+
 pub async fn export_status_throttled(
     state: &Arc<ServerState>,
     reason: &str,

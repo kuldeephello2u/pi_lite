@@ -277,6 +277,6 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
         shutdown_rx.changed().await.ok();
     }
     tracing::info!("[SHUTDOWN] Performing final status/topology export...");
-    let _ = rpc::export_status_forced(&state, "shutdown").await;
+    let _ = rpc::export_status_shutdown(&state).await;
     Ok(())
 }
