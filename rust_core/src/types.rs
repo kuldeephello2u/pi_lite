@@ -66,6 +66,18 @@ pub struct ServerState {
     pub telemetry: crate::observability::telemetry_context::TelemetryContext,
     pub event_ring: Arc<EventRing>,
     pub trace_tx: broadcast::Sender<Bytes>,
+    
+    // Status export throttling, dirty tracking, and metrics
+    pub last_status_export_at: std::sync::Mutex<Option<std::time::Instant>>,
+    pub last_status_export_unix_ms: std::sync::atomic::AtomicU64,
+    pub graph_version: std::sync::atomic::AtomicU64,
+    pub last_exported_graph_version: std::sync::atomic::AtomicU64,
+    pub status_dirty: std::sync::atomic::AtomicBool,
+    pub min_export_interval: std::time::Duration,
+    pub status_exports_total: std::sync::atomic::AtomicU64,
+    pub status_exports_skipped_throttle: std::sync::atomic::AtomicU64,
+    pub status_export_bytes_total: std::sync::atomic::AtomicU64,
+    pub last_status_export_reason: std::sync::Mutex<Option<String>>,
 }
 
 pub struct EventRing {

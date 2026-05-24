@@ -80,6 +80,7 @@ def get_outcome_logs():
 
 REPORTS = {
     "status": [BASE / "reports" / "latest_status.json"],
+    "topology": [BASE / "reports" / "topology_full.json"],
     "benchmark": [
         BASE / "reports" / "latest_benchmark.json",
         BASE / "reports" / "benchmark_latest.json",
@@ -1222,6 +1223,11 @@ def prune_reports_payload(reports, include_file_facts=False):
 
 
 def topology_from_reports(reports, include_file_facts=False):
+    topo_report = reports.get("topology")
+    if isinstance(topo_report, dict) and isinstance(topo_report.get("topology"), dict):
+        topology = dict(EMPTY_TOPOLOGY)
+        topology.update(topo_report["topology"])
+        return prune_topology_payload(topology, include_file_facts=include_file_facts)
     status = reports.get("status")
     if isinstance(status, dict) and isinstance(status.get("topology"), dict):
         topology = dict(EMPTY_TOPOLOGY)
@@ -1478,13 +1484,19 @@ def build_topology_summary() -> dict:
         status_report = {}
         
     context = status_report.get("context") or {}
-    topology = status_report.get("topology") or {}
+    
+    topo_report = first_json(REPORTS.get("topology", []))
+    if isinstance(topo_report, dict) and isinstance(topo_report.get("topology"), dict):
+        topology = topo_report["topology"]
+        has_topology_object = True
+    else:
+        topology = status_report.get("topology") or {}
+        has_topology_object = "topology" in status_report
     
     # Ready logic
     files_scanned = int(topology.get("files_scanned") or 0)
     has_status_report = bool(status_report.get("_path"))
     status_error = status_report.get("error")
-    has_topology_object = "topology" in status_report
     
     ready = False
     if has_status_report and not status_error and has_topology_object and files_scanned > 0:

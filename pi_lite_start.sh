@@ -34,13 +34,13 @@ if [ "$PI_LITE_HOME/rust_core/target/release/pi_server" -nt "$SUBSTRATE_BIN" ]; 
     SUBSTRATE_BIN="$PI_LITE_HOME/rust_core/target/release/pi_server"
 fi
 
-LOG_DIR="$PI_LITE_HOME/logs"
+LOG_DIR="/tmp"
 SOCKET_PATH="/tmp/pi_lite_xray.sock"
-CANONICAL_LINK="$HOME/.pi_lite/active_rpc.sock"
+CANONICAL_LINK="/tmp/.pi_lite/active_rpc.sock"
 LOCK_PATH="$PROJECT_ROOT/.pi_lite/substrate.lock"
 
 mkdir -p "$LOG_DIR"
-mkdir -p "$HOME/.pi_lite"
+mkdir -p "/tmp/.pi_lite"
 mkdir -p "$PROJECT_ROOT/.pi_lite"
 
 pid_alive() {

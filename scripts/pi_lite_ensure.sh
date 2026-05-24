@@ -134,7 +134,7 @@ fi
 
 # Run with nohup to survive terminal close
 cd "$PI_LITE_HOME"
-nohup bash pi_lite_start.sh "${START_ARGS[@]}" > "$PI_LITE_HOME/logs/substrate_dashboard.log" 2>&1 &
+nohup bash pi_lite_start.sh "${START_ARGS[@]}" > "/tmp/substrate_dashboard.log" 2>&1 &
 
 echo "⏳ Waiting for Pi Lite services to become ready (timeout: ${TIMEOUT}s)..."
 START_TIME=$(date +%s)
@@ -159,7 +159,7 @@ if [[ "$IS_READY" -eq 1 ]]; then
 else
     echo "❌ Error: Timeout waiting for Pi Lite to become ready!"
     echo "------------------ Last 80 lines of substrate_dashboard.log ------------------"
-    tail -n 80 "$PI_LITE_HOME/logs/substrate_dashboard.log" 2>/dev/null || true
+    tail -n 80 "/tmp/substrate_dashboard.log" 2>/dev/null || true
     echo "----------------------------------------------------------------------------"
     exit 1
 fi

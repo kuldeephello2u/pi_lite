@@ -115,6 +115,7 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
 
     let initial_snapshot = Arc::new(engine_raw.create_default_snapshot(None));
     let initial_snapshot_swap = Arc::new(ArcSwap::from(initial_snapshot));
+    let initial_graph_version = engine_raw.graph_version;
     let engine = Arc::new(RwLock::new(engine_raw));
 
     // Setup File Watcher
@@ -137,7 +138,44 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
         notify::RecursiveMode::Recursive,
     )?;
 
+    let engine_id = format!(
+        "CORE-{}",
+        uuid::Uuid::new_v4().to_string().split('-').next().unwrap()
+    );
+    let (trace_tx, _) = broadcast::channel::<Bytes>(1024);
+    let telemetry =
+        pi_core_lite::observability::telemetry_context::TelemetryContext::detect(&root_path);
+
+    let state = Arc::new(ServerState {
+        engine: engine.clone(),
+        snapshot: initial_snapshot_swap,
+        engine_id,
+        generation_id: "GEN-1".into(),
+        root: root_path,
+        data_dir: runtime_root.to_string_lossy().to_string(),
+        start_time: std::time::Instant::now(),
+        shutting_down: shutting_down_arc.clone(),
+        indexer_active: Arc::new(AtomicBool::new(false)),
+        rpc_path: rpc_path.to_string(),
+        query_semaphore: Arc::new(Semaphore::new(32)),
+        telemetry,
+        event_ring: Arc::new(EventRing::new(100)),
+        trace_tx,
+        
+        last_status_export_at: std::sync::Mutex::new(None),
+        last_status_export_unix_ms: std::sync::atomic::AtomicU64::new(0),
+        graph_version: std::sync::atomic::AtomicU64::new(initial_graph_version),
+        last_exported_graph_version: std::sync::atomic::AtomicU64::new(0),
+        status_dirty: std::sync::atomic::AtomicBool::new(true), // Dirty on startup
+        min_export_interval: std::time::Duration::from_secs(300),
+        status_exports_total: std::sync::atomic::AtomicU64::new(0),
+        status_exports_skipped_throttle: std::sync::atomic::AtomicU64::new(0),
+        status_export_bytes_total: std::sync::atomic::AtomicU64::new(0),
+        last_status_export_reason: std::sync::Mutex::new(None),
+    });
+
     let engine_c = engine.clone();
+    let state_watcher = state.clone();
     tokio::spawn(async move {
         let mut changed_paths = std::collections::HashSet::new();
         let debounce_duration = tokio::time::Duration::from_millis(500);
@@ -179,6 +217,8 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
                             if let Err(e) = eng.save_checkpoint() {
                                 tracing::error!("[WATCHER] Failed to save checkpoint: {}", e);
                             }
+                            state_watcher.status_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+                            state_watcher.graph_version.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
                     }
                 }
@@ -186,29 +226,25 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    let engine_id = format!(
-        "CORE-{}",
-        uuid::Uuid::new_v4().to_string().split('-').next().unwrap()
-    );
-    let (trace_tx, _) = broadcast::channel::<Bytes>(1024);
-    let telemetry =
-        pi_core_lite::observability::telemetry_context::TelemetryContext::detect(&root_path);
+    // Spawn startup export task
+    let state_init = state.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+        let _ = rpc::export_status_forced(&state_init, "startup").await;
+    });
 
-    let state = Arc::new(ServerState {
-        engine: engine.clone(),
-        snapshot: initial_snapshot_swap,
-        engine_id,
-        generation_id: "GEN-1".into(),
-        root: root_path,
-        data_dir: runtime_root.to_string_lossy().to_string(),
-        start_time: std::time::Instant::now(),
-        shutting_down: shutting_down_arc.clone(),
-        indexer_active: Arc::new(AtomicBool::new(false)),
-        rpc_path: rpc_path.to_string(),
-        query_semaphore: Arc::new(Semaphore::new(32)),
-        telemetry,
-        event_ring: Arc::new(EventRing::new(100)),
-        trace_tx,
+    // Background task to periodically check for dirty state and export status
+    let state_bg = state.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+            if state_bg.shutting_down.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            if state_bg.status_dirty.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = rpc::export_status_throttled(&state_bg, "bg_task").await;
+            }
+        }
     });
 
     let state_rpc = state.clone();
@@ -240,5 +276,7 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
     while !*shutdown_rx.borrow() {
         shutdown_rx.changed().await.ok();
     }
+    tracing::info!("[SHUTDOWN] Performing final status/topology export...");
+    let _ = rpc::export_status_forced(&state, "shutdown").await;
     Ok(())
 }

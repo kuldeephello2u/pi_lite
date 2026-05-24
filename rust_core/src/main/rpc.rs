@@ -76,10 +76,31 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
 
     let mut graph_version = 0;
     let (res_val, err_val) = match req.method.as_str() {
-        "heartbeat" | "health_check" | "status" => (
-            Some(serde_json::json!({"status": "ok", "substrate": "deterministic_xray"})),
-            None,
-        ),
+        "heartbeat" | "health_check" | "status" => {
+            let state_c = state.clone();
+            tokio::spawn(async move {
+                let _ = export_status_throttled(&state_c, "status_rpc").await;
+            });
+            let last_reason = {
+                let guard = state.last_status_export_reason.lock().unwrap();
+                guard.clone().unwrap_or_default()
+            };
+            let metrics = serde_json::json!({
+                "status_exports_total": state.status_exports_total.load(Ordering::Relaxed),
+                "status_exports_skipped_throttle": state.status_exports_skipped_throttle.load(Ordering::Relaxed),
+                "status_export_bytes_total": state.status_export_bytes_total.load(Ordering::Relaxed),
+                "last_status_export_reason": last_reason,
+                "last_status_export_unix_ms": state.last_status_export_unix_ms.load(Ordering::Relaxed),
+            });
+            (
+                Some(serde_json::json!({
+                    "status": "ok",
+                    "substrate": "deterministic_xray",
+                    "metrics": metrics
+                })),
+                None,
+            )
+        }
         "query_symbol_graph" => {
             let symbol = req.params["symbol"].as_str().unwrap_or("");
             let depth = req.params["depth"].as_u64().unwrap_or(3) as u32;
@@ -224,6 +245,26 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
                 )
             }
         }
+        "export_status" => {
+            let target = req.params["target"]
+                .as_str()
+                .or_else(|| req.params["type"].as_str())
+                .unwrap_or("both");
+            let (write_sum, write_full) = match target {
+                "summary" => (true, false),
+                "full" => (false, true),
+                "both" => (true, true),
+                _ => (true, true),
+            };
+            if let Err(e) = export_status_impl(&state, "explicit_rpc", write_sum, write_full).await {
+                (None, Some(format!("Export failed: {}", e)))
+            } else {
+                (
+                    Some(serde_json::json!({"status": "ok", "message": "Status exported successfully"})),
+                    None,
+                )
+            }
+        }
         _ => (None, Some(format!("Unknown method: {}", req.method))),
     };
 
@@ -256,7 +297,14 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
         }),
     };
 
-    let _ = export_status(&state).await;
+    if graph_version > 0 {
+        let old_ver = state.graph_version.load(Ordering::Relaxed);
+        if graph_version > old_ver {
+            state.graph_version.store(graph_version, Ordering::Relaxed);
+            state.status_dirty.store(true, Ordering::Relaxed);
+        }
+    }
+
     let _ = log_mcp_call(&state, &req, &response, elapsed_ms).await;
 
     response
@@ -340,49 +388,163 @@ async fn log_agent_outcome(
     Ok(())
 }
 
-async fn export_status(
+fn write_atomic(path: &std::path::Path, data: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp_path = path.with_extension("tmp");
+    {
+        let mut file = std::fs::File::create(&tmp_path)?;
+        file.write_all(data.as_bytes())?;
+        file.sync_all()?;
+    }
+    std::fs::rename(tmp_path, path)?;
+    Ok(())
+}
+
+pub async fn export_status_forced(
     state: &Arc<ServerState>,
+    reason: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let engine = state.engine.read().await;
-    let tele = engine.get_telemetry_snapshot_readonly();
-    let topology = pi_core_lite::topology::scan_service_topology_cached(&state.root);
-    let topology_cache = pi_core_lite::topology::get_topology_cache_stats();
+    export_status_impl(state, reason, true, true).await
+}
+
+pub async fn export_status_throttled(
+    state: &Arc<ServerState>,
+    reason: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let current_version = state.graph_version.load(Ordering::Relaxed);
+    let last_exported_version = state.last_exported_graph_version.load(Ordering::Relaxed);
+    let version_changed = current_version > last_exported_version;
+    let is_dirty = state.status_dirty.load(Ordering::Relaxed) || version_changed;
+
+    if !is_dirty {
+        return Ok(());
+    }
+
+    let now = std::time::Instant::now();
+    let should_export = {
+        let last_export = state.last_status_export_at.lock().unwrap();
+        match *last_export {
+            Some(last_time) => now.duration_since(last_time) >= state.min_export_interval,
+            None => true,
+        }
+    };
+
+    if !should_export {
+        state.status_exports_skipped_throttle.fetch_add(1, Ordering::Relaxed);
+        return Ok(());
+    }
+
+    export_status_impl(state, reason, true, version_changed).await
+}
+
+pub async fn export_status_impl(
+    state: &Arc<ServerState>,
+    reason: &str,
+    write_summary: bool,
+    write_full_topology: bool,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let now_instant = std::time::Instant::now();
+    let current_version = {
+        let eng = state.engine.read().await;
+        eng.graph_version
+    };
+
+    let reports_dir = std::path::Path::new(&state.data_dir).join("reports");
+    let _ = std::fs::create_dir_all(&reports_dir);
+
+    let (node_count, edge_count, rss_mb, breakdown, topology_cache) = {
+        let engine = state.engine.read().await;
+        let tele = engine.get_telemetry_snapshot_readonly();
+        let topology_cache = pi_core_lite::topology::get_topology_cache_stats();
+        (engine.node_count(), engine.get_edge_count(), tele.rss_mb, tele.breakdown.clone(), topology_cache)
+    };
+
     let snapshot_path = std::path::Path::new(&state.data_dir).join("snapshot.bin");
     let snapshot_size_kb = std::fs::metadata(snapshot_path)
         .map(|m| m.len() / 1024)
         .unwrap_or(0);
-    let status_report = serde_json::json!({
-        "pid": std::process::id(),
-        "uptime_seconds": state.start_time.elapsed().as_secs(),
-        "context": state.telemetry,
-        "breakdown": tele.breakdown,
-        "node_count": engine.node_count(),
-        "edge_count": engine.get_edge_count(),
-        "graph_nodes": engine.node_count(),
-        "graph_edges": engine.get_edge_count(),
-        "graph_version": engine.graph_version,
-        "topology": topology,
-        "topology_cache": topology_cache,
-        "rss_mb": tele.rss_mb,
-        "snapshot_size_kb": snapshot_size_kb,
-        "impact_cache": tele.impact_cache,
-        "watcher": tele.watcher,
-        "invalidation": engine.invalidation,
-        "security_topology": {
-            "source_count": engine.security.nodes.values().filter(|n| n.kind == pi_core_lite::graph::security_topology::SecurityNodeKind::Source).count(),
-            "sink_count": engine.security.nodes.values().filter(|n| n.kind == pi_core_lite::graph::security_topology::SecurityNodeKind::Sink).count(),
-            "flow_count": engine.security.edges.len(),
-            "boundary_violation_count": engine.security.detect_boundary_violations().len(),
-            "nodes": engine.security.nodes.len(),
-            "edges": engine.security.edges.len(),
-            "total_flow_observations": engine.security.edges.values().map(|v| v.len()).sum::<usize>(),
-        },
-    });
 
-    let reports_dir = std::path::Path::new(&state.data_dir).join("reports");
-    let _ = std::fs::create_dir_all(&reports_dir);
-    let report_path = reports_dir.join("latest_status.json");
-    let mut file = std::fs::File::create(report_path)?;
-    file.write_all(serde_json::to_string_pretty(&status_report)?.as_bytes())?;
+    let topology = pi_core_lite::topology::scan_service_topology_cached(&state.root);
+
+    // Update state tracking
+    if write_summary || write_full_topology {
+        let mut last_export = state.last_status_export_at.lock().unwrap();
+        *last_export = Some(now_instant);
+    }
+    
+    if write_full_topology {
+        state.last_exported_graph_version.store(current_version, Ordering::Relaxed);
+    }
+    
+    if write_summary {
+        state.status_dirty.store(false, Ordering::Relaxed);
+    }
+
+    {
+        let mut last_reason = state.last_status_export_reason.lock().unwrap();
+        *last_reason = Some(reason.to_string());
+    }
+
+    let now_unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    state.last_status_export_unix_ms.store(now_unix_ms, Ordering::Relaxed);
+
+    if write_full_topology {
+        let topology_report = serde_json::json!({
+            "topology": topology,
+            "version": current_version,
+            "generated_at": chrono::Utc::now().to_rfc3339(),
+        });
+        let payload = serde_json::to_string_pretty(&topology_report)?;
+        let full_path = reports_dir.join("topology_full.json");
+        write_atomic(&full_path, &payload)?;
+        state.status_export_bytes_total.fetch_add(payload.len() as u64, Ordering::Relaxed);
+        state.status_exports_total.fetch_add(1, Ordering::Relaxed);
+    }
+
+    if write_summary {
+        let summary_report = serde_json::json!({
+            "pid": std::process::id(),
+            "uptime_seconds": state.start_time.elapsed().as_secs(),
+            "context": state.telemetry,
+            "breakdown": breakdown,
+            "node_count": node_count,
+            "edge_count": edge_count,
+            "graph_nodes": node_count,
+            "graph_edges": edge_count,
+            "graph_version": current_version,
+            "rss_mb": rss_mb,
+            "snapshot_size_kb": snapshot_size_kb,
+            "topology_cache": topology_cache,
+            "ready": topology.files_scanned > 0,
+            "generation": current_version,
+            "last_indexed_at": chrono::Utc::now().to_rfc3339(),
+            "tool_count": 15,
+            "topology_summary": {
+                "files": topology.files_scanned,
+                "routes": topology.http_routes.len(),
+                "websockets": topology.websocket_messages.len(),
+                "client_calls": topology.client_calls.len(),
+            },
+            "metrics": {
+                "status_exports_total": state.status_exports_total.load(Ordering::Relaxed),
+                "status_exports_skipped_throttle": state.status_exports_skipped_throttle.load(Ordering::Relaxed),
+                "status_export_bytes_total": state.status_export_bytes_total.load(Ordering::Relaxed),
+                "last_status_export_reason": reason,
+                "last_status_export_unix_ms": now_unix_ms,
+            }
+        });
+
+        let payload = serde_json::to_string_pretty(&summary_report)?;
+        let summary_path = reports_dir.join("latest_status.json");
+        write_atomic(&summary_path, &payload)?;
+        state.status_export_bytes_total.fetch_add(payload.len() as u64, Ordering::Relaxed);
+        state.status_exports_total.fetch_add(1, Ordering::Relaxed);
+    }
+
     Ok(())
 }
