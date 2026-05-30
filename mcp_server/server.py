@@ -473,6 +473,29 @@ async def scan_repository_hygiene(workspace: str | None = None) -> str:
     ))
 
 
+@mcp.tool()
+async def scan_agent_readiness(workspace: str | None = None) -> str:
+    """Scan the workspace and return the Agent Readiness score and coverages across Context, Knowledge, Contracts, and Verification."""
+    start = perf_counter()
+    root = target_root(workspace)
+    
+    from mcp_server.agent_readiness_advisor import AgentReadinessAdvisor
+    advisor = AgentReadinessAdvisor(root)
+    res = advisor.scan_readiness()
+    
+    translator = PathTranslator(root)
+    translated_res = translator.translate_object_paths(res)
+    
+    summary_str = f"Agent readiness scan completed: Score: {translated_res['summary']['readiness_score']}% ({translated_res['summary']['verdict']})"
+    
+    return format_json(response_envelope(
+        summary_str,
+        translated_res,
+        scope="project",
+        meta={"tool": "scan_agent_readiness", "latency_ms": elapsed_ms(start)}
+    ))
+
+
 if __name__ == "__main__":
     transport = os.environ.get("MCP_TRANSPORT", "stdio")
     if transport == "sse":
