@@ -25,16 +25,33 @@ export class XrayInsightDashboard {
         );
 
         this._panel.webview.html = this._getHtmlForWebview();
+        
         this._panel.onDidDispose(() => {
-            if (this._poller) clearInterval(this._poller);
-            this._poller = undefined;
+            this._stopPolling();
             this._panel = undefined;
+        });
+
+        this._panel.onDidChangeViewState(e => {
+            if (e.webviewPanel.visible) {
+                this._startPolling();
+            } else {
+                this._stopPolling();
+            }
         });
 
         this._startPolling();
     }
 
+    private _stopPolling() {
+        if (this._poller) {
+            clearInterval(this._poller);
+            this._poller = undefined;
+        }
+    }
+
     private _startPolling() {
+        this._stopPolling();
+
         const refresh = async () => {
             if (!this._panel) return;
             try {
@@ -59,7 +76,7 @@ export class XrayInsightDashboard {
         };
 
         void refresh();
-        this._poller = setInterval(refresh, 5000);
+        this._poller = setInterval(refresh, 30000);
     }
 
     private _getHtmlForWebview(): string {

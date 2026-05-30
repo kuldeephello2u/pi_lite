@@ -30,8 +30,19 @@ export async function activate(context: vscode.ExtensionContext) {
   );
   shutdownRuntime = async () => {
     shuttingDown = true;
-    await client.shutdownServer("ide_deactivate");
+    try {
+      await Promise.race([
+        client.shutdownServer("ide_deactivate"),
+        new Promise(resolve => setTimeout(resolve, 300))
+      ]);
+    } catch {
+      // Best-effort shutdown notification
+    }
     runtimeDisposable.dispose();
+    const idx = disposables.indexOf(runtimeDisposable);
+    if (idx !== -1) {
+      disposables.splice(idx, 1);
+    }
   };
   disposables.push(runtimeDisposable);
   context.subscriptions.push(runtimeDisposable);
@@ -110,5 +121,12 @@ export async function deactivate() {
         await shutdownRuntime();
         shutdownRuntime = null;
     }
-    for (const d of disposables) d.dispose();
+    for (const d of disposables) {
+        try {
+            d.dispose();
+        } catch {
+            // Ignore
+        }
+    }
+    disposables.length = 0;
 }

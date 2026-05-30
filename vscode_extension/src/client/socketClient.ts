@@ -11,6 +11,7 @@ export class DirectSocketClient {
     private idCounter = 0;
     private pendingRequests = new Map<number, (res: any) => void>();
     private buffer = Buffer.alloc(0);
+    private connectTimeout: NodeJS.Timeout | null = null;
 
     constructor(private socketPath: string) {}
 
@@ -22,7 +23,22 @@ export class DirectSocketClient {
         if (this.isConnected()) return;
 
         return new Promise((resolve, reject) => {
+            if (this.connectTimeout) {
+                clearTimeout(this.connectTimeout);
+            }
+            this.connectTimeout = setTimeout(() => {
+                this.connectTimeout = null;
+                if (!this.isConnected()) {
+                    this.cleanup();
+                    reject(new Error('Connection timeout'));
+                }
+            }, 2000);
+
             this.socket = net.createConnection(this.socketPath, () => {
+                if (this.connectTimeout) {
+                    clearTimeout(this.connectTimeout);
+                    this.connectTimeout = null;
+                }
                 resolve();
             });
 
@@ -39,17 +55,14 @@ export class DirectSocketClient {
             this.socket.on('close', () => {
                 this.cleanup();
             });
-            
-            setTimeout(() => {
-                if (!this.isConnected()) {
-                    this.cleanup();
-                    reject(new Error('Connection timeout'));
-                }
-            }, 2000);
         });
     }
 
     private cleanup() {
+        if (this.connectTimeout) {
+            clearTimeout(this.connectTimeout);
+            this.connectTimeout = null;
+        }
         this.socket = null;
         const err = new Error('Substrate connection closed unexpectedly');
         for (const [id, callback] of this.pendingRequests) {

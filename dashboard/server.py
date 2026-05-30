@@ -43,7 +43,7 @@ def topology_readiness(summary: dict) -> dict:
     file_facts_count = int(topology.get("file_facts_count") or 0)
     has_status_report = bool(status.get("_path"))
     status_error = status.get("error")
-    has_topology_object = isinstance(status.get("topology"), dict)
+    has_topology_object = isinstance(status.get("topology"), dict) or isinstance(status.get("topology_summary"), dict)
 
     if status_error:
         state = "error"
