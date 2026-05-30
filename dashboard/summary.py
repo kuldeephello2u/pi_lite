@@ -1380,6 +1380,24 @@ def build_summary(include_file_facts=False, range_name="current_session", source
     except Exception as e:
         warnings.append(f"BUSINESS LOGIC: Failed to load registry: {e}")
     
+    # Load Repository Hygiene Expert
+    hygiene = {
+        "summary": {
+            "severity": "info",
+            "findings_total": 0,
+            "abi_impact": 0
+        },
+        "findings": []
+    }
+    try:
+        from mcp_server.repository_hygiene_expert import RepositoryHygieneExpert
+        hygiene_expert = RepositoryHygieneExpert(str(repo_root_path))
+        hygiene = hygiene_expert.scan_hygiene()
+        for f in hygiene.get("findings", []):
+            warnings.append(f"HYGIENE: [{f['type'].upper()}] {f['file']} - Suggestion: {f['suggestion']}")
+    except Exception as e:
+        warnings.append(f"HYGIENE: Failed to run hygiene expert: {e}")
+    
     agent_feedback = load_all_agent_feedback(repo_root_path)
 
 
@@ -1446,6 +1464,7 @@ def build_summary(include_file_facts=False, range_name="current_session", source
         },
         "agent_feedback": agent_feedback,
         "business_logic": business_logic,
+        "hygiene": hygiene,
         "stale_script_alerts": stale_script_alerts,
         "topology": topology,
         "route_link_summary": summarize_route_links(topology),

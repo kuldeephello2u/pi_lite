@@ -62,6 +62,52 @@ def stats_number(stats: Any, *keys: str) -> int:
         if isinstance(value, float): return int(value)
     return 0
 
+def _check_openapi_drift(root: str, topo: dict[str, Any] | None = None, signals: list[dict[str, str]] | None = None) -> None:
+    """Compare committed OpenAPI schemas with offline-generated code schema to catch drifts."""
+    committed_path = None
+    for p in ["backend/openapi.json", "docs/openapi.json"]:
+        p_abs = os.path.join(root, p)
+        if os.path.exists(p_abs):
+            committed_path = p_abs
+            break
+            
+    if committed_path:
+        try:
+            with open(committed_path, "r", encoding="utf-8") as f:
+                committed_schema = json.load(f)
+            
+            # Offline generated comparison
+            generated_schema = get_generated_openapi(root)
+            added, removed, changed = compare_openapi_schemas(committed_schema, generated_schema)
+            
+            # Schema drift is a hard failure!
+            if added or removed or changed:
+                error_msg = f"CRITICAL: OpenAPI schema drift detected!\nAdded: {added}\nRemoved: {removed}\nChanged: {changed}\nPlease regenerate/commit the schema."
+                raise ValueError(error_msg)
+                
+            # If topology is supplied, perform frontend callsite drift warning
+            if topo is not None and signals is not None:
+                scanned_routes = {f"{r.get('method', '').upper()} {r.get('path', '')}" for r in topo.get("http_routes", []) if isinstance(r, dict)}
+                api_paths = committed_schema.get("paths", {})
+                schema_routes = set()
+                for path, path_item in api_paths.items():
+                    for method in path_item.keys():
+                        if method.upper() in ["GET", "POST", "PUT", "DELETE", "PATCH"]:
+                            schema_routes.add(f"{method.upper()} {path}")
+                            
+                # Warn if frontend code references stale routes or missing routes
+                for r in scanned_routes:
+                    if r not in schema_routes:
+                        signals.append({
+                            "kind": "frontend_callsite_drift",
+                            "severity": "medium",
+                            "message": f"Frontend callsite referencing route not defined in OpenAPI schema: {r}"
+                        })
+        except Exception as e:
+            if isinstance(e, ValueError):
+                raise e
+            logger.warning(f"OpenAPI check bypassed: {e}")
+
 @mcp.tool()
 async def inspect_file(path: str, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     """Read and summarize a file's structure truth."""
@@ -183,48 +229,7 @@ async def check_architecture(agent: str = "antigravity", task_id: str | None = N
     if isinstance(topo, dict) and topo.get("truncated"): signals.append({"kind": "topology_scan_truncated", "severity": "medium", "message": "Topology scan reached its file budget."})
     
     # ------------------ OpenAPI Ingestion & Drift Integration ------------------
-    committed_path = None
-    for p in ["backend/openapi.json", "docs/openapi.json"]:
-        p_abs = os.path.join(root, p)
-        if os.path.exists(p_abs):
-            committed_path = p_abs
-            break
-            
-    if committed_path:
-        try:
-            with open(committed_path, "r", encoding="utf-8") as f:
-                committed_schema = json.load(f)
-            
-            # Offline generated comparison
-            generated_schema = get_generated_openapi(root)
-            added, removed, changed = compare_openapi_schemas(committed_schema, generated_schema)
-            
-            # 1. committed-vs-generated schema drift should be a hard failure
-            if added or removed or changed:
-                error_msg = f"CRITICAL: OpenAPI schema drift detected!\nAdded: {added}\nRemoved: {removed}\nChanged: {changed}\nPlease regenerate/commit the schema."
-                raise ValueError(error_msg)
-                
-            # 2. Compare against codebase scan (frontend callsite drift checks)
-            scanned_routes = {f"{r.get('method', '').upper()} {r.get('path', '')}" for r in topo.get("http_routes", []) if isinstance(r, dict)}
-            api_paths = committed_schema.get("paths", {})
-            schema_routes = set()
-            for path, path_item in api_paths.items():
-                for method in path_item.keys():
-                    if method.upper() in ["GET", "POST", "PUT", "DELETE", "PATCH"]:
-                        schema_routes.add(f"{method.upper()} {path}")
-                        
-            # Warn if frontend code references stale routes or missing routes
-            for r in scanned_routes:
-                if r not in schema_routes:
-                    signals.append({
-                        "kind": "frontend_callsite_drift",
-                        "severity": "medium",
-                        "message": f"Frontend callsite referencing route not defined in OpenAPI schema: {r}"
-                    })
-        except Exception as e:
-            if isinstance(e, ValueError):
-                raise e
-            logger.warning(f"OpenAPI check bypassed due to exception: {e}")
+    _check_openapi_drift(root, topo=topo, signals=signals)
     # --------------------------------------------------------------------------
     
     risk = "high" if any(s["severity"] == "high" for s in signals) else "medium" if signals else "low"
@@ -242,30 +247,7 @@ async def scan_topology(agent: str = "antigravity", task_id: str | None = None, 
     topo = translator.translate_object_paths(topo)
     
     # ------------------ OpenAPI Ingestion & Drift Integration ------------------
-    committed_path = None
-    for p in ["backend/openapi.json", "docs/openapi.json"]:
-        p_abs = os.path.join(root, p)
-        if os.path.exists(p_abs):
-            committed_path = p_abs
-            break
-            
-    if committed_path:
-        try:
-            with open(committed_path, "r", encoding="utf-8") as f:
-                committed_schema = json.load(f)
-            
-            # Offline generated comparison
-            generated_schema = get_generated_openapi(root)
-            added, removed, changed = compare_openapi_schemas(committed_schema, generated_schema)
-            
-            # Schema drift is a hard failure!
-            if added or removed or changed:
-                error_msg = f"CRITICAL: OpenAPI schema drift detected!\nAdded: {added}\nRemoved: {removed}\nChanged: {changed}\nPlease regenerate/commit the schema."
-                raise ValueError(error_msg)
-        except Exception as e:
-            if isinstance(e, ValueError):
-                raise e
-            logger.warning(f"OpenAPI check bypassed in scan_topology: {e}")
+    _check_openapi_drift(root)
     # --------------------------------------------------------------------------
     
     services = len(topo.get("services", [])) if isinstance(topo, dict) else 0
@@ -465,6 +447,29 @@ async def scan_business_logic(workspace: str | None = None) -> str:
         res,
         scope="project",
         meta={"tool": "scan_business_logic", "latency_ms": elapsed_ms(start)}
+    ))
+
+
+@mcp.tool()
+async def scan_repository_hygiene(workspace: str | None = None) -> str:
+    """Scan the workspace for repository hygiene: broken imports, orphaned required checks, route drift, and orphaned tests."""
+    start = perf_counter()
+    root = target_root(workspace)
+    
+    from mcp_server.repository_hygiene_expert import RepositoryHygieneExpert
+    expert = RepositoryHygieneExpert(root)
+    res = expert.scan_hygiene()
+    
+    translator = PathTranslator(root)
+    translated_res = translator.translate_object_paths(res)
+    
+    summary_str = f"Hygiene scan completed: {translated_res['summary']['findings_total']} findings found, ABI impact: {translated_res['summary']['abi_impact']} points."
+    
+    return format_json(response_envelope(
+        summary_str,
+        translated_res,
+        scope="project",
+        meta={"tool": "scan_repository_hygiene", "latency_ms": elapsed_ms(start)}
     ))
 
 
