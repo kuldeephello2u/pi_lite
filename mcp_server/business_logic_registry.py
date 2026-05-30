@@ -436,6 +436,8 @@ class BusinessLogicRegistry:
                 "explanation": "Local work-in-progress edits detected (drift warnings suppressed)."
             }
             
+        total_missing_routes_count = 0
+        
         # Iterate concepts to perform detailed governance and active mapping checks
         for concept in self.concepts:
             title = concept["title"]
@@ -518,6 +520,7 @@ class BusinessLogicRegistry:
                                 break
                     if not found:
                         concept_missing_routes.append(r)
+                        total_missing_routes_count += 1
                         warnings.append(f"mapped route missing from OpenAPI: '{r}' in concept '{title}'")
             
             # 6. Required checks path check
@@ -618,7 +621,7 @@ class BusinessLogicRegistry:
             },
             "drift": {
                 "missing_files_count": sum(len(c.get("files", [])) for c in self.concepts if any(not os.path.exists(os.path.join(self.workspace, f)) for f in c.get("files", []))),
-                "missing_routes_count": sum(len(c.get("routes", [])) for c in self.concepts if openapi_routes),
+                "missing_routes_count": total_missing_routes_count,
                 "unmapped_changes_count": unmapped_changed_count,
                 "drift_warnings": drift_warnings
             },

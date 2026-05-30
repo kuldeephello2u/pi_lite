@@ -503,3 +503,108 @@ def test_get_unpushed_committed_files_no_upstream_safe(temp_workspace):
         assert result == []
 
 
+def test_scan_business_logic_routes_present(temp_workspace):
+    yaml_content = {
+        "version": "1.0.0",
+        "project": "test_app",
+        "concepts": [
+            {
+                "title": "Concept A",
+                "status": "active",
+                "risk": "medium",
+                "description": "Concept A description",
+                "files": ["backend/mps.py"],
+                "routes": ["GET /api/v1/a"],
+                "schemas": [],
+                "invariants": [],
+                "required_checks": [],
+                "failure_modes": [],
+                "last_reviewed": "2026-05-23",
+                "telemetry_required": False,
+                "maturity": "stable",
+                "owner": "backend"
+            },
+            {
+                "title": "Concept B",
+                "status": "active",
+                "risk": "low",
+                "description": "Concept B description",
+                "files": ["backend/mps.py"],
+                "routes": ["POST /api/v1/b"],
+                "schemas": [],
+                "invariants": [],
+                "required_checks": [],
+                "failure_modes": [],
+                "last_reviewed": "2026-05-23",
+                "telemetry_required": False,
+                "maturity": "stable",
+                "owner": "backend"
+            }
+        ]
+    }
+    config_path = temp_workspace / ".pi_lite" / "business_logic.yaml"
+    with open(config_path, "w") as f:
+        yaml.dump(yaml_content, f)
+        
+    registry = BusinessLogicRegistry(str(temp_workspace))
+    
+    with patch.object(registry, "get_openapi_routes") as mock_openapi, \
+         patch.object(registry, "get_git_status_classification") as mock_status, \
+         patch.object(registry, "get_unpushed_committed_files") as mock_committed:
+         
+        mock_openapi.return_value = {"GET /api/v1/a", "POST /api/v1/b"}
+        mock_status.return_value = {"all": [], "staged": [], "unstaged": [], "untracked": []}
+        mock_committed.return_value = []
+        
+        res = registry.scan_business_logic()
+        
+        assert res["health"]["drift"]["missing_routes_count"] == 0
+        assert not any("mapped route missing from OpenAPI" in w for w in res["warnings"])
+
+
+def test_scan_business_logic_route_absent(temp_workspace):
+    yaml_content = {
+        "version": "1.0.0",
+        "project": "test_app",
+        "concepts": [
+            {
+                "title": "Concept A",
+                "status": "active",
+                "risk": "medium",
+                "description": "Concept A description",
+                "files": ["backend/mps.py"],
+                "routes": ["GET /api/v1/a"],
+                "schemas": [],
+                "invariants": [],
+                "required_checks": [],
+                "failure_modes": [],
+                "last_reviewed": "2026-05-23",
+                "telemetry_required": False,
+                "maturity": "stable",
+                "owner": "backend"
+            }
+        ]
+    }
+    config_path = temp_workspace / ".pi_lite" / "business_logic.yaml"
+    with open(config_path, "w") as f:
+        yaml.dump(yaml_content, f)
+        
+    registry = BusinessLogicRegistry(str(temp_workspace))
+    
+    with patch.object(registry, "get_openapi_routes") as mock_openapi, \
+         patch.object(registry, "get_git_status_classification") as mock_status, \
+         patch.object(registry, "get_unpushed_committed_files") as mock_committed:
+         
+        # Mapped GET /api/v1/a is absent, only POST /api/v1/b is present
+        mock_openapi.return_value = {"POST /api/v1/b"}
+        mock_status.return_value = {"all": [], "staged": [], "unstaged": [], "untracked": []}
+        mock_committed.return_value = []
+        
+        res = registry.scan_business_logic()
+        
+        assert res["health"]["drift"]["missing_routes_count"] == 1
+        assert any("mapped route missing from OpenAPI: 'GET /api/v1/a' in concept 'Concept A'" in w for w in res["warnings"])
+
+
+
+
