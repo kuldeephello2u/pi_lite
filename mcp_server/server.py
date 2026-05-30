@@ -519,7 +519,111 @@ async def prepare_agent_mission(objective: str, workspace: str | None = None) ->
     ))
 
 
+async def perform_mcp_validation(mcp_instance, custom_schema_dir: str | None = None) -> dict[str, Any]:
+    """Internal helper to validate registered runtime MCP tool handlers against declared schemas."""
+    # 1. Get registered tool names from FastMCP instance
+    try:
+        registered_tools = [t.name for t in await mcp_instance.list_tools()]
+    except Exception as e:
+        logger.error(f"[MCP Validation] Error listing registered tools: {e}")
+        registered_tools = []
+
+    # 2. Get declared tool names from the schema directory
+    schema_dir = custom_schema_dir
+    if not schema_dir:
+        # Check standard user path first
+        default_user_dir = os.path.expanduser("~/.gemini/antigravity-ide/mcp/pi_lite")
+        if os.path.exists(default_user_dir):
+            schema_dir = default_user_dir
+        else:
+            # Fallback to standard local config schema search path in root if present
+            schema_dir = os.path.join(root_dir(), "mcp")
+
+    declared_tools = []
+    if schema_dir and os.path.exists(schema_dir):
+        try:
+            for item in os.listdir(schema_dir):
+                if item.endswith(".json"):
+                    # The tool name is the filename without .json
+                    tool_name = item[:-5]
+                    declared_tools.append(tool_name)
+        except Exception as e:
+            logger.error(f"[MCP Validation] Error listing schema directory {schema_dir}: {e}")
+
+    # 3. Perform comparison
+    declared_set = set(declared_tools)
+    registered_set = set(registered_tools)
+
+    declared_but_missing_handlers = list(declared_set - registered_set)
+    registered_but_missing_schema = list(registered_set - declared_set)
+
+    # Exclude validate_mcp_registry itself from missing schema check to prevent bootstrap warnings
+    if "validate_mcp_registry" in registered_but_missing_schema:
+        registered_but_missing_schema.remove("validate_mcp_registry")
+
+    total_declared = len(declared_set)
+    total_registered = len(registered_set)
+
+    status_str = "mismatch" if (declared_but_missing_handlers or registered_but_missing_schema) else "valid"
+
+    return {
+        "status": status_str,
+        "declared_but_missing_handlers": sorted(declared_but_missing_handlers),
+        "registered_but_missing_schema": sorted(registered_but_missing_schema),
+        "total_declared": total_declared,
+        "total_registered": total_registered,
+        "schema_directory": schema_dir
+    }
+
+
+@mcp.tool()
+async def validate_mcp_registry(custom_schema_dir: str | None = None) -> str:
+    """Validate that registered runtime MCP tool handlers match declared JSON schemas."""
+    start = perf_counter()
+    results = await perform_mcp_validation(mcp, custom_schema_dir=custom_schema_dir)
+    
+    summary = "MCP registry is valid."
+    if results["status"] == "mismatch":
+        summary = f"MCP registry mismatch: {len(results['declared_but_missing_handlers'])} missing handlers, {len(results['registered_but_missing_schema'])} missing schemas."
+        
+    return format_json(response_envelope(
+        summary,
+        results,
+        scope="runtime",
+        meta={"tool": "validate_mcp_registry", "latency_ms": elapsed_ms(start)}
+    ))
+
+
+async def run_startup_validation():
+    """Run startup tool registry check asynchronously, logging any mismatch warnings."""
+    logger.info("🔍 [MCP Validation] Running startup tool registry check...")
+    try:
+        results = await perform_mcp_validation(mcp)
+        declared_but_missing = results["declared_but_missing_handlers"]
+        registered_but_missing = results["registered_but_missing_schema"]
+        
+        if results["status"] == "mismatch":
+            logger.warning(
+                f"⚠️ [MCP Validation] Mismatch detected between declared tool schemas and registered runtime handlers!\n"
+                f"  - Schema Directory: {results['schema_directory']}\n"
+                f"  - Total Declared: {results['total_declared']}\n"
+                f"  - Total Registered: {results['total_registered']}\n"
+                f"  - Declared but missing handler: {declared_but_missing}\n"
+                f"  - Registered but missing schema: {registered_but_missing}"
+            )
+        else:
+            logger.info("✅ [MCP Validation] All registered tools perfectly match declared schemas!")
+    except Exception as e:
+        logger.error(f"[MCP Validation] Startup validation failed: {e}")
+
+
 if __name__ == "__main__":
+    import asyncio
+    try:
+        asyncio.run(run_startup_validation())
+    except Exception as e:
+        logger.error(f"Error running startup MCP validation: {e}")
+
     transport = os.environ.get("MCP_TRANSPORT", "stdio")
     if transport == "sse":
         mcp.run(transport="sse", host="0.0.0.0", port=8000)
