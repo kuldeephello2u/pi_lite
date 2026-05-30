@@ -163,7 +163,12 @@ class BusinessLogicRegistry:
                                 
         return list(affected_set.values())
 
-    def get_git_changed_files(self) -> List[str]:
+    def get_git_status_classification(self) -> Dict[str, List[str]]:
+        """Classify git changed files into staged, unstaged, untracked, and all."""
+        staged = []
+        unstaged = []
+        untracked = []
+        all_changed = []
         try:
             res = subprocess.run(
                 ["git", "status", "--porcelain"],
@@ -172,14 +177,58 @@ class BusinessLogicRegistry:
                 text=True,
                 check=True
             )
-            files = []
             for line in res.stdout.splitlines():
                 if len(line) > 3:
-                    # e.g., " M backend/main.py" -> "backend/main.py"
-                    files.append(line[3:].strip())
-            return files
+                    prefix = line[:2]
+                    file_path = line[3:].strip()
+                    all_changed.append(file_path)
+                    
+                    if prefix == "??":
+                        untracked.append(file_path)
+                        unstaged.append(file_path)
+                    else:
+                        idx_status = line[0]
+                        wt_status = line[1]
+                        
+                        if idx_status != " " and idx_status != "?":
+                            staged.append(file_path)
+                        if wt_status != " " and wt_status != "?":
+                            unstaged.append(file_path)
+        except Exception as e:
+            logger.error(f"Error executing git status: {e}")
+            
+        return {
+            "all": all_changed,
+            "staged": staged,
+            "unstaged": unstaged,
+            "untracked": untracked
+        }
+
+    def get_unpushed_committed_files(self) -> List[str]:
+        """Fetch files changed in local commits ahead of origin/main."""
+        try:
+            check_ref = subprocess.run(
+                ["git", "rev-parse", "--verify", "origin/main"],
+                cwd=self.workspace,
+                capture_output=True,
+                text=True
+            )
+            if check_ref.returncode != 0:
+                return []
+                
+            res = subprocess.run(
+                ["git", "diff", "--name-only", "origin/main..HEAD"],
+                cwd=self.workspace,
+                capture_output=True,
+                text=True,
+                check=True
+            )
+            return [line.strip() for line in res.stdout.splitlines() if line.strip()]
         except Exception:
             return []
+
+    def get_git_changed_files(self) -> List[str]:
+        return self.get_git_status_classification()["all"]
 
     def get_openapi_routes(self) -> Set[str]:
         routes = set()
@@ -231,6 +280,15 @@ class BusinessLogicRegistry:
                 "project": self.project,
                 "concepts": [],
                 "warnings": [],
+                "drift_state": {
+                    "state": "clean",
+                    "changed_files": [],
+                    "staged_files": [],
+                    "unstaged_files": [],
+                    "unmapped_changed_files": [],
+                    "severity": "info",
+                    "explanation": "No local changed files or unpushed committed drift."
+                },
                 "health": {
                     "coverage": {
                         "percentage": 0.0,
@@ -265,7 +323,14 @@ class BusinessLogicRegistry:
         allowed_maturities = {"experimental", "active", "stable", "deprecated", "archived"}
         
         openapi_routes = self.get_openapi_routes()
-        changed_files = self.get_git_changed_files()
+        
+        # Load Git status classification and unpushed committed files
+        git_status = self.get_git_status_classification()
+        changed_files = git_status["all"]
+        staged_files = git_status["staged"]
+        unstaged_files = git_status["unstaged"]
+        
+        unpushed_committed = self.get_unpushed_committed_files()
         
         # Gather all codebase files
         critical_files = self.get_codebase_critical_files()
@@ -288,6 +353,73 @@ class BusinessLogicRegistry:
         
         mapped_files_all = set()
         
+        # Populate mapped_files_all first so we can check unmapped files in concept iteration if needed
+        for concept in self.concepts:
+            for f in concept.get("files", []):
+                mapped_files_all.add(f.replace("\\", "/").strip("/"))
+        
+        # Calculate unmapped critical changed files (porcelain changes)
+        unmapped_changed_files = []
+        for cf in changed_files:
+            if is_critical_file(cf):
+                cf_norm = cf.replace("\\", "/").strip("/")
+                mapped = False
+                for mf in mapped_files_all:
+                    if cf_norm == mf or cf_norm.endswith("/" + mf) or mf.endswith("/" + cf_norm):
+                        mapped = True
+                        break
+                if not mapped:
+                    unmapped_changed_files.append(cf)
+                    
+        # Calculate unmapped committed changes (ahead of origin/main)
+        unmapped_committed_files = []
+        for cf in unpushed_committed:
+            if is_critical_file(cf):
+                cf_norm = cf.replace("\\", "/").strip("/")
+                mapped = False
+                for mf in mapped_files_all:
+                    if cf_norm == mf or cf_norm.endswith("/" + mf) or mf.endswith("/" + cf_norm):
+                        mapped = True
+                        break
+                if not mapped:
+                    unmapped_committed_files.append(cf)
+                    
+        # Classify staged vs unstaged unmapped files
+        unmapped_staged = [f for f in unmapped_changed_files if f in staged_files]
+        
+        # Determine structured drift state
+        if not changed_files and not unpushed_committed:
+            drift_state = {
+                "state": "clean",
+                "changed_files": [],
+                "staged_files": [],
+                "unstaged_files": [],
+                "unmapped_changed_files": [],
+                "severity": "info",
+                "explanation": "No local changed files or unpushed committed drift."
+            }
+        elif unmapped_staged or unmapped_committed_files:
+            drift_state = {
+                "state": "drift",
+                "changed_files": changed_files,
+                "staged_files": staged_files,
+                "unstaged_files": unstaged_files,
+                "unmapped_changed_files": sorted(list(set(unmapped_staged + unmapped_committed_files))),
+                "severity": "warning",
+                "explanation": f"Unmapped staged or committed changes exist: {sorted(list(set(unmapped_staged + unmapped_committed_files)))}"
+            }
+        else:
+            drift_state = {
+                "state": "workspace_wip",
+                "changed_files": changed_files,
+                "staged_files": staged_files,
+                "unstaged_files": unstaged_files,
+                "unmapped_changed_files": sorted(unmapped_changed_files),
+                "severity": "info",
+                "explanation": "Local work-in-progress edits detected (drift warnings suppressed)."
+            }
+            
+        # Iterate concepts to perform detailed governance and active mapping checks
         for concept in self.concepts:
             title = concept["title"]
             owner = concept["owner"]
@@ -344,7 +476,6 @@ class BusinessLogicRegistry:
                     warnings.append(f"mapped file missing: '{f}' in concept '{title}'")
                 else:
                     has_matching_files = True
-                    mapped_files_all.add(f_norm)
                     # Match against codebase critical files
                     for cf in critical_files:
                         if cf == f_norm or cf.endswith("/" + f_norm) or f_norm.endswith("/" + cf):
@@ -387,8 +518,8 @@ class BusinessLogicRegistry:
                             file_exists = True
                             
                 if has_file_ref and not file_exists:
-                    missing_checks.append(check)
-                    warnings.append(f"required check command/path missing: '{check}' in concept '{title}'")
+                     missing_checks.append(check)
+                     warnings.append(f"required check command/path missing: '{check}' in concept '{title}'")
             
             # 7. Dead concept check
             if not has_matching_files and not concept["routes"] and not concept["schemas"]:
@@ -414,10 +545,25 @@ class BusinessLogicRegistry:
                 if telemetry_required:
                     telemetry_required_any_changed = True
                     
+                # Classify staged/committed vs unstaged
+                concept_staged = [cf for cf in changed_mapped_files if cf in staged_files]
+                concept_committed = []
+                for f in concept["files"]:
+                    f_norm = f.replace("\\", "/").strip("/")
+                    for ucf in unpushed_committed:
+                        ucf_norm = ucf.replace("\\", "/").strip("/")
+                        if ucf_norm == f_norm or ucf_norm.endswith("/" + f_norm) or f_norm.endswith("/" + ucf_norm):
+                            concept_committed.append(ucf)
+                            
+                # Drift warning ONLY raised for staged or committed changes
                 if days_since_reviewed > 14:
-                    concept_has_drift = True
-                    warnings.append(f"drift warning: concept '{title}' has {len(changed_mapped_files)} changed files but has not been reviewed in {days_since_reviewed} days. Suggestion: Review concept definition")
-                    drift_warnings.append(f"untouched: concept '{title}' has changes but registry was untouched for {days_since_reviewed} days")
+                    if concept_staged or concept_committed:
+                        concept_has_drift = True
+                        warnings.append(f"drift warning: concept '{title}' has {len(changed_mapped_files)} changed files but has not been reviewed in {days_since_reviewed} days. Suggestion: Review concept definition")
+                        drift_warnings.append(f"untouched: concept '{title}' has changes but registry was untouched for {days_since_reviewed} days")
+                    else:
+                        # Workspace WIP changes - log to drift_warnings only (informational)
+                        drift_warnings.append(f"workspace_wip: concept '{title}' has local unstaged changes but was untouched")
             
             # Calculate counts
             if maturity == "deprecated":
@@ -428,20 +574,15 @@ class BusinessLogicRegistry:
             elif not concept_is_orphan and maturity != "deprecated":
                 healthy_count += 1
                 
-        # 9. Changed critical file not mapped to any concept warning
-        unmapped_changed_count = 0
-        for cf in changed_files:
-            if is_critical_file(cf):
-                cf_norm = cf.replace("\\", "/").strip("/")
-                mapped = False
-                for mf in mapped_files_all:
-                    if cf_norm == mf or cf_norm.endswith("/" + mf) or mf.endswith("/" + cf_norm):
-                        mapped = True
-                        break
-                if not mapped:
-                    unmapped_changed_count += 1
-                    warnings.append(f"changed critical file not mapped to any concept: '{cf}'")
-                    
+        # 9. Staged or committed unmapped critical changes raise drift warnings
+        # Unstaged unmapped changes do not raise severe warnings on scan (informational workspace_wip)
+        for cf in unmapped_staged:
+            warnings.append(f"changed critical file not mapped to any concept: '{cf}'")
+        for cf in unmapped_committed_files:
+            warnings.append(f"committed critical file not mapped to any concept: '{cf}'")
+            
+        unmapped_changed_count = len(unmapped_staged) + len(unmapped_committed_files)
+        
         # Compute coverage score
         total_cf_count = len(critical_files)
         mapped_cf_count = len(mapped_files_in_codebase)
@@ -460,7 +601,7 @@ class BusinessLogicRegistry:
             },
             "drift": {
                 "missing_files_count": sum(len(c.get("files", [])) for c in self.concepts if any(not os.path.exists(os.path.join(self.workspace, f)) for f in c.get("files", []))),
-                "missing_routes_count": sum(len(c.get("routes", [])) for c in self.concepts if openapi_routes), # rough estimate or detailed count
+                "missing_routes_count": sum(len(c.get("routes", [])) for c in self.concepts if openapi_routes),
                 "unmapped_changes_count": unmapped_changed_count,
                 "drift_warnings": drift_warnings
             },
@@ -483,5 +624,6 @@ class BusinessLogicRegistry:
             "project": self.project,
             "concepts": self.concepts,
             "warnings": warnings,
+            "drift_state": drift_state,
             "health": health_data
         }

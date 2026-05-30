@@ -316,3 +316,76 @@ def test_registry_health_engine(temp_workspace):
     # Assert stale/orphan
     assert "Orphan Concept" in health["orphan_concepts"]
     assert any("dead concept detection: concept 'Orphan Concept'" in w for w in res["warnings"])
+
+
+def test_drift_classification_states(temp_workspace):
+    # Setup standard active concept mapping backend/mps.py
+    yaml_content = {
+        "version": "1.0.0",
+        "project": "test_app",
+        "concepts": [
+            {
+                "title": "MPS Detection",
+                "owner": "backend",
+                "maturity": "stable",
+                "last_reviewed": "2026-05-10",
+                "files": ["backend/mps.py"]
+            }
+        ]
+    }
+    config_path = temp_workspace / ".pi_lite" / "business_logic.yaml"
+    with open(config_path, "w") as f:
+        yaml.dump(yaml_content, f)
+        
+    registry = BusinessLogicRegistry(str(temp_workspace))
+    
+    # 1. Clean Tree Test
+    with patch.object(registry, "get_git_status_classification") as mock_status, \
+         patch.object(registry, "get_unpushed_committed_files") as mock_committed:
+         
+        mock_status.return_value = {"all": [], "staged": [], "unstaged": [], "untracked": []}
+        mock_committed.return_value = []
+        
+        res = registry.scan_business_logic()
+        assert res["drift_state"]["state"] == "clean"
+        assert res["drift_state"]["severity"] == "info"
+        assert res["warnings"] == []
+        
+    # 2. Unstaged Edit Test (Workspace WIP)
+    # Changed file backend/mps.py is in unstaged edits
+    with patch.object(registry, "get_git_status_classification") as mock_status, \
+         patch.object(registry, "get_unpushed_committed_files") as mock_committed:
+         
+        mock_status.return_value = {
+            "all": ["backend/mps.py"],
+            "staged": [],
+            "unstaged": ["backend/mps.py"],
+            "untracked": []
+        }
+        mock_committed.return_value = []
+        
+        res = registry.scan_business_logic()
+        assert res["drift_state"]["state"] == "workspace_wip"
+        assert res["drift_state"]["severity"] == "info"
+        # Untouched drift warning is suppressed for unstaged changes
+        assert not any("drift warning" in w for w in res["warnings"])
+        
+    # 3. Staged Unmapped File Test (Drift)
+    # Staged critical file backend/new_feature.py is not mapped to any concept
+    with patch.object(registry, "get_git_status_classification") as mock_status, \
+         patch.object(registry, "get_unpushed_committed_files") as mock_committed:
+         
+        mock_status.return_value = {
+            "all": ["backend/new_feature.py"],
+            "staged": ["backend/new_feature.py"],
+            "unstaged": [],
+            "untracked": []
+        }
+        mock_committed.return_value = []
+        
+        res = registry.scan_business_logic()
+        assert res["drift_state"]["state"] == "drift"
+        assert res["drift_state"]["severity"] == "warning"
+        # Severe warning raised for staged unmapped file
+        assert any("changed critical file not mapped to any concept" in w for w in res["warnings"])
+
