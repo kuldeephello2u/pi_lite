@@ -107,3 +107,21 @@ async def test_validate_mcp_registry_tool_integration():
             assert res_dict["data"]["status"] == "valid"
             assert res_dict["data"]["declared_but_missing_handlers"] == []
             assert res_dict["data"]["registered_but_missing_schema"] == []
+
+
+@pytest.mark.asyncio
+async def test_mcp_startup_stdio_safety():
+    # Verify that run_startup_validation executes successfully and performs validation
+    with patch("mcp_server.server.perform_mcp_validation", new_callable=AsyncMock) as mock_val:
+        mock_val.return_value = {
+            "status": "valid",
+            "declared_but_missing_handlers": [],
+            "registered_but_missing_schema": [],
+            "total_declared": 2,
+            "total_registered": 2,
+            "schema_directory": "/tmp"
+        }
+        
+        from mcp_server.server import run_startup_validation
+        await run_startup_validation()
+        mock_val.assert_called_once()

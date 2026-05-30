@@ -619,12 +619,15 @@ async def run_startup_validation():
 
 if __name__ == "__main__":
     import asyncio
-    try:
-        asyncio.run(run_startup_validation())
-    except Exception as e:
-        logger.error(f"Error running startup MCP validation: {e}")
-
     transport = os.environ.get("MCP_TRANSPORT", "stdio")
+    
+    # Run startup validation ONLY if not using stdio transport to prevent JSON-RPC corruption
+    if transport != "stdio":
+        try:
+            asyncio.run(run_startup_validation())
+        except Exception as e:
+            logger.error(f"Error running startup MCP validation: {e}")
+
     if transport == "sse":
         mcp.run(transport="sse", host="0.0.0.0", port=8000)
     else:
