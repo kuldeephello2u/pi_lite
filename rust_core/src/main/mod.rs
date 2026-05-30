@@ -58,7 +58,22 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or("/tmp/pi_lite_xray.sock");
 
     if std::path::Path::new(rpc_path).exists() {
-        let _ = std::fs::remove_file(rpc_path);
+        if std::os::unix::net::UnixStream::connect(rpc_path).is_ok() {
+            tracing::warn!(
+                "[BOOT] WARNING: Socket path {} exists and appears live! Do not corrupt active service.",
+                rpc_path
+            );
+            return Err(Box::new(std::io::Error::new(
+                std::io::ErrorKind::AddrInUse,
+                format!("Socket {} is already in use by a live service", rpc_path)
+            )));
+        } else {
+            tracing::info!(
+                "[BOOT] Recycling stale Unix socket at {}",
+                rpc_path
+            );
+            let _ = std::fs::remove_file(rpc_path);
+        }
     }
 
     let rpc_listener = tokio::net::UnixListener::bind(rpc_path)?;
@@ -278,5 +293,8 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
     }
     tracing::info!("[SHUTDOWN] Performing final status/topology export...");
     let _ = rpc::export_status_shutdown(&state).await;
+    if std::path::Path::new(rpc_path).exists() {
+        let _ = std::fs::remove_file(rpc_path);
+    }
     Ok(())
 }

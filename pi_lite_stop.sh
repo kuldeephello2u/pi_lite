@@ -215,6 +215,14 @@ if [[ -L "$CANONICAL_LINK" ]]; then
     fi
 fi
 
+# 6. Clean up socket file if dead/unreachable
+SOCKET_PATH="/tmp/pi_lite_xray.sock"
+if [[ -S "$SOCKET_PATH" ]]; then
+    if ! python3 -c "import socket; s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(0.5); s.connect('$SOCKET_PATH')" 2>/dev/null; then
+        rm -f "$SOCKET_PATH"
+    fi
+fi
+
 if [[ "$FAILED" -ne 0 ]]; then
     echo "❌ One or more services failed to stop gracefully."
     exit 1

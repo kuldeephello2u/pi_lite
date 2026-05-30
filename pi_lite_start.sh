@@ -138,8 +138,12 @@ fi
 
 if [[ -z "$SUBSTRATE_PID" ]]; then
     if [[ -S "$SOCKET_PATH" ]]; then
-        echo "🧹 Removing orphaned socket: $SOCKET_PATH"
-        rm -f "$SOCKET_PATH"
+        if python3 -c "import socket; s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(0.5); s.connect('$SOCKET_PATH')" 2>/dev/null; then
+            echo "⚠️  Warning: Socket path $SOCKET_PATH exists and appears live! Avoid corrupting active service."
+        else
+            # Socket exists but is dead/unreachable. Remove quietly (info-level equivalent/no warning noise).
+            rm -f "$SOCKET_PATH"
+        fi
     fi
     echo "🧠 [Phase 2] Starting Rust Substrate for root: $PROJECT_ROOT"
     "$SUBSTRATE_BIN" --root "$PROJECT_ROOT" --data-dir "$PROJECT_ROOT/.pi_lite" > "$LOG_DIR/substrate.log" 2>&1 &
