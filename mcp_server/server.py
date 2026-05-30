@@ -7,6 +7,11 @@ if str(home) not in sys.path:
 import logging
 import os
 import json
+
+os.environ["FASTMCP_SHOW_SERVER_BANNER"] = "false"
+os.environ["FASTMCP_CHECK_FOR_UPDATES"] = "off"
+os.environ["FASTMCP_LOG_LEVEL"] = "ERROR"
+
 import subprocess
 from time import perf_counter
 from typing import Any
