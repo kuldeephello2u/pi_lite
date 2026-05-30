@@ -205,19 +205,36 @@ class BusinessLogicRegistry:
         }
 
     def get_unpushed_committed_files(self) -> List[str]:
-        """Fetch files changed in local commits ahead of origin/main."""
+        """Fetch files changed in local commits ahead of the dynamic upstream branch."""
         try:
-            check_ref = subprocess.run(
-                ["git", "rev-parse", "--verify", "origin/main"],
+            # 1. First try: get dynamic upstream branch name using rev-parse @{u}
+            upstream_res = subprocess.run(
+                ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
                 cwd=self.workspace,
                 capture_output=True,
                 text=True
             )
-            if check_ref.returncode != 0:
+            upstream = None
+            if upstream_res.returncode == 0:
+                upstream = upstream_res.stdout.strip()
+                
+            if not upstream:
+                # 2. Fallback: Check if origin/main exists
+                check_ref = subprocess.run(
+                    ["git", "rev-parse", "--verify", "origin/main"],
+                    cwd=self.workspace,
+                    capture_output=True,
+                    text=True
+                )
+                if check_ref.returncode == 0:
+                    upstream = "origin/main"
+                    
+            if not upstream:
                 return []
                 
+            # 3. Perform diff using the determined upstream
             res = subprocess.run(
-                ["git", "diff", "--name-only", "origin/main..HEAD"],
+                ["git", "diff", "--name-only", f"{upstream}..HEAD"],
                 cwd=self.workspace,
                 capture_output=True,
                 text=True,

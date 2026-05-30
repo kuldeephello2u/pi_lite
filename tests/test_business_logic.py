@@ -389,3 +389,117 @@ def test_drift_classification_states(temp_workspace):
         # Severe warning raised for staged unmapped file
         assert any("changed critical file not mapped to any concept" in w for w in res["warnings"])
 
+
+def test_get_git_status_classification_porcelain(temp_workspace):
+    registry = BusinessLogicRegistry(str(temp_workspace))
+    
+    porcelain_output = (
+        "A  staged_file.py\n"          # staged (idx="A", wt=" ")
+        " M unstaged_file.py\n"        # unstaged (idx=" ", wt="M")
+        "?? untracked_file.py\n"       # untracked (idx="?", wt="?")
+        "MM both_staged_unstaged.py\n" # staged + unstaged (idx="M", wt="M")
+    )
+    
+    class MockCompletedProcess:
+        def __init__(self, stdout, returncode=0):
+            self.stdout = stdout
+            self.returncode = returncode
+            self.stderr = ""
+            
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value = MockCompletedProcess(porcelain_output)
+        
+        result = registry.get_git_status_classification()
+        
+        assert "staged_file.py" in result["staged"]
+        assert "staged_file.py" not in result["unstaged"]
+        
+        assert "unstaged_file.py" in result["unstaged"]
+        assert "unstaged_file.py" not in result["staged"]
+        
+        assert "untracked_file.py" in result["untracked"]
+        assert "untracked_file.py" in result["unstaged"]
+        assert "untracked_file.py" not in result["staged"]
+        
+        assert "both_staged_unstaged.py" in result["staged"]
+        assert "both_staged_unstaged.py" in result["unstaged"]
+        
+        assert set(result["all"]) == {
+            "staged_file.py",
+            "unstaged_file.py",
+            "untracked_file.py",
+            "both_staged_unstaged.py"
+        }
+
+
+def test_get_unpushed_committed_files_dynamic_upstream(temp_workspace):
+    registry = BusinessLogicRegistry(str(temp_workspace))
+    
+    class MockCompletedProcess:
+        def __init__(self, stdout, returncode=0):
+            self.stdout = stdout
+            self.returncode = returncode
+            self.stderr = ""
+            
+    def side_effect(args, **kwargs):
+        if "rev-parse" in args and "@{u}" in args:
+            return MockCompletedProcess("origin/feature-branch\n", returncode=0)
+        elif "diff" in args and "origin/feature-branch..HEAD" in args:
+            return MockCompletedProcess("file1.py\nfile2.py\n", returncode=0)
+        return MockCompletedProcess("", returncode=1)
+        
+    with patch("subprocess.run", side_effect=side_effect) as mock_run:
+        result = registry.get_unpushed_committed_files()
+        assert result == ["file1.py", "file2.py"]
+        # Ensure it attempted to get @{u}
+        mock_run.assert_any_call(
+            ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+            cwd=str(temp_workspace),
+            capture_output=True,
+            text=True
+        )
+
+
+def test_get_unpushed_committed_files_origin_main_fallback(temp_workspace):
+    registry = BusinessLogicRegistry(str(temp_workspace))
+    
+    class MockCompletedProcess:
+        def __init__(self, stdout, returncode=0):
+            self.stdout = stdout
+            self.returncode = returncode
+            self.stderr = ""
+            
+    def side_effect(args, **kwargs):
+        if "rev-parse" in args and "@{u}" in args:
+            # upstream not configured
+            return MockCompletedProcess("", returncode=128)
+        elif "rev-parse" in args and "origin/main" in args:
+            # origin/main exists
+            return MockCompletedProcess("origin/main\n", returncode=0)
+        elif "diff" in args and "origin/main..HEAD" in args:
+            return MockCompletedProcess("file3.py\n", returncode=0)
+        return MockCompletedProcess("", returncode=1)
+        
+    with patch("subprocess.run", side_effect=side_effect) as mock_run:
+        result = registry.get_unpushed_committed_files()
+        assert result == ["file3.py"]
+
+
+def test_get_unpushed_committed_files_no_upstream_safe(temp_workspace):
+    registry = BusinessLogicRegistry(str(temp_workspace))
+    
+    class MockCompletedProcess:
+        def __init__(self, stdout, returncode=0):
+            self.stdout = stdout
+            self.returncode = returncode
+            self.stderr = ""
+            
+    def side_effect(args, **kwargs):
+        # both rev-parse calls fail (no upstream, no origin/main)
+        return MockCompletedProcess("", returncode=128)
+        
+    with patch("subprocess.run", side_effect=side_effect) as mock_run:
+        result = registry.get_unpushed_committed_files()
+        assert result == []
+
+
