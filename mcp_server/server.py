@@ -496,6 +496,29 @@ async def scan_agent_readiness(workspace: str | None = None) -> str:
     ))
 
 
+@mcp.tool()
+async def prepare_agent_mission(objective: str, workspace: str | None = None) -> str:
+    """Pre-compile structured context, knowledge packs, and readiness metrics into a Mission Briefing before executing edits."""
+    start = perf_counter()
+    root = target_root(workspace)
+    
+    from mcp_server.mission_control import MissionControl
+    mc = MissionControl(root)
+    res = mc.prepare_mission(objective)
+    
+    translator = PathTranslator(root)
+    translated_res = translator.translate_object_paths(res)
+    
+    summary_str = f"Mission compiled for objective: '{objective}' (Concept: {translated_res['concept']}, Risk: {translated_res['risk_level']})"
+    
+    return format_json(response_envelope(
+        summary_str,
+        translated_res,
+        scope="project",
+        meta={"tool": "prepare_agent_mission", "latency_ms": elapsed_ms(start)}
+    ))
+
+
 if __name__ == "__main__":
     transport = os.environ.get("MCP_TRANSPORT", "stdio")
     if transport == "sse":
