@@ -132,9 +132,15 @@ if [[ "$PRIME" -eq 1 ]]; then
     START_ARGS+=("--prime-topology")
 fi
 
-# Run with nohup to survive terminal close
+# Run in a detached session/process group to survive agent process group cleanups
 cd "$PI_LITE_HOME"
-nohup bash pi_lite_start.sh "${START_ARGS[@]}" > "/tmp/substrate_dashboard.log" 2>&1 &
+if command -v setsid >/dev/null 2>&1; then
+    echo "ℹ️  Launching Pi Lite in detached session using setsid..."
+    setsid bash pi_lite_start.sh "${START_ARGS[@]}" > "/tmp/substrate_dashboard.log" 2>&1 &
+else
+    echo "⚠️  setsid not found. Falling back to nohup launch..."
+    nohup bash pi_lite_start.sh "${START_ARGS[@]}" > "/tmp/substrate_dashboard.log" 2>&1 &
+fi
 
 echo "⏳ Waiting for Pi Lite services to become ready (timeout: ${TIMEOUT}s)..."
 START_TIME=$(date +%s)

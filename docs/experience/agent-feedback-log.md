@@ -110,3 +110,20 @@ Observed
 - Suggestion: 
   1. Add static checks in Pi Lite to analyze and flag executable script files referencing deleted database schema columns or outdated imported module patterns.
   2. Document and standardize guidance advocating lightweight live HTTP smoke test execution (e.g. `curl` queries on loopback/running server processes) rather than spawning in-process test runners that collide with running async event loops.
+
+---
+
+## 2026-05-31 — pi_lite — agent session process group cleanup and diagnostic discoverability
+
+- Category: lifecycle / process-management / diagnostics
+- Severity: high
+- Status: in progress
+- Source: antigravity
+- Summary: Faced three distinct operational frictions during real-world agent integration:
+  1. **Process/Session Lifecycle Reliability:** `pi_lite_ensure.sh` starts `pi_lite_start.sh` in the background and exits. In agent environments, the shell executor terminates the entire process group after command completion, killing the Rust substrate, Python bridge, and dashboard.
+  2. **Opaque Substrate Disconnect Failures:** When Python MCP tools fail to connect to the `/tmp/pi_lite_xray.sock` socket, the error is a generic connection error. Debugging requires tedious manual checks of lock files, PIDs, and logs.
+  3. **Path/Fuzzy Match Friction:** Tool calls like `inspect_file` or `analyze_impact` fail when relative workspace paths are slightly mismatched across host, docker, or multi-root directories.
+- Suggestion:
+  1. Implement a detached daemon/session launch mechanism in `pi_lite_ensure.sh` using `setsid` (with robust fallbacks) to survive agent process-group cleanups.
+  2. Add self-triage diagnostics inside the MCP server to inspect the socket and log files upon connection failure and return helpful error messages.
+  3. Support relative/fuzzy path matching and container-host translation safeguards.
