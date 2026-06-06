@@ -236,6 +236,9 @@ async def test_suggest_verification_plan_v2_frontend_target():
     assert "frontend_v2" in res["data"]["detected_categories"]
     assert "option_chain_frontend" in res["data"]["recommended_profiles"]
     assert any(x["command_or_profile"] == 'run_verification(profile="option_chain_frontend")' for x in res["data"]["automated_checks"])
+    assert any("FLT-SEMANTICS" in x["check"] for x in res["data"]["manual_checks"])
+    assert any("fltSemanticsCount" in x["check"] for x in res["data"]["manual_checks"])
+    assert any("FLT-SEMANTICS-PLACEHOLDER" in x["check"] for x in res["data"]["manual_checks"])
 
 @pytest.mark.asyncio
 async def test_suggest_verification_plan_mcp_server_target():
@@ -246,6 +249,7 @@ async def test_suggest_verification_plan_mcp_server_target():
     res = json.loads(res_str)
     assert "mcp/pi_lite" in res["data"]["detected_categories"]
     assert "pi_lite_core" in res["data"]["recommended_profiles"]
+    assert not any("FLT-SEMANTICS" in x["check"] for x in res["data"]["manual_checks"])
 
 @pytest.mark.asyncio
 async def test_suggest_verification_plan_backend_target():
@@ -267,6 +271,7 @@ async def test_suggest_verification_plan_docs_only_target():
     assert "docs-only" in res["data"]["detected_categories"]
     assert len(res["data"]["recommended_profiles"]) == 0
     assert len(res["data"]["automated_checks"]) == 0
+    assert not any("FLT-SEMANTICS" in x["check"] for x in res["data"]["manual_checks"])
 
 @pytest.mark.asyncio
 async def test_suggest_verification_plan_mixed_docs_and_code():
@@ -300,3 +305,26 @@ async def test_suggest_verification_plan_unknown_target():
     assert "generic" in res["data"]["detected_categories"]
     assert len(res["data"]["recommended_profiles"]) == 0
     assert any("Verify overall application launches" in x["check"] for x in res["data"]["manual_checks"])
+
+
+@pytest.mark.asyncio
+async def test_suggest_verification_plan_frontend_semantics():
+    res_str = await suggest_verification_plan(
+        objective="Add custom table cell",
+        targets=["frontend/lib/widgets/table/strike_cell.dart"]
+    )
+    res = json.loads(res_str)
+    assert "frontend" in res["data"]["detected_categories"]
+    assert any("FLT-SEMANTICS" in x["check"] for x in res["data"]["manual_checks"])
+    assert any("fltSemanticsCount" in x["check"] for x in res["data"]["manual_checks"])
+
+@pytest.mark.asyncio
+async def test_suggest_verification_plan_chart_semantics():
+    res_str = await suggest_verification_plan(
+        objective="Fix chart drawing",
+        targets=["frontend/assets/chart/lightweight_charts.js"]
+    )
+    res = json.loads(res_str)
+    assert "chart" in res["data"]["detected_categories"]
+    assert any("FLT-SEMANTICS" in x["check"] for x in res["data"]["manual_checks"])
+    assert any("fltSemanticsCount" in x["check"] for x in res["data"]["manual_checks"])

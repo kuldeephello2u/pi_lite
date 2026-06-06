@@ -42,6 +42,30 @@ CATEGORIES_DB = {
             {
                 "check": "Verify console and Flutter layout overflow checks",
                 "reason": "Ensure layout is clean and responsive across viewports."
+            },
+            {
+                "check": "Confirm route loaded successfully in browser",
+                "reason": "Ensure target page/modal is active."
+            },
+            {
+                "check": "Confirm Provider, WebSocket, and data readiness before semantic queries",
+                "reason": "Avoid querying elements before asynchronous data loading completes."
+            },
+            {
+                "check": "If automated browser queries cannot find Flutter elements, check fltSemanticsCount. If 0, click FLT-SEMANTICS-PLACEHOLDER once to activate Flutter Web semantics before querying.",
+                "reason": "Flutter Web builds may keep the accessibility/semantics tree dormant until explicitly triggered."
+            },
+            {
+                "check": "Confirm browser console has no errors",
+                "reason": "Check console logs for exceptions or network failures."
+            },
+            {
+                "check": "Confirm no Flutter visual overflow layout errors",
+                "reason": "Ensure layout is clean and does not trigger yellow-and-black warning bars."
+            },
+            {
+                "check": "Confirm semantic tree activation only happens when needed",
+                "reason": "Avoid redundant semantic queries if standard HTML selectors suffice."
             }
         ],
         "regression_checks": [
@@ -66,6 +90,30 @@ CATEGORIES_DB = {
             {
                 "check": "Verify V2 regression if related interaction was ported",
                 "reason": "Ensure consistency across dashboard versions."
+            },
+            {
+                "check": "Confirm route loaded successfully in browser",
+                "reason": "Ensure target page/modal is active."
+            },
+            {
+                "check": "Confirm Provider, WebSocket, and data readiness before semantic queries",
+                "reason": "Avoid querying elements before asynchronous data loading completes."
+            },
+            {
+                "check": "If automated browser queries cannot find Flutter elements, check fltSemanticsCount. If 0, click FLT-SEMANTICS-PLACEHOLDER once to activate Flutter Web semantics before querying.",
+                "reason": "Flutter Web builds may keep the accessibility/semantics tree dormant until explicitly triggered."
+            },
+            {
+                "check": "Confirm browser console has no errors",
+                "reason": "Check console logs for exceptions or network failures."
+            },
+            {
+                "check": "Confirm no Flutter visual overflow layout errors",
+                "reason": "Ensure layout is clean and does not trigger yellow-and-black warning bars."
+            },
+            {
+                "check": "Confirm semantic tree activation only happens when needed",
+                "reason": "Avoid redundant semantic queries if standard HTML selectors suffice."
             }
         ],
         "regression_checks": [
@@ -93,6 +141,30 @@ CATEGORIES_DB = {
             {
                 "check": "Check browser developer console for JS interop errors",
                 "reason": "TradingView interop uses JavaScript channels which can drop silently."
+            },
+            {
+                "check": "Confirm route loaded successfully in browser",
+                "reason": "Ensure target page/modal is active."
+            },
+            {
+                "check": "Confirm Provider, WebSocket, and data readiness before semantic queries",
+                "reason": "Avoid querying elements before asynchronous data loading completes."
+            },
+            {
+                "check": "If automated browser queries cannot find Flutter elements, check fltSemanticsCount. If 0, click FLT-SEMANTICS-PLACEHOLDER once to activate Flutter Web semantics before querying.",
+                "reason": "Flutter Web builds may keep the accessibility/semantics tree dormant until explicitly triggered."
+            },
+            {
+                "check": "Confirm browser console has no errors",
+                "reason": "Check console logs for exceptions or network failures."
+            },
+            {
+                "check": "Confirm no Flutter visual overflow layout errors",
+                "reason": "Ensure layout is clean and does not trigger yellow-and-black warning bars."
+            },
+            {
+                "check": "Confirm semantic tree activation only happens when needed",
+                "reason": "Avoid redundant semantic queries if standard HTML selectors suffice."
             }
         ],
         "regression_checks": [
