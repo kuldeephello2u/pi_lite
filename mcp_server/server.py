@@ -619,6 +619,220 @@ async def tests_run(success: bool = True, agent: str = "antigravity", task_id: s
     """Record that tests were run for an Antigravity task."""
     return await _record_helper("tests_run", success, agent, task_id, session_id, workspace, intent)
 
+
+def truncate_tail(text: str, max_chars: int = 10000) -> str:
+    if len(text) <= max_chars:
+        return text
+    return "[...truncated...]\n" + text[-max_chars:]
+
+
+def is_command_safe(command: str) -> bool:
+    denylist = [
+        "git push",
+        "git reset --hard",
+        "rm -rf /",
+        "sudo",
+        "curl | sh",
+        "wget | sh",
+        ":(){ :|:& };:"
+    ]
+    for item in denylist:
+        if item in command:
+            return False
+    return True
+
+
+@mcp.tool()
+async def run_verification(
+    profile: str | None = None,
+    commands: list[str] | None = None,
+    workspace: str | None = None,
+    timeout_seconds: int = 900,
+    continue_on_failure: bool = False,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    intent: str | None = None
+) -> str:
+    """Run verification commands sequentially from workspace root."""
+    start = perf_counter()
+    root = target_root(workspace)
+    
+    profiles = {
+        "python_unit": [
+            "PYTHONPATH=. pytest tests/test_server.py"
+        ],
+        "pi_lite_core": [
+            "PYTHONPATH=. pytest tests/test_server.py",
+            "PYTHONPATH=. python3 scripts/check_architecture_invariants.py"
+        ],
+        "option_chain_frontend": [
+            "make build-frontend-web",
+            "make test-frontend",
+            "make test-contracts",
+            "python3 scripts/run_hygiene_scan.py"
+        ]
+    }
+    
+    if not profile and not commands:
+        data = {
+            "profile": None,
+            "workspace": root,
+            "commands_total": 0,
+            "commands_passed": 0,
+            "commands_failed": 0,
+            "overall_status": "error",
+            "telemetry_recorded": False,
+            "results": [],
+            "error": "Either 'profile' or 'commands' must be supplied."
+        }
+        return format_json(response_envelope(
+            "Error: Either 'profile' or 'commands' must be supplied.",
+            data,
+            risk="low",
+            confidence=1.0,
+            scope="verification",
+            meta={"tool": "run_verification", "latency_ms": elapsed_ms(start)}
+        ))
+        
+    cmds_to_run = []
+    if commands:
+        cmds_to_run = list(commands)
+    elif profile:
+        if profile not in profiles:
+            data = {
+                "profile": profile,
+                "workspace": root,
+                "commands_total": 0,
+                "commands_passed": 0,
+                "commands_failed": 0,
+                "overall_status": "error",
+                "telemetry_recorded": False,
+                "results": [],
+                "error": f"Unknown profile: {profile}. Predefined profiles: {list(profiles.keys())}"
+            }
+            return format_json(response_envelope(
+                f"Error: Unknown profile: {profile}",
+                data,
+                risk="low",
+                confidence=1.0,
+                scope="verification",
+                meta={"tool": "run_verification", "latency_ms": elapsed_ms(start)}
+            ))
+        cmds_to_run = profiles[profile]
+        
+    results = []
+    commands_passed = 0
+    commands_failed = 0
+    overall_status = "passed"
+    
+    for cmd in cmds_to_run:
+        cmd_start = perf_counter()
+        
+        # Security safety check
+        if not is_command_safe(cmd):
+            results.append({
+                "command": cmd,
+                "exit_code": -1,
+                "duration_ms": 0,
+                "status": "denied",
+                "stdout_tail": "",
+                "stderr_tail": f"Command denied: {cmd}"
+            })
+            commands_failed += 1
+            overall_status = "denied"
+            if not continue_on_failure:
+                break
+            continue
+            
+        try:
+            proc = subprocess.run(
+                cmd,
+                shell=True,
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds
+            )
+            exit_code = proc.returncode
+            stdout = proc.stdout or ""
+            stderr = proc.stderr or ""
+            status_val = "passed" if exit_code == 0 else "failed"
+        except subprocess.TimeoutExpired as e:
+            exit_code = -1
+            stdout = e.stdout.decode("utf-8", errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+            stderr = e.stderr.decode("utf-8", errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+            status_val = "timeout"
+        except Exception as e:
+            exit_code = -1
+            stdout = ""
+            stderr = str(e)
+            status_val = "failed"
+            
+        cmd_duration = elapsed_ms(cmd_start)
+        
+        results.append({
+            "command": cmd,
+            "exit_code": exit_code,
+            "duration_ms": cmd_duration,
+            "status": status_val,
+            "stdout_tail": truncate_tail(stdout),
+            "stderr_tail": truncate_tail(stderr)
+        })
+        
+        if status_val == "passed":
+            commands_passed += 1
+        else:
+            commands_failed += 1
+            overall_status = status_val
+            if not continue_on_failure:
+                break
+                
+    overall_success = (commands_failed == 0 and len(results) == len(cmds_to_run))
+    telemetry_recorded = False
+    
+    # Call record_outcome internally
+    try:
+        tele_params = {
+            "event": "verification_run",
+            "tool": "run_verification",
+            "success": overall_success,
+            "agent": agent
+        }
+        if task_id: tele_params["task_id"] = task_id
+        if session_id: tele_params["session_id"] = session_id
+        if workspace: tele_params["workspace"] = workspace
+        if intent: tele_params["intent"] = intent
+        
+        await rpc.call("record_outcome", tele_params)
+        telemetry_recorded = True
+    except Exception as e:
+        logger.error(f"Failed to record telemetry: {e}")
+        
+    data = {
+        "profile": profile,
+        "workspace": root,
+        "commands_total": len(cmds_to_run),
+        "commands_passed": commands_passed,
+        "commands_failed": commands_failed,
+        "overall_status": overall_status,
+        "telemetry_recorded": telemetry_recorded,
+        "results": results
+    }
+    
+    summary_msg = f"Verification profile {profile or 'custom'} completed: {commands_passed}/{len(cmds_to_run)} commands passed."
+    risk = "low" if overall_success else "high"
+    
+    return format_json(response_envelope(
+        summary_msg,
+        data,
+        risk=risk,
+        confidence=1.0,
+        scope="verification",
+        meta={"tool": "run_verification", "latency_ms": elapsed_ms(start)}
+    ))
+
+
 @mcp.tool()
 async def commit_created(agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     """Record that an Antigravity task created a commit."""
