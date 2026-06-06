@@ -831,6 +831,71 @@ async def run_verification(
         scope="verification",
         meta={"tool": "run_verification", "latency_ms": elapsed_ms(start)}
     ))
+@mcp.tool()
+async def suggest_verification_plan(
+    objective: str,
+    targets: list[str] | None = None,
+    workspace: str | None = None,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    intent: str | None = None
+) -> str:
+    """Generate a deterministic smart verification plan based on task objective and targets."""
+    start = perf_counter()
+    root = target_root(workspace)
+    
+    from mcp_server.verification_plan import generate_verification_plan
+    
+    try:
+        data = await generate_verification_plan(
+            objective=objective,
+            targets=targets,
+            workspace=root,
+            rpc_call=rpc.call
+        )
+        
+        detected_categories = data["detected_categories"]
+        summary_msg = f"Suggested verification plan for {', '.join(detected_categories) if detected_categories else 'generic'} task."
+        
+        if "auth/security" in detected_categories or "websocket" in detected_categories:
+            risk = "high"
+        elif len(detected_categories) > 1 and "generic" not in detected_categories:
+            risk = "medium"
+        else:
+            risk = "low"
+            
+        return format_json(response_envelope(
+            summary_msg,
+            data,
+            risk=risk,
+            confidence=0.9,
+            scope="verification_plan",
+            actions=["Run recommended verification before tests_run."],
+            meta={"tool": "suggest_verification_plan", "latency_ms": elapsed_ms(start)}
+        ))
+    except ValueError as e:
+        err_data = {
+            "objective": objective or "",
+            "workspace": root,
+            "targets": targets or [],
+            "detected_categories": [],
+            "recommended_profiles": [],
+            "automated_checks": [],
+            "manual_checks": [],
+            "regression_checks": [],
+            "notes": [],
+            "warnings": [],
+            "error": str(e)
+        }
+        return format_json(response_envelope(
+            f"Error: {str(e)}",
+            err_data,
+            risk="low",
+            confidence=0.9,
+            scope="verification_plan",
+            meta={"tool": "suggest_verification_plan", "latency_ms": elapsed_ms(start)}
+        ))
 
 
 @mcp.tool()

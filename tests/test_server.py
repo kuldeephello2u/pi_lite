@@ -2,7 +2,7 @@ import pytest
 import asyncio
 from unittest.mock import AsyncMock, patch, MagicMock
 
-from mcp_server.server import inspect_file, analyze_impact, trace_dependencies, check_architecture, status, run_verification, tests_run
+from mcp_server.server import inspect_file, analyze_impact, trace_dependencies, check_architecture, status, run_verification, tests_run, suggest_verification_plan
 
 @pytest.mark.asyncio
 async def test_inspect_file():
@@ -217,3 +217,86 @@ async def test_run_verification_tests_run_unchanged():
         assert "summary" in res
         assert "tests_run" in res["summary"]
         mock_call.assert_called_with("record_outcome", {"event": "tests_run", "tool": None, "success": True, "agent": "antigravity"})
+
+
+@pytest.mark.asyncio
+async def test_suggest_verification_plan_missing_objective():
+    res_str = await suggest_verification_plan(objective="", targets=[])
+    res = json.loads(res_str)
+    assert "Error" in res["summary"]
+    assert "Objective must be supplied" in res["data"]["error"]
+
+@pytest.mark.asyncio
+async def test_suggest_verification_plan_v2_frontend_target():
+    res_str = await suggest_verification_plan(
+        objective="Fix UI bug",
+        targets=["frontend/lib/widgets/v2/v2_readonly_strike_row.dart"]
+    )
+    res = json.loads(res_str)
+    assert "frontend_v2" in res["data"]["detected_categories"]
+    assert "option_chain_frontend" in res["data"]["recommended_profiles"]
+    assert any(x["command_or_profile"] == 'run_verification(profile="option_chain_frontend")' for x in res["data"]["automated_checks"])
+
+@pytest.mark.asyncio
+async def test_suggest_verification_plan_mcp_server_target():
+    res_str = await suggest_verification_plan(
+        objective="Add feature",
+        targets=["mcp_server/server.py"]
+    )
+    res = json.loads(res_str)
+    assert "mcp/pi_lite" in res["data"]["detected_categories"]
+    assert "pi_lite_core" in res["data"]["recommended_profiles"]
+
+@pytest.mark.asyncio
+async def test_suggest_verification_plan_backend_target():
+    res_str = await suggest_verification_plan(
+        objective="Refactor compute logic",
+        targets=["backend/planes/compute/transformer.py"]
+    )
+    res = json.loads(res_str)
+    assert "backend" in res["data"]["detected_categories"]
+    assert "python_unit" in res["data"]["recommended_profiles"]
+
+@pytest.mark.asyncio
+async def test_suggest_verification_plan_docs_only_target():
+    res_str = await suggest_verification_plan(
+        objective="Update readme",
+        targets=["docs/experience/agent-feedback-log.md"]
+    )
+    res = json.loads(res_str)
+    assert "docs-only" in res["data"]["detected_categories"]
+    assert len(res["data"]["recommended_profiles"]) == 0
+    assert len(res["data"]["automated_checks"]) == 0
+
+@pytest.mark.asyncio
+async def test_suggest_verification_plan_mixed_docs_and_code():
+    res_str = await suggest_verification_plan(
+        objective="Update docs and backend",
+        targets=["docs/experience/agent-feedback-log.md", "backend/main.py"]
+    )
+    res = json.loads(res_str)
+    assert "docs-only" not in res["data"]["detected_categories"]
+    assert "backend" in res["data"]["detected_categories"]
+
+@pytest.mark.asyncio
+async def test_suggest_verification_plan_multiple_targets_deduplication():
+    res_str = await suggest_verification_plan(
+        objective="Tweak widgets",
+        targets=["frontend/lib/widgets/v2/w1.dart", "frontend/lib/widgets/v2/w2.dart"]
+    )
+    res = json.loads(res_str)
+    assert res["data"]["detected_categories"] == ["frontend_v2"]
+    assert len(res["data"]["automated_checks"]) == 1
+    checks = [x["check"] for x in res["data"]["manual_checks"]]
+    assert len(checks) == len(set(checks))
+
+@pytest.mark.asyncio
+async def test_suggest_verification_plan_unknown_target():
+    res_str = await suggest_verification_plan(
+        objective="Unknown work",
+        targets=["some_unknown_file.xyz"]
+    )
+    res = json.loads(res_str)
+    assert "generic" in res["data"]["detected_categories"]
+    assert len(res["data"]["recommended_profiles"]) == 0
+    assert any("Verify overall application launches" in x["check"] for x in res["data"]["manual_checks"])
