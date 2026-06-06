@@ -149,13 +149,171 @@ async def inspect_file(path: str, agent: str = "antigravity", task_id: str | Non
     ))
 
 
+def detect_file_path(target: str, root: str) -> str | None:
+    has_separator = "/" in target or "\\" in target
+    known_extensions = (".rs", ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".dart")
+    has_extension = target.lower().endswith(known_extensions)
+    if has_separator or has_extension:
+        if os.path.isabs(target):
+            return os.path.normpath(target)
+        else:
+            return os.path.normpath(os.path.join(root, target))
+    return None
+
+
 @mcp.tool()
 async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     """Analyze the impact of a symbol change across the graph."""
-    start = perf_counter(); params = {"symbol": symbol}; params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
+    start = perf_counter()
+    root = target_root(workspace)
+    
+    file_path = detect_file_path(symbol, root)
+    if file_path is not None:
+        if not os.path.exists(file_path) or not os.path.isfile(file_path):
+            return format_json(response_envelope(
+                f"Error: File path not found: {symbol}",
+                {
+                    "error": f"File path not found: {symbol}",
+                    "status": "error"
+                },
+                risk="low",
+                confidence=1.0,
+                scope="file",
+                meta={"tool": "analyze_impact", "latency_ms": elapsed_ms(start)}
+            ))
+            
+        translator = PathTranslator(root)
+        container_path = translator.to_container(file_path)
+        inspect_params = {"path": container_path}
+        inspect_params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
+        
+        inspect_res = await rpc.call("inspect_file", inspect_params)
+        inspect_res = translator.translate_object_paths(inspect_res)
+        symbols = inspect_res.get("symbols", [])
+        
+        if not symbols:
+            return format_json(response_envelope(
+                f"Warning: No symbols found in file: {symbol}",
+                {
+                    "input_type": "file",
+                    "normalized_path": translator.translate_object_paths(container_path),
+                    "symbols_analyzed": [],
+                    "aggregate_risk_score": 0.0,
+                    "impacted_nodes": [],
+                    "per_symbol_summary": {},
+                    "warnings": [f"No symbols were indexed or found in {symbol}."]
+                },
+                risk="low",
+                confidence=1.0,
+                scope="file",
+                meta={"tool": "analyze_impact", "latency_ms": elapsed_ms(start)}
+            ))
+            
+        # Determine module path and separator
+        ext = os.path.splitext(file_path)[1].lower()
+        separator = "." if ext == ".py" else "::"
+        
+        # Build module path M
+        normalized_abs = file_path
+        if normalized_abs.startswith("/"):
+            normalized_abs = normalized_abs[1:]
+        elif len(normalized_abs) > 1 and normalized_abs[1] == ":":
+            normalized_abs = normalized_abs[2:]
+            if normalized_abs.startswith("/") or normalized_abs.startswith("\\"):
+                normalized_abs = normalized_abs[1:]
+                
+        module_path = normalized_abs.replace("/", separator).replace("\\", separator)
+        if ext:
+            module_path = module_path[:-len(ext)]
+            
+        symbols_to_analyze = []
+        prefix = module_path + separator
+        for sym_id in symbols:
+            if sym_id.startswith(prefix):
+                remainder = sym_id[len(prefix):]
+                if separator not in remainder:
+                    symbols_to_analyze.append((sym_id, remainder))
+            elif sym_id == module_path:
+                simple_name = sym_id.split(separator)[-1]
+                symbols_to_analyze.append((sym_id, simple_name))
+                
+        if not symbols_to_analyze:
+            for sym_id in symbols:
+                simple_name = sym_id.split(separator)[-1]
+                symbols_to_analyze.append((sym_id, simple_name))
+                
+        all_impacted_nodes = []
+        seen_impacted = set()
+        per_symbol_summary = {}
+        symbols_analyzed = []
+        warnings = []
+        
+        for qualified_id, simple_name in symbols_to_analyze:
+            sym_nodes = []
+            sym_seen = set()
+            for sym in [qualified_id, simple_name]:
+                if not sym:
+                    continue
+                sym_params = {"symbol": sym}
+                sym_params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
+                sym_res = await rpc.call("analyze_impact", sym_params)
+                sym_res = translator.translate_object_paths(sym_res)
+                
+                nodes = sym_res.get("impacted_nodes", []) or sym_res.get("nodes", []) or sym_res.get("affected", [])
+                for node in nodes:
+                    node_key = (node.get("symbol"), node.get("file_path"))
+                    if node_key not in sym_seen:
+                        sym_seen.add(node_key)
+                        sym_nodes.append(node)
+                    if node_key not in seen_impacted:
+                        seen_impacted.add(node_key)
+                        all_impacted_nodes.append(node)
+            
+            per_symbol_summary[simple_name] = {
+                "qualified_id": qualified_id,
+                "impacted_count": len(sym_nodes),
+                "risk_score": sym_res.get("risk_score", 0.0) if sym_nodes else 0.0
+            }
+            if len(sym_nodes) == 0:
+                warnings.append(f"Symbol '{simple_name}' could not be traced (0 downstream impact).")
+            symbols_analyzed.append(simple_name)
+            
+        direct_count = sum(1 for node in all_impacted_nodes if node.get("distance") == 1)
+        transitive_count = sum(1 for node in all_impacted_nodes if node.get("distance", 0) > 1)
+        aggregate_risk_score = min(1.0, (direct_count * 0.15) + (transitive_count * 0.05))
+        
+        risk = "high" if len(all_impacted_nodes) >= 25 else "medium" if len(all_impacted_nodes) >= 8 else "low"
+        
+        # Inject affected business concepts
+        from mcp_server.business_logic_registry import BusinessLogicRegistry
+        registry = BusinessLogicRegistry(root)
+        affected = registry.get_affected_concepts_for_symbol_impact({"impacted_nodes": all_impacted_nodes})
+        
+        data = {
+            "input_type": "file",
+            "normalized_path": translator.translate_object_paths(container_path),
+            "symbols_analyzed": symbols_analyzed,
+            "aggregate_risk_score": aggregate_risk_score,
+            "impacted_nodes": all_impacted_nodes,
+            "per_symbol_summary": per_symbol_summary,
+            "warnings": warnings,
+            "affected_business_concepts": affected
+        }
+        
+        return format_json(response_envelope(
+            f"File impact analysis for {symbol}: {len(all_impacted_nodes)} unique impacted graph objects.",
+            data,
+            risk=risk,
+            confidence=0.9,
+            scope="file",
+            actions=["Trace dependencies before editing this file."] if risk != "low" else [],
+            meta={"tool": "analyze_impact", "latency_ms": elapsed_ms(start)}
+        ))
+
+    # Keep existing symbol behavior unchanged
+    params = {"symbol": symbol}; params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
     res = await rpc.call("analyze_impact", params)
     
-    root = target_root(workspace)
     translator = PathTranslator(root)
     translated_res = translator.translate_object_paths(res)
     
@@ -183,11 +341,140 @@ async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str |
 @mcp.tool()
 async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     """Trace dependencies for a given symbol up to a certain depth."""
-    start = perf_counter(); bounded_depth = max(1, min(int(depth), 8)); params = {"symbol": symbol, "depth": bounded_depth}; params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
+    start = perf_counter()
+    bounded_depth = max(1, min(int(depth), 8))
+    root = target_root(workspace)
+    
+    file_path = detect_file_path(symbol, root)
+    if file_path is not None:
+        if not os.path.exists(file_path) or not os.path.isfile(file_path):
+            return format_json(response_envelope(
+                f"Error: File path not found: {symbol}",
+                {
+                    "error": f"File path not found: {symbol}",
+                    "status": "error"
+                },
+                risk="low",
+                confidence=1.0,
+                scope="file",
+                meta={"tool": "trace_dependencies", "latency_ms": elapsed_ms(start), "requested_depth": depth, "bounded_depth": bounded_depth}
+            ))
+            
+        translator = PathTranslator(root)
+        container_path = translator.to_container(file_path)
+        inspect_params = {"path": container_path}
+        inspect_params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
+        
+        inspect_res = await rpc.call("inspect_file", inspect_params)
+        inspect_res = translator.translate_object_paths(inspect_res)
+        symbols = inspect_res.get("symbols", [])
+        
+        if not symbols:
+            return format_json(response_envelope(
+                f"Warning: No symbols found in file: {symbol}",
+                {
+                    "input_type": "file",
+                    "normalized_path": translator.translate_object_paths(container_path),
+                    "file_level_dependency_summary": {
+                        "symbols_analyzed": [],
+                        "total_dependencies": 0
+                    },
+                    "per_symbol_dependency_traces": {},
+                    "union_dependencies": [],
+                    "warnings": [f"No symbols were indexed or found in {symbol}."]
+                },
+                risk="low",
+                confidence=1.0,
+                scope="file",
+                meta={"tool": "trace_dependencies", "latency_ms": elapsed_ms(start), "requested_depth": depth, "bounded_depth": bounded_depth}
+            ))
+            
+        # Determine module path and separator
+        ext = os.path.splitext(file_path)[1].lower()
+        separator = "." if ext == ".py" else "::"
+        
+        # Build module path M
+        normalized_abs = file_path
+        if normalized_abs.startswith("/"):
+            normalized_abs = normalized_abs[1:]
+        elif len(normalized_abs) > 1 and normalized_abs[1] == ":":
+            normalized_abs = normalized_abs[2:]
+            if normalized_abs.startswith("/") or normalized_abs.startswith("\\"):
+                normalized_abs = normalized_abs[1:]
+                
+        module_path = normalized_abs.replace("/", separator).replace("\\", separator)
+        if ext:
+            module_path = module_path[:-len(ext)]
+            
+        symbols_to_analyze = []
+        prefix = module_path + separator
+        for sym_id in symbols:
+            if sym_id.startswith(prefix):
+                remainder = sym_id[len(prefix):]
+                if separator not in remainder:
+                    symbols_to_analyze.append((sym_id, remainder))
+            elif sym_id == module_path:
+                simple_name = sym_id.split(separator)[-1]
+                symbols_to_analyze.append((sym_id, simple_name))
+                
+        if not symbols_to_analyze:
+            for sym_id in symbols:
+                simple_name = sym_id.split(separator)[-1]
+                symbols_to_analyze.append((sym_id, simple_name))
+                
+        union_dependencies = set()
+        per_symbol_dependency_traces = {}
+        symbols_analyzed = []
+        warnings = []
+        
+        for qualified_id, simple_name in symbols_to_analyze:
+            sym_deps = set()
+            for sym in [qualified_id, simple_name]:
+                if not sym:
+                    continue
+                sym_params = {"symbol": sym, "depth": bounded_depth}
+                sym_params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
+                sym_res = await rpc.call("query_symbol_graph", sym_params)
+                sym_res = translator.translate_object_paths(sym_res)
+                
+                graph_nodes = sym_res.get("graph", [])
+                for node in graph_nodes:
+                    sym_deps.add(node)
+                    union_dependencies.add(node)
+            
+            per_symbol_dependency_traces[simple_name] = sorted(list(sym_deps))
+            if len(sym_deps) == 0:
+                warnings.append(f"Symbol '{simple_name}' could not be traced (0 dependencies).")
+            symbols_analyzed.append(simple_name)
+            
+        data = {
+            "input_type": "file",
+            "normalized_path": translator.translate_object_paths(container_path),
+            "file_level_dependency_summary": {
+                "symbols_analyzed": symbols_analyzed,
+                "total_dependencies": len(union_dependencies)
+            },
+            "per_symbol_dependency_traces": per_symbol_dependency_traces,
+            "union_dependencies": sorted(list(union_dependencies)),
+            "warnings": warnings
+        }
+        
+        graph_count = len(union_dependencies)
+        return format_json(response_envelope(
+            f"Traced dependencies for file {symbol} to depth {bounded_depth}: {graph_count} union nodes returned.",
+            data,
+            risk="medium" if graph_count >= 25 else "low",
+            confidence=0.9,
+            scope="file",
+            actions=["Depth was bounded to protect the hot query path."] if bounded_depth != depth else [],
+            meta={"tool": "trace_dependencies", "latency_ms": elapsed_ms(start), "requested_depth": depth, "bounded_depth": bounded_depth}
+        ))
+
+    # Keep existing symbol behavior unchanged
+    translator = PathTranslator(root)
+    params = {"symbol": symbol, "depth": bounded_depth}; params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
     res = await rpc.call("query_symbol_graph", params)
     
-    root = target_root(workspace)
-    translator = PathTranslator(root)
     translated_res = translator.translate_object_paths(res)
     
     graph_count = count_field(translated_res, "graph")
