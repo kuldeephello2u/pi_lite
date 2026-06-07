@@ -236,14 +236,17 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
             None,
         ),
         "record_outcome" => {
-            if let Err(e) = log_agent_outcome(&state, &req).await {
-                (None, Some(format!("Failed to record outcome: {}", e)))
-            } else {
-                (
-                    Some(serde_json::json!({"status": "ok", "message": "Outcome recorded"})),
-                    None,
-                )
-            }
+            let state_c = state.clone();
+            let params = req.params.clone();
+            tokio::spawn(async move {
+                if let Err(e) = log_agent_outcome(state_c, params).await {
+                    tracing::error!("Failed to record agent outcome in background: {}", e);
+                }
+            });
+            (
+                Some(serde_json::json!({"status": "ok", "message": "Outcome recorded"})),
+                None,
+            )
         }
         "export_status" => {
             let target = req.params["target"]
@@ -305,87 +308,106 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
         }
     }
 
-    let _ = log_mcp_call(&state, &req, &response, elapsed_ms).await;
+    let state_c = state.clone();
+    let method = req.method.clone();
+    let params = req.params.clone();
+    let res_status = response.status.clone();
+    let res_result = response.result.clone();
+    tokio::spawn(async move {
+        if let Err(e) = log_mcp_call(state_c, method, params, res_status, res_result, elapsed_ms).await {
+            tracing::error!("Failed to log MCP call: {}", e);
+        }
+    });
 
     response
 }
 
 async fn log_mcp_call(
-    state: &Arc<ServerState>,
-    req: &Request,
-    res: &Response,
+    state: Arc<ServerState>,
+    method: String,
+    params: serde_json::Value,
+    res_status: String,
+    res_result: serde_json::Value,
     latency_ms: f64,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let telemetry_dir = state.telemetry.get_telemetry_path(&state.data_dir);
-    let _ = std::fs::create_dir_all(&telemetry_dir);
-    let log_path = telemetry_dir.join("mcp_tools.jsonl");
+    let telemetry = state.telemetry.clone();
+    let data_dir = state.data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let telemetry_dir = telemetry.get_telemetry_path(&data_dir);
+        let _ = std::fs::create_dir_all(&telemetry_dir);
+        let log_path = telemetry_dir.join("mcp_tools.jsonl");
 
-    let mut log_entry = serde_json::json!({
-        "timestamp": chrono::Utc::now().to_rfc3339(),
-        "context": state.telemetry,
-        "tool": req.method,
-        "latency_ms": latency_ms,
-        "success": res.status == "ok",
-        "result_size_bytes": serde_json::to_vec(&res.result).unwrap_or_default().len()
-    });
+        let mut log_entry = serde_json::json!({
+            "timestamp": chrono::Utc::now().to_rfc3339(),
+            "context": telemetry,
+            "tool": method,
+            "latency_ms": latency_ms,
+            "success": res_status == "ok",
+            "result_size_bytes": serde_json::to_vec(&res_result).unwrap_or_default().len()
+        });
 
-    if let Some(obj) = log_entry.as_object_mut() {
-        for field in &["agent", "task_id", "session_id", "workspace", "intent"] {
-            if let Some(val) = req.params.get(*field) {
-                obj.insert(field.to_string(), val.clone());
+        if let Some(obj) = log_entry.as_object_mut() {
+            for field in &["agent", "task_id", "session_id", "workspace", "intent"] {
+                if let Some(val) = params.get(*field) {
+                    obj.insert(field.to_string(), val.clone());
+                }
+            }
+            if let Some(cached) = res_result.get("cached") {
+                obj.insert("cached".to_string(), cached.clone());
             }
         }
-        if let Some(cached) = res.result.get("cached") {
-            obj.insert("cached".to_string(), cached.clone());
-        }
-    }
 
-    use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_path)?;
-    writeln!(file, "{}", serde_json::to_string(&log_entry)?)?;
-    Ok(())
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_path)?;
+        writeln!(file, "{}", serde_json::to_string(&log_entry)?)?;
+        Ok(())
+    }).await?
 }
 
 async fn log_agent_outcome(
-    state: &Arc<ServerState>,
-    req: &Request,
+    state: Arc<ServerState>,
+    params: serde_json::Value,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let telemetry_dir = state.telemetry.get_telemetry_path(&state.data_dir);
-    let _ = std::fs::create_dir_all(&telemetry_dir);
-    let log_path = telemetry_dir.join("agent_outcomes.jsonl");
+    let telemetry = state.telemetry.clone();
+    let data_dir = state.data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let telemetry_dir = telemetry.get_telemetry_path(&data_dir);
+        let _ = std::fs::create_dir_all(&telemetry_dir);
+        let log_path = telemetry_dir.join("agent_outcomes.jsonl");
 
-    let mut log_entry = serde_json::json!({
-        "timestamp": chrono::Utc::now().to_rfc3339(),
-        "context": state.telemetry,
-        "event": req.params.get("event").and_then(|v| v.as_str()).unwrap_or("unknown"),
-    });
+        let mut log_entry = serde_json::json!({
+            "timestamp": chrono::Utc::now().to_rfc3339(),
+            "context": telemetry,
+            "event": params.get("event").and_then(|v| v.as_str()).unwrap_or("unknown"),
+        });
 
-    if let Some(obj) = log_entry.as_object_mut() {
-        for field in &[
-            "agent",
-            "task_id",
-            "session_id",
-            "workspace",
-            "intent",
-            "tool",
-            "success",
-        ] {
-            if let Some(val) = req.params.get(*field) {
-                obj.insert(field.to_string(), val.clone());
+        if let Some(obj) = log_entry.as_object_mut() {
+            for field in &[
+                "agent",
+                "task_id",
+                "session_id",
+                "workspace",
+                "intent",
+                "tool",
+                "success",
+            ] {
+                if let Some(val) = params.get(*field) {
+                    obj.insert(field.to_string(), val.clone());
+                }
             }
         }
-    }
 
-    use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_path)?;
-    writeln!(file, "{}", serde_json::to_string(&log_entry)?)?;
-    Ok(())
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_path)?;
+        writeln!(file, "{}", serde_json::to_string(&log_entry)?)?;
+        Ok(())
+    }).await?
 }
 
 fn write_atomic(path: &std::path::Path, data: &str) -> std::io::Result<()> {

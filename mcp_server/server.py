@@ -422,29 +422,45 @@ async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigrav
                 simple_name = sym_id.split(separator)[-1]
                 symbols_to_analyze.append((sym_id, simple_name))
                 
+        import asyncio
         union_dependencies = set()
         per_symbol_dependency_traces = {}
         symbols_analyzed = []
         warnings = []
         
-        for qualified_id, simple_name in symbols_to_analyze:
+        sem = asyncio.Semaphore(10)
+        
+        async def analyze_single_symbol(qualified_id: str, simple_name: str) -> tuple[str, list[str], list[str]]:
             sym_deps = set()
-            for sym in [qualified_id, simple_name]:
-                if not sym:
-                    continue
-                sym_params = {"symbol": sym, "depth": bounded_depth}
-                sym_params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
-                sym_res = await rpc.call("query_symbol_graph", sym_params)
-                sym_res = translator.translate_object_paths(sym_res)
-                
-                graph_nodes = sym_res.get("graph", [])
-                for node in graph_nodes:
-                    sym_deps.add(node)
-                    union_dependencies.add(node)
+            local_warnings = []
+            async with sem:
+                for sym in [qualified_id, simple_name]:
+                    if not sym:
+                        continue
+                    sym_params = {"symbol": sym, "depth": bounded_depth}
+                    sym_params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
+                    try:
+                        sym_res = await rpc.call("query_symbol_graph", sym_params)
+                        sym_res = translator.translate_object_paths(sym_res)
+                        graph_nodes = sym_res.get("graph", [])
+                        for node in graph_nodes:
+                            sym_deps.add(node)
+                    except Exception as e:
+                        local_warnings.append(f"Failed to trace symbol '{simple_name}' (via '{sym}'): {e}")
             
-            per_symbol_dependency_traces[simple_name] = sorted(list(sym_deps))
-            if len(sym_deps) == 0:
-                warnings.append(f"Symbol '{simple_name}' could not be traced (0 dependencies).")
+            deps_list = sorted(list(sym_deps))
+            if not deps_list and not local_warnings:
+                local_warnings.append(f"Symbol '{simple_name}' could not be traced (0 dependencies).")
+            return simple_name, deps_list, local_warnings
+
+        tasks = [analyze_single_symbol(q_id, s_name) for q_id, s_name in symbols_to_analyze]
+        results = await asyncio.gather(*tasks)
+        
+        for simple_name, deps_list, local_warnings in results:
+            per_symbol_dependency_traces[simple_name] = deps_list
+            for dep in deps_list:
+                union_dependencies.add(dep)
+            warnings.extend(local_warnings)
             symbols_analyzed.append(simple_name)
             
         data = {

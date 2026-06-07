@@ -82,10 +82,7 @@ class RpcClient:
             logger.error(f"Failed to connect to RPC after retries: {last_error}")
             raise self._offline_error(last_error)
 
-    async def call(self, method: str, params: dict = None, timeout: float = 10.0) -> Any:
-        if not self._connected:
-            await self.connect()
-
+    async def _call_inner(self, method: str, params: dict = None, timeout: float = 10.0) -> Any:
         async with self._lock:
             if not self._connected or not self.writer:
                 raise self._offline_error()
@@ -119,10 +116,71 @@ class RpcClient:
             return response.get("result")
         except asyncio.TimeoutError as e:
             self._futures.pop(req_id, None)
-            raise RuntimeError(f"Pi Lite substrate timed out during {method}. {OFFLINE_GUIDANCE}") from e
+            raise e
         except Exception:
             self._futures.pop(req_id, None)
             raise
+
+    async def call(self, method: str, params: dict = None, timeout: float = 10.0) -> Any:
+        max_attempts = 3
+        backoff = 0.2
+        last_error = None
+
+        for attempt in range(1, max_attempts + 1):
+            try:
+                if not self._connected:
+                    await self.connect()
+
+                return await self._call_inner(method, params, timeout=timeout)
+
+            except Exception as e:
+                last_error = e
+                # Do not retry on substrate logical errors
+                if isinstance(e, RuntimeError) and "Substrate error" in str(e):
+                    raise e
+
+                # Reset connection state on socket failure, EOF, or timeout
+                self._connected = False
+                if self.writer:
+                    try:
+                        self.writer.close()
+                    except Exception:
+                        pass
+                    self.writer = None
+                self.reader = None
+
+                if attempt == max_attempts:
+                    break
+
+                sleep_time = backoff * (2 ** (attempt - 1))
+                logger.warning(
+                    f"Pi Lite call '{method}' failed (attempt {attempt}/{max_attempts}): {e}. "
+                    f"Retrying in {sleep_time:.2f}s..."
+                )
+                await asyncio.sleep(sleep_time)
+
+        # Classify the error using a lightweight heartbeat ping if the failed method wasn't heartbeat itself
+        connected_successfully = False
+        if method != "heartbeat":
+            try:
+                # Fast heartbeat check
+                await asyncio.wait_for(self.connect(), timeout=2.0)
+                connected_successfully = True
+                await self._call_inner("heartbeat", {}, timeout=1.0)
+            except Exception:
+                pass
+
+        if not connected_successfully:
+            raise RuntimeError(
+                f"Pi Lite substrate is offline or unreachable. "
+                f"Last error: {last_error}. {OFFLINE_GUIDANCE}"
+            )
+        else:
+            raise RuntimeError(
+                f"Pi Lite substrate is busy or locked. "
+                f"Last error: {last_error}. The substrate is running but did not respond within {timeout}s."
+            )
+
 
     async def close(self):
         async with self._lock:
