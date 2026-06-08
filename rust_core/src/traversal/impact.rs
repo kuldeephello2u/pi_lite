@@ -128,4 +128,85 @@ impl GraphEngine {
         self.telemetry.query.analyze_impact_total_ms += sw.elapsed_ms();
         result
     }
+
+    pub fn analyze_file_impact_deterministic(
+        &mut self,
+        file_path: &str,
+        max_depth: Option<u32>,
+    ) -> serde_json::Value {
+        let file_key = Self::canonical_file_key(std::path::Path::new(file_path));
+        let symbol_ids = self
+            .file_symbols
+            .get(&file_key)
+            .cloned()
+            .unwrap_or_default();
+
+        let depth = max_depth.unwrap_or(5);
+        let mut all_impacted_nodes = std::collections::HashMap::new();
+        let mut per_symbol_summary = std::collections::BTreeMap::new();
+        let mut warnings = Vec::new();
+
+        if symbol_ids.is_empty() {
+            warnings.push(format!("No symbols were indexed or found in {}", file_path));
+        }
+
+        for sym_id in &symbol_ids {
+            let res = self.analyze_impact_deterministic(sym_id, depth);
+            if res.impacted_nodes.is_empty() {
+                warnings.push(format!("Symbol '{}' could not be traced (0 downstream impact).", sym_id));
+            }
+            let impacted_count = res.impacted_nodes.len();
+            for node in res.impacted_nodes {
+                let key = (node.symbol.clone(), node.file_path.clone());
+                all_impacted_nodes
+                    .entry(key)
+                    .and_modify(|existing: &mut ImpactNode| {
+                        if node.distance < existing.distance {
+                            existing.distance = node.distance;
+                        }
+                        if node.weight > existing.weight {
+                            existing.weight = node.weight;
+                        }
+                    })
+                    .or_insert(node);
+            }
+            per_symbol_summary.insert(
+                sym_id.clone(),
+                serde_json::json!({
+                    "qualified_id": sym_id,
+                    "impacted_count": impacted_count,
+                    "risk_score": res.risk_score
+                }),
+            );
+        }
+
+        let mut union_impacted_nodes: Vec<ImpactNode> = all_impacted_nodes.into_values().collect();
+        union_impacted_nodes.sort_by(|a, b| {
+            a.distance
+                .cmp(&b.distance)
+                .then_with(|| a.symbol.cmp(&b.symbol))
+                .then_with(|| a.file_path.cmp(&b.file_path))
+        });
+
+        let direct_count = union_impacted_nodes
+            .iter()
+            .filter(|node| node.distance == 1)
+            .count() as f32;
+        let transitive_count = union_impacted_nodes
+            .iter()
+            .filter(|node| node.distance > 1)
+            .count() as f32;
+        let aggregate_risk_score = ((direct_count * 0.15) + (transitive_count * 0.05)).min(1.0);
+
+        serde_json::json!({
+            "file": file_path,
+            "file_key": file_key,
+            "aggregate_risk_score": aggregate_risk_score,
+            "impacted_nodes": union_impacted_nodes,
+            "per_symbol_summary": per_symbol_summary,
+            "symbols": symbol_ids,
+            "warnings": warnings
+        })
+    }
 }
+

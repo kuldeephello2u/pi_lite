@@ -76,4 +76,54 @@ impl GraphEngine {
     pub fn get_dependents(&self, symbol_id: &str) -> Vec<String> {
         self.get_neighbors(symbol_id, EdgeKind::Call, Direction::Incoming)
     }
+
+    pub fn trace_file_dependencies_readonly(
+        &self,
+        file_path: &str,
+        max_depth: Option<u32>,
+    ) -> serde_json::Value {
+        let file_key = Self::canonical_file_key(std::path::Path::new(file_path));
+        let symbol_ids = self
+            .file_symbols
+            .get(&file_key)
+            .cloned()
+            .unwrap_or_default();
+
+        let depth = max_depth.unwrap_or(3);
+        let mut budget = crate::query::query_budget::QueryBudget::default();
+        budget.max_depth = depth;
+
+        let mut per_symbol_dependency_traces = std::collections::BTreeMap::new();
+        let mut union_dependencies = std::collections::BTreeSet::new();
+        let mut warnings = Vec::new();
+
+        if symbol_ids.is_empty() {
+            warnings.push(format!("No symbols were indexed or found in {}", file_path));
+        }
+
+        for sym_id in &symbol_ids {
+            let trace = self.get_trace_readonly(sym_id.clone(), &budget);
+            if trace.is_empty() {
+                warnings.push(format!("Symbol '{}' could not be traced (0 dependencies).", sym_id));
+            }
+            let mut sorted_trace = trace.clone();
+            sorted_trace.sort();
+            for dep in &trace {
+                union_dependencies.insert(dep.clone());
+            }
+            per_symbol_dependency_traces.insert(sym_id.clone(), sorted_trace);
+        }
+
+        let union_list: Vec<String> = union_dependencies.into_iter().collect();
+
+        serde_json::json!({
+            "file": file_path,
+            "file_key": file_key,
+            "symbols_analyzed": symbol_ids,
+            "per_symbol_dependency_traces": per_symbol_dependency_traces,
+            "union_dependencies": union_list,
+            "warnings": warnings
+        })
+    }
 }
+

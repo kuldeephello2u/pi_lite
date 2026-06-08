@@ -60,7 +60,15 @@ async def test_analyze_impact_file_no_symbols():
     with patch("mcp_server.server.os.path.exists", return_value=True), \
          patch("mcp_server.server.os.path.isfile", return_value=True), \
          patch("mcp_server.server.rpc.call", new_callable=AsyncMock) as mock_call:
-        mock_call.return_value = {"file": "empty.py", "symbols": []}
+        mock_call.return_value = {
+            "file": "empty.py",
+            "file_key": "empty.py",
+            "symbols": [],
+            "aggregate_risk_score": 0.0,
+            "impacted_nodes": [],
+            "per_symbol_summary": {},
+            "warnings": ["No symbols were indexed or found in empty.py."]
+        }
         res = await analyze_impact("empty.py")
         assert "Warning: No symbols found" in res
 
@@ -72,6 +80,7 @@ async def test_analyze_impact_file_with_symbols():
          patch("mcp_server.server.rpc.call", new_callable=AsyncMock) as mock_call:
         
         mock_call.side_effect = [
+            RuntimeError("Unknown method"),
             {"file": "dummy.py", "symbols": ["dummy.my_func"]},
             {"symbol_id": "dummy.my_func", "risk_score": 0.15, "impacted_nodes": [{"symbol": "other_func", "distance": 1}]},
             {"symbol_id": "my_func", "risk_score": 0.15, "impacted_nodes": [{"symbol": "other_func", "distance": 1}]}
@@ -89,6 +98,7 @@ async def test_trace_dependencies_file_with_symbols():
          patch("mcp_server.server.rpc.call", new_callable=AsyncMock) as mock_call:
         
         mock_call.side_effect = [
+            RuntimeError("Unknown method"),
             {"file": "dummy.py", "symbols": ["dummy.my_func"]},
             {"graph": ["dep_q"], "symbol": "dummy.my_func"},
             {"graph": ["dep_s"], "symbol": "my_func"}
@@ -328,3 +338,103 @@ async def test_suggest_verification_plan_chart_semantics():
     assert "chart" in res["data"]["detected_categories"]
     assert any("FLT-SEMANTICS" in x["check"] for x in res["data"]["manual_checks"])
     assert any("fltSemanticsCount" in x["check"] for x in res["data"]["manual_checks"])
+
+
+@pytest.mark.asyncio
+async def test_trace_file_dependencies_native_success():
+    with patch("mcp_server.server.os.path.exists", return_value=True), \
+         patch("mcp_server.server.os.path.isfile", return_value=True), \
+         patch("mcp_server.server.rpc.call", new_callable=AsyncMock) as mock_call:
+        
+        mock_call.return_value = {
+            "file": "dummy.py",
+            "file_key": "dummy.py",
+            "symbols_analyzed": ["dummy.my_func"],
+            "per_symbol_dependency_traces": {
+                "dummy.my_func": ["dep.a"]
+            },
+            "union_dependencies": ["dep.a"],
+            "warnings": []
+        }
+        
+        res_str = await trace_dependencies("dummy.py", 3)
+        import json
+        res = json.loads(res_str)
+        assert "summary" in res
+        data = res["data"]
+        assert data["per_symbol_dependency_traces"] == {"my_func": ["dep.a"]}
+        assert data["union_dependencies"] == ["dep.a"]
+        mock_call.assert_called_once()
+        args, kwargs = mock_call.call_args
+        assert args[0] == "trace_file_dependencies"
+
+@pytest.mark.asyncio
+async def test_trace_file_dependencies_native_fallback():
+    with patch("mcp_server.server.os.path.exists", return_value=True), \
+         patch("mcp_server.server.os.path.isfile", return_value=True), \
+         patch("mcp_server.server.rpc.call", new_callable=AsyncMock) as mock_call:
+        
+        mock_call.side_effect = [
+            RuntimeError("Unknown method"),
+            {"file": "dummy.py", "symbols": ["dummy.my_func"]},
+            {"graph": ["dep_q"], "symbol": "dummy.my_func"},
+            {"graph": ["dep_s"], "symbol": "my_func"}
+        ]
+        
+        res_str = await trace_dependencies("dummy.py", 3)
+        import json
+        res = json.loads(res_str)
+        assert "summary" in res
+        data = res["data"]
+        assert data["per_symbol_dependency_traces"] == {"my_func": ["dep_q", "dep_s"]}
+        assert mock_call.call_count == 4
+
+@pytest.mark.asyncio
+async def test_analyze_file_impact_native_success():
+    with patch("mcp_server.server.os.path.exists", return_value=True), \
+         patch("mcp_server.server.os.path.isfile", return_value=True), \
+         patch("mcp_server.server.rpc.call", new_callable=AsyncMock) as mock_call:
+        
+        mock_call.return_value = {
+            "file": "dummy.py",
+            "file_key": "dummy.py",
+            "aggregate_risk_score": 0.15,
+            "impacted_nodes": [{"symbol": "other_func", "file_path": "other.py", "distance": 1, "weight": 1.0}],
+            "per_symbol_summary": {
+                "dummy.my_func": {"qualified_id": "dummy.my_func", "impacted_count": 1, "risk_score": 0.15}
+            },
+            "symbols": ["dummy.my_func"],
+            "warnings": []
+        }
+        
+        res_str = await analyze_impact("dummy.py")
+        import json
+        res = json.loads(res_str)
+        assert "summary" in res
+        data = res["data"]
+        assert data["per_symbol_summary"] == {"my_func": {"qualified_id": "dummy.my_func", "impacted_count": 1, "risk_score": 0.15}}
+        assert data["aggregate_risk_score"] == 0.15
+        mock_call.assert_called_once()
+        args, kwargs = mock_call.call_args
+        assert args[0] == "analyze_file_impact"
+
+@pytest.mark.asyncio
+async def test_analyze_file_impact_native_fallback():
+    with patch("mcp_server.server.os.path.exists", return_value=True), \
+         patch("mcp_server.server.os.path.isfile", return_value=True), \
+         patch("mcp_server.server.rpc.call", new_callable=AsyncMock) as mock_call:
+        
+        mock_call.side_effect = [
+            RuntimeError("Unknown method"),
+            {"file": "dummy.py", "symbols": ["dummy.my_func"]},
+            {"symbol_id": "dummy.my_func", "risk_score": 0.15, "impacted_nodes": [{"symbol": "other_func", "distance": 1}]},
+            {"symbol_id": "my_func", "risk_score": 0.15, "impacted_nodes": [{"symbol": "other_func", "distance": 1}]}
+        ]
+        
+        res_str = await analyze_impact("dummy.py")
+        import json
+        res = json.loads(res_str)
+        assert "summary" in res
+        data = res["data"]
+        assert data["per_symbol_summary"] == {"my_func": {"qualified_id": "dummy.my_func", "impacted_count": 1, "risk_score": 0.15}}
+        assert mock_call.call_count == 4

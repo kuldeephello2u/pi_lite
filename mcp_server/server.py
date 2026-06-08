@@ -59,6 +59,7 @@ def count_field(value: Any, key: str) -> int:
         if isinstance(item, dict): return len(item)
     return 0
 
+
 def stats_number(stats: Any, *keys: str) -> int:
     if not isinstance(stats, dict): return 0
     for key in keys:
@@ -184,6 +185,89 @@ async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str |
             
         translator = PathTranslator(root)
         container_path = translator.to_container(file_path)
+
+        try:
+            params = {"file_path": container_path}
+            params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
+            res = await rpc.call("analyze_file_impact", params)
+            if not isinstance(res, dict) or "impacted_nodes" not in res:
+                raise RuntimeError("Invalid response structure or method not supported")
+            res = translator.translate_object_paths(res)
+
+            ext = os.path.splitext(file_path)[1].lower()
+            separator = "." if ext == ".py" else "::"
+            normalized_abs = file_path
+            if normalized_abs.startswith("/"):
+                normalized_abs = normalized_abs[1:]
+            elif len(normalized_abs) > 1 and normalized_abs[1] == ":":
+                normalized_abs = normalized_abs[2:]
+                if normalized_abs.startswith("/") or normalized_abs.startswith("\\"):
+                    normalized_abs = normalized_abs[1:]
+            module_path = normalized_abs.replace("/", separator).replace("\\", separator)
+            if ext:
+                module_path = module_path[:-len(ext)]
+
+            raw_summary = res.get("per_symbol_summary", {})
+            mapped_summary = {}
+            for q_id, s_data in raw_summary.items():
+                if q_id.startswith(module_path + separator):
+                    simple = q_id[len(module_path + separator):]
+                elif q_id == module_path:
+                    simple = q_id.split(separator)[-1]
+                else:
+                    simple = q_id.split(separator)[-1]
+                mapped_summary[simple] = s_data
+
+            symbols_analyzed = sorted(list(mapped_summary.keys()))
+            all_impacted_nodes = res.get("impacted_nodes", [])
+
+            if not symbols_analyzed:
+                return format_json(response_envelope(
+                    f"Warning: No symbols found in file: {symbol}",
+                    {
+                        "input_type": "file",
+                        "normalized_path": translator.translate_object_paths(container_path),
+                        "symbols_analyzed": [],
+                        "aggregate_risk_score": 0.0,
+                        "impacted_nodes": [],
+                        "per_symbol_summary": {},
+                        "warnings": [f"No symbols were indexed or found in {symbol}."]
+                    },
+                    risk="low",
+                    confidence=1.0,
+                    scope="file",
+                    meta={"tool": "analyze_impact", "latency_ms": elapsed_ms(start)}
+                ))
+
+            risk = "high" if len(all_impacted_nodes) >= 25 else "medium" if len(all_impacted_nodes) >= 8 else "low"
+
+            from mcp_server.business_logic_registry import BusinessLogicRegistry
+            registry = BusinessLogicRegistry(root)
+            affected = registry.get_affected_concepts_for_symbol_impact({"impacted_nodes": all_impacted_nodes})
+
+            data = {
+                "input_type": "file",
+                "normalized_path": translator.translate_object_paths(container_path),
+                "symbols_analyzed": symbols_analyzed,
+                "aggregate_risk_score": res.get("aggregate_risk_score", 0.0),
+                "impacted_nodes": all_impacted_nodes,
+                "per_symbol_summary": mapped_summary,
+                "warnings": res.get("warnings", []),
+                "affected_business_concepts": affected
+            }
+
+            return format_json(response_envelope(
+                f"File impact analysis for {symbol}: {len(all_impacted_nodes)} unique impacted graph objects.",
+                data,
+                risk=risk,
+                confidence=0.9,
+                scope="file",
+                actions=["Trace dependencies before editing this file."] if risk != "low" else [],
+                meta={"tool": "analyze_impact", "latency_ms": elapsed_ms(start)}
+            ))
+        except Exception as e:
+            logger.warning(f"Native analyze_file_impact failed, falling back: {e}")
+
         inspect_params = {"path": container_path}
         inspect_params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
         
@@ -362,6 +446,87 @@ async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigrav
             
         translator = PathTranslator(root)
         container_path = translator.to_container(file_path)
+
+        try:
+            params = {"file_path": container_path, "max_depth": bounded_depth}
+            params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
+            res = await rpc.call("trace_file_dependencies", params)
+            if not isinstance(res, dict) or "union_dependencies" not in res:
+                raise RuntimeError("Invalid response structure or method not supported")
+            res = translator.translate_object_paths(res)
+
+            ext = os.path.splitext(file_path)[1].lower()
+            separator = "." if ext == ".py" else "::"
+            normalized_abs = file_path
+            if normalized_abs.startswith("/"):
+                normalized_abs = normalized_abs[1:]
+            elif len(normalized_abs) > 1 and normalized_abs[1] == ":":
+                normalized_abs = normalized_abs[2:]
+                if normalized_abs.startswith("/") or normalized_abs.startswith("\\"):
+                    normalized_abs = normalized_abs[1:]
+            module_path = normalized_abs.replace("/", separator).replace("\\", separator)
+            if ext:
+                module_path = module_path[:-len(ext)]
+
+            raw_traces = res.get("per_symbol_dependency_traces", {})
+            mapped_traces = {}
+            for q_id, deps in raw_traces.items():
+                if q_id.startswith(module_path + separator):
+                    simple = q_id[len(module_path + separator):]
+                elif q_id == module_path:
+                    simple = q_id.split(separator)[-1]
+                else:
+                    simple = q_id.split(separator)[-1]
+                mapped_traces[simple] = deps
+
+            symbols_analyzed = sorted(list(mapped_traces.keys()))
+            union_deps = res.get("union_dependencies", [])
+
+            if not symbols_analyzed:
+                return format_json(response_envelope(
+                    f"Warning: No symbols found in file: {symbol}",
+                    {
+                        "input_type": "file",
+                        "normalized_path": translator.translate_object_paths(container_path),
+                        "file_level_dependency_summary": {
+                            "symbols_analyzed": [],
+                            "total_dependencies": 0
+                        },
+                        "per_symbol_dependency_traces": {},
+                        "union_dependencies": [],
+                        "warnings": [f"No symbols were indexed or found in {symbol}."]
+                    },
+                    risk="low",
+                    confidence=1.0,
+                    scope="file",
+                    meta={"tool": "trace_dependencies", "latency_ms": elapsed_ms(start), "requested_depth": depth, "bounded_depth": bounded_depth}
+                ))
+
+            data = {
+                "input_type": "file",
+                "normalized_path": translator.translate_object_paths(container_path),
+                "file_level_dependency_summary": {
+                    "symbols_analyzed": symbols_analyzed,
+                    "total_dependencies": len(union_deps)
+                },
+                "per_symbol_dependency_traces": mapped_traces,
+                "union_dependencies": union_deps,
+                "warnings": res.get("warnings", [])
+            }
+
+            graph_count = len(union_deps)
+            return format_json(response_envelope(
+                f"Traced dependencies for file {symbol} to depth {bounded_depth}: {graph_count} union nodes returned.",
+                data,
+                risk="medium" if graph_count >= 25 else "low",
+                confidence=0.9,
+                scope="file",
+                actions=["Depth was bounded to protect the hot query path."] if bounded_depth != depth else [],
+                meta={"tool": "trace_dependencies", "latency_ms": elapsed_ms(start), "requested_depth": depth, "bounded_depth": bounded_depth}
+            ))
+        except Exception as e:
+            logger.warning(f"Native trace_file_dependencies failed, falling back: {e}")
+
         inspect_params = {"path": container_path}
         inspect_params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
         

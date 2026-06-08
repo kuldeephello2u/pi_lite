@@ -114,6 +114,20 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
                 None,
             )
         }
+        "trace_file_dependencies" => {
+            let file_path = req.params["file_path"]
+                .as_str()
+                .or_else(|| req.params["path"].as_str())
+                .unwrap_or("");
+            let max_depth = req.params["max_depth"]
+                .as_u64()
+                .or_else(|| req.params["depth"].as_u64())
+                .map(|d| d as u32);
+            let engine = state.engine.read().await;
+            let res = engine.trace_file_dependencies_readonly(file_path, max_depth);
+            graph_version = engine.graph_version;
+            (Some(res), None)
+        }
         "analyze_impact" => {
             let symbol = req.params["symbol"].as_str().unwrap_or("");
             let mut engine = state.engine.write().await;
@@ -123,6 +137,20 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
                 Some(serde_json::to_value(res).unwrap_or(serde_json::Value::Null)),
                 None,
             )
+        }
+        "analyze_file_impact" => {
+            let file_path = req.params["file_path"]
+                .as_str()
+                .or_else(|| req.params["path"].as_str())
+                .unwrap_or("");
+            let max_depth = req.params["max_depth"]
+                .as_u64()
+                .or_else(|| req.params["depth"].as_u64())
+                .map(|d| d as u32);
+            let mut engine = state.engine.write().await;
+            let res = engine.analyze_file_impact_deterministic(file_path, max_depth);
+            graph_version = engine.graph_version;
+            (Some(res), None)
         }
         "get_operational_stats" => {
             let engine = state.engine.read().await;
