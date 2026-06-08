@@ -98,3 +98,71 @@ fn test_incremental_invalidation_cleanliness() {
         "Ownership record should be cleared"
     );
 }
+
+#[test]
+fn test_symbol_to_file_rebuild_correctness() {
+    let root = tempdir().unwrap();
+    let data = tempdir().unwrap();
+    let mut engine = GraphEngine::new(root.path().to_path_buf(), data.path().to_path_buf());
+
+    engine.file_symbols.insert("file_a.rs".to_string(), vec!["symbol_a".to_string()]);
+    engine.file_symbols.insert("file_b.rs".to_string(), vec!["symbol_b".to_string()]);
+
+    engine.rebuild_symbol_to_file_index();
+
+    assert_eq!(engine.symbol_to_file.get("symbol_a").unwrap(), "file_a.rs");
+    assert_eq!(engine.symbol_to_file.get("symbol_b").unwrap(), "file_b.rs");
+}
+
+#[test]
+fn test_symbol_to_file_duplicate_determinism() {
+    let root = tempdir().unwrap();
+    let data = tempdir().unwrap();
+    let mut engine = GraphEngine::new(root.path().to_path_buf(), data.path().to_path_buf());
+
+    engine.file_symbols.insert("file_b.rs".to_string(), vec!["symbol_dup".to_string()]);
+    engine.file_symbols.insert("file_a.rs".to_string(), vec!["symbol_dup".to_string()]);
+
+    engine.rebuild_symbol_to_file_index();
+
+    assert_eq!(engine.symbol_to_file.get("symbol_dup").unwrap(), "file_a.rs");
+}
+
+#[test]
+fn test_symbol_to_file_incremental_updates() {
+    let root = tempdir().unwrap();
+    let data = tempdir().unwrap();
+    let mut engine = GraphEngine::new(root.path().to_path_buf(), data.path().to_path_buf());
+
+    let file_path = root.path().join("test_file.rs");
+    let file_path_str = file_path.to_str().unwrap();
+    let file_key = GraphEngine::canonical_file_key(&file_path);
+
+    engine.file_symbols.insert(file_key.clone(), vec!["symbol_x".to_string()]);
+    engine.rebuild_symbol_to_file_index();
+
+    assert_eq!(engine.symbol_to_file.get("symbol_x").unwrap(), &file_key);
+
+    engine.invalidate_file_exact(file_path_str, InvalidationReason::FileChanged);
+
+    assert!(engine.symbol_to_file.get("symbol_x").is_none(), "Mapping must be cleared on file invalidation");
+}
+
+#[test]
+fn test_snapshot_restore_rebuilds_symbol_to_file() {
+    let root = tempdir().unwrap();
+    let data = tempdir().unwrap();
+    let mut engine = GraphEngine::new(root.path().to_path_buf(), data.path().to_path_buf());
+
+    engine.file_symbols.insert("file_z.rs".to_string(), vec!["symbol_z".to_string()]);
+    engine.rebuild_symbol_to_file_index();
+    
+    engine.save_checkpoint().expect("Save checkpoint failed");
+
+    let mut engine2 = GraphEngine::new(root.path().to_path_buf(), data.path().to_path_buf());
+    assert!(engine2.symbol_to_file.get("symbol_z").is_none());
+    
+    engine2.load_checkpoint().expect("Load checkpoint failed");
+    assert_eq!(engine2.symbol_to_file.get("symbol_z").unwrap(), "file_z.rs");
+}
+

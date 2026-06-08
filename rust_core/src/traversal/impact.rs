@@ -19,22 +19,6 @@ pub struct ImpactResult {
 }
 
 impl GraphEngine {
-    fn symbol_file_lookup(&self) -> HashMap<String, String> {
-        let mut pairs = Vec::new();
-        for (file, symbols) in &self.file_symbols {
-            for symbol in symbols {
-                pairs.push((symbol.clone(), file.clone()));
-            }
-        }
-        pairs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-
-        let mut lookup = HashMap::new();
-        for (symbol, file) in pairs {
-            lookup.entry(symbol).or_insert(file);
-        }
-        lookup
-    }
-
     pub fn analyze_impact_deterministic(
         &mut self,
         symbol_id: &str,
@@ -57,7 +41,6 @@ impl GraphEngine {
             return cached;
         }
 
-        let file_lookup = self.symbol_file_lookup();
         let mut impacted_nodes = Vec::new();
         let mut touched_symbols = vec![symbol_id.to_string()];
         let mut visited = HashSet::new();
@@ -85,7 +68,7 @@ impl GraphEngine {
                 touched_symbols.push(dep.clone());
                 impacted_nodes.push(ImpactNode {
                     symbol: dep.clone(),
-                    file_path: file_lookup.get(&dep).cloned(),
+                    file_path: self.symbol_to_file.get(&dep).cloned(),
                     distance: next_distance,
                     weight: 1.0 / next_distance as f32,
                 });

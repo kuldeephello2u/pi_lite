@@ -83,6 +83,7 @@ pub struct GraphEngine {
     pub root: PathBuf,
     pub data_dir: PathBuf,
     pub file_symbols: HashMap<String, Vec<String>>,
+    pub symbol_to_file: HashMap<String, String>,
     pub file_freshness: HashMap<String, FileFreshness>,
     pub adapters: Arc<crate::indexing::parsers::AdapterManager>,
     pub invalidation: InvalidationState,
@@ -154,6 +155,7 @@ impl GraphEngine {
             root,
             data_dir,
             file_symbols: HashMap::new(),
+            symbol_to_file: HashMap::new(),
             file_freshness: HashMap::new(),
             adapters: Arc::new(crate::indexing::parsers::AdapterManager::new()),
             invalidation: InvalidationState::default(),
@@ -329,6 +331,7 @@ impl GraphEngine {
         self.file_freshness.remove(&file_key);
         self.invalidate_dependent_caches(&file_key);
         self.graph_version += 1;
+        self.rebuild_symbol_to_file_index();
     }
 
     fn invalidate_dependent_caches(&mut self, _file_key: &str) {}
@@ -370,5 +373,19 @@ impl GraphEngine {
 
     pub fn get_telemetry_snapshot(&mut self) -> TelemetrySnapshot {
         self.get_telemetry_snapshot_readonly()
+    }
+
+    pub fn rebuild_symbol_to_file_index(&mut self) {
+        self.symbol_to_file.clear();
+        let mut pairs = Vec::new();
+        for (file, symbols) in &self.file_symbols {
+            for symbol in symbols {
+                pairs.push((symbol.clone(), file.clone()));
+            }
+        }
+        pairs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        for (symbol, file) in pairs {
+            self.symbol_to_file.entry(symbol).or_insert(file);
+        }
     }
 }

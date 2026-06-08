@@ -109,6 +109,7 @@ impl GraphEngine {
 
         self.file_symbols.insert(file_key.clone(), owned_symbols);
         self.file_freshness.insert(file_key, freshness);
+        self.rebuild_symbol_to_file_index();
 
         self.telemetry.indexing.indexed_files += 1;
 

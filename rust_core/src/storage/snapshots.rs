@@ -36,6 +36,7 @@ impl GraphEngine {
             bincode::deserialize_from(reader).map_err(|e| e.to_string())?;
 
         self.restore_from_envelope(envelope)?;
+        self.rebuild_symbol_to_file_index();
 
         Ok(())
     }
