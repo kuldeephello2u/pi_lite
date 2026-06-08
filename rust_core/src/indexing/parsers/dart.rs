@@ -76,15 +76,43 @@ fn extract_dart_symbols(src: &str, file: &str) -> Vec<Symbol> {
     let mut symbols = Vec::new();
     let module_path = module_path(file);
     let mut current_class: Option<String> = None;
+    let mut brace_depth = 0i32;
 
     for (line_no, line) in src.lines().enumerate() {
-        let trimmed = strip_line_comment(line).trim().to_string();
+        let comment_stripped = strip_line_comment(line);
+        let trimmed = comment_stripped.trim().to_string();
+        
+        let line_opens = comment_stripped.chars().filter(|&c| c == '{').count() as i32;
+        let line_closes = comment_stripped.chars().filter(|&c| c == '}').count() as i32;
+        
+        let temp_depth = brace_depth - line_closes;
+        let is_top_level = temp_depth <= 0;
+        brace_depth = (brace_depth - line_closes + line_opens).max(0);
+        
+        if is_top_level {
+            current_class = None;
+        }
+
         if trimmed.is_empty()
             || trimmed.starts_with('@')
             || trimmed.starts_with("import ")
             || trimmed.starts_with("part ")
         {
             continue;
+        }
+
+        if is_top_level {
+            if let Some(name) = provider_name(&trimmed) {
+                symbols.push(make_symbol(
+                    &module_path,
+                    &name,
+                    SymbolKind::Struct,
+                    file,
+                    line_no,
+                    None,
+                ));
+                continue;
+            }
         }
 
         if let Some(name) = class_name(&trimmed) {
@@ -141,6 +169,25 @@ fn extract_dart_calls(src: &str, file: &str) -> Vec<Call> {
                 response_expectation: None,
                 dynamic_uncertainty: true,
                 semantic_markers: vec!["dart_text_scan".to_string()],
+                signal_conflict: false,
+                dynamic_risk_level: 0.2,
+            });
+        }
+        for name in find_provider_usages(&trimmed) {
+            calls.push(Call {
+                caller: caller.clone(),
+                caller_file: file.to_string(),
+                callee: CalleeRef::new(None, Some(name), None, None, None),
+                range: line_range(line_no),
+                confidence: 0.72,
+                edge_confidence: 0.72,
+                verification_status: VerificationState::Unresolved,
+                last_verified: 0,
+                reconfirmation_count: 0,
+                caller_schema: None,
+                response_expectation: None,
+                dynamic_uncertainty: true,
+                semantic_markers: vec!["dart_riverpod_scan".to_string()],
                 signal_conflict: false,
                 dynamic_risk_level: 0.2,
             });
@@ -338,6 +385,96 @@ fn is_keyword(value: &str) -> bool {
     )
 }
 
+fn provider_name(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with("final ") {
+        return None;
+    }
+    let (left, right) = trimmed.split_once('=')?;
+    let right_trimmed = right.trim();
+    let constructors = [
+        "Provider",
+        "StateProvider",
+        "NotifierProvider",
+        "FutureProvider",
+        "StreamProvider",
+        "StateNotifierProvider",
+        "ChangeNotifierProvider",
+        "AsyncNotifierProvider",
+    ];
+    let is_provider_init = constructors.iter().any(|&c| {
+        right_trimmed.starts_with(c) && 
+        (right_trimmed.as_bytes().get(c.len()) == Some(&b'(') || 
+         right_trimmed.as_bytes().get(c.len()) == Some(&b'<'))
+    });
+    if !is_provider_init {
+        return None;
+    }
+    let left_clean = left.trim();
+    let name_candidate = left_clean.split_whitespace().last()?;
+    if is_valid_identifier(name_candidate) {
+        Some(name_candidate.to_string())
+    } else {
+        None
+    }
+}
+
+fn find_provider_usages(line: &str) -> Vec<String> {
+    let mut usages = Vec::new();
+    
+    for method in ["ref.watch(", "ref.read(", "ref.listen("] {
+        let mut rest = line;
+        while let Some(idx) = rest.find(method) {
+            let start = idx + method.len();
+            let sub = &rest[start..];
+            let name = sub.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>();
+            if is_valid_identifier(&name) {
+                usages.push(name);
+            }
+            rest = sub;
+        }
+    }
+    
+    for method in [".overrideWithValue(", ".overrideWith("] {
+        let mut rest = line;
+        while let Some(idx) = rest.find(method) {
+            let bytes = rest.as_bytes();
+            let mut j = idx;
+            while j > 0 && (bytes[j - 1].is_ascii_alphanumeric() || bytes[j - 1] == b'_') {
+                j -= 1;
+            }
+            if idx > j {
+                let name = &rest[j..idx];
+                if is_valid_identifier(name) {
+                    usages.push(name.to_string());
+                }
+            }
+            rest = &rest[idx + method.len()..];
+        }
+    }
+    
+    usages.sort();
+    usages.dedup();
+    usages
+}
+
+fn is_valid_identifier(s: &str) -> bool {
+    if s.is_empty() || is_keyword(s) {
+        return false;
+    }
+    let mut chars = s.chars();
+    if let Some(first) = chars.next() {
+        if !first.is_ascii_alphabetic() && first != '_' {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,4 +547,86 @@ Future<void> refresh() async {
         assert!(ir.iter().any(|n| n.kind == "import"
             && n.metadata.get("target").map(String::as_str) == Some("package:http/http.dart")));
     }
+
+    #[test]
+    fn extracts_riverpod_provider_declarations_and_usages() {
+        let adapter = DartAdapter;
+        let tree = dummy_tree();
+        let src = r#"
+final myProvider = Provider((ref) => "hello");
+final StateProvider<int> counterProvider = StateProvider((ref) => 0);
+final myNotifierProvider = NotifierProvider<MyNotifier, MyState>(MyNotifier.new);
+final futureProvider = FutureProvider<String>((ref) async => "async");
+final myStreamProvider = StreamProvider((ref) => Stream.value(1));
+
+class ConsumerWidgetPlaceholder {
+  void build(WidgetRef ref) {
+    ref.watch(myProvider);
+    ref.read(counterProvider);
+    ref.listen(myNotifierProvider, (prev, next) {});
+  }
 }
+
+final overrideTest = ProviderScope(
+  overrides: [
+    futureProvider.overrideWithValue("mock"),
+    myStreamProvider.overrideWith((ref) => Stream.value(2)),
+  ]
+);
+"#;
+
+        let symbols = adapter.extract_symbols(&tree, src, "lib/main.dart");
+        // Struct is compatibility fallback for Riverpod providers
+        assert!(symbols.iter().any(|s| s.name == "myProvider" && s.kind == SymbolKind::Struct));
+        assert!(symbols.iter().any(|s| s.name == "counterProvider" && s.kind == SymbolKind::Struct));
+        assert!(symbols.iter().any(|s| s.name == "myNotifierProvider" && s.kind == SymbolKind::Struct));
+        assert!(symbols.iter().any(|s| s.name == "futureProvider" && s.kind == SymbolKind::Struct));
+        assert!(symbols.iter().any(|s| s.name == "myStreamProvider" && s.kind == SymbolKind::Struct));
+
+        let calls = adapter.extract_calls(&tree, src, "lib/main.dart");
+        assert!(calls.iter().any(|c| c.callee.local_name.as_deref() == Some("myProvider")));
+        assert!(calls.iter().any(|c| c.callee.local_name.as_deref() == Some("counterProvider")));
+        assert!(calls.iter().any(|c| c.callee.local_name.as_deref() == Some("myNotifierProvider")));
+        assert!(calls.iter().any(|c| c.callee.local_name.as_deref() == Some("futureProvider")));
+        assert!(calls.iter().any(|c| c.callee.local_name.as_deref() == Some("myStreamProvider")));
+        
+        // Assert determinism
+        let mut sorted_calls = calls.clone();
+        sorted_calls.sort_by(|a, b| {
+            a.range.start.cmp(&b.range.start)
+                .then_with(|| a.callee.local_name.cmp(&b.callee.local_name))
+        });
+        for (c, sc) in calls.iter().zip(sorted_calls.iter()) {
+            assert_eq!(c.range.start, sc.range.start);
+            assert_eq!(c.callee.local_name, sc.callee.local_name);
+        }
+    }
+
+    #[test]
+    fn ignores_local_provider_declarations_inside_functions() {
+        let adapter = DartAdapter;
+        let tree = dummy_tree();
+        let src = r#"
+void build() {
+  final localProvider = Provider((ref) => 1);
+}
+"#;
+
+        let symbols = adapter.extract_symbols(&tree, src, "lib/main.dart");
+        assert!(!symbols.iter().any(|s| s.name == "localProvider"));
+    }
+
+    #[test]
+    fn ignores_invalid_provider_identifier_starting_with_digit() {
+        let adapter = DartAdapter;
+        let tree = dummy_tree();
+        let src = r#"
+final 1badProvider = Provider((ref) => 1);
+"#;
+
+        let symbols = adapter.extract_symbols(&tree, src, "lib/main.dart");
+        assert!(!symbols.iter().any(|s| s.name == "1badProvider"));
+    }
+}
+
+
