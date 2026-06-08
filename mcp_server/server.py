@@ -1098,6 +1098,170 @@ async def reboot_bridge(workspace: str | None = None, agent: str = "antigravity"
     subprocess.Popen([str(script), "--root", root], cwd=str(home), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     return format_json(response_envelope("Bridge reboot requested. Rust substrate was not stopped.", {"workspace": root, "script": str(script)}, scope="runtime", meta={"tool": "reboot_bridge", "latency_ms": elapsed_ms(start)}))
 
+@mcp.tool()
+async def preflight_batch(
+    objective: str,
+    targets: list[str],
+    workspace: str | None = None,
+    include_impact: bool = True,
+    include_dependencies: bool = True,
+    include_verification_plan: bool = True,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    intent: str | None = None
+) -> str:
+    """Run a batch preflight check to estimate impact, trace dependencies, and suggest verification plans in one call."""
+    start = perf_counter()
+    root = target_root(workspace)
+
+    targets_out = []
+    warnings = []
+    errors = []
+
+    for target in targets:
+        target_item = {
+            "path": target,
+            "exists": None,
+            "impact": None,
+            "dependencies": None,
+            "warnings": [],
+            "errors": []
+        }
+
+        try:
+            file_path = detect_file_path(target, root)
+            if file_path is not None:
+                # File path target
+                if not os.path.exists(file_path) or not os.path.isfile(file_path):
+                    target_item["exists"] = False
+                    target_item["warnings"].append(f"File path not found: {target}")
+                else:
+                    target_item["exists"] = True
+
+                    if include_impact:
+                        try:
+                            impact_str = await analyze_impact(
+                                symbol=target,
+                                agent=agent,
+                                task_id=task_id,
+                                session_id=session_id,
+                                workspace=workspace,
+                                intent=intent
+                            )
+                            impact_data = json.loads(impact_str)
+                            inner_data = impact_data.get("data")
+                            target_item["impact"] = inner_data
+                            if inner_data and isinstance(inner_data, dict) and "warnings" in inner_data:
+                                if isinstance(inner_data["warnings"], list):
+                                    target_item["warnings"].extend(inner_data["warnings"])
+                        except Exception as e:
+                            target_item["errors"].append(f"Failed to analyze impact: {e}")
+
+                    if include_dependencies:
+                        try:
+                            deps_str = await trace_dependencies(
+                                symbol=target,
+                                depth=3,
+                                agent=agent,
+                                task_id=task_id,
+                                session_id=session_id,
+                                workspace=workspace,
+                                intent=intent
+                            )
+                            deps_data = json.loads(deps_str)
+                            inner_data = deps_data.get("data")
+                            target_item["dependencies"] = inner_data
+                            if inner_data and isinstance(inner_data, dict) and "warnings" in inner_data:
+                                if isinstance(inner_data["warnings"], list):
+                                    target_item["warnings"].extend(inner_data["warnings"])
+                        except Exception as e:
+                            target_item["errors"].append(f"Failed to trace dependencies: {e}")
+            else:
+                # Symbol target
+                target_item["exists"] = None
+
+                if include_impact:
+                    try:
+                        impact_str = await analyze_impact(
+                            symbol=target,
+                            agent=agent,
+                            task_id=task_id,
+                            session_id=session_id,
+                            workspace=workspace,
+                            intent=intent
+                        )
+                        impact_data = json.loads(impact_str)
+                        inner_data = impact_data.get("data")
+                        target_item["impact"] = inner_data
+                        if inner_data and isinstance(inner_data, dict) and "warnings" in inner_data:
+                            if isinstance(inner_data["warnings"], list):
+                                target_item["warnings"].extend(inner_data["warnings"])
+                    except Exception as e:
+                        target_item["errors"].append(f"Failed to analyze impact: {e}")
+
+                if include_dependencies:
+                    try:
+                        deps_str = await trace_dependencies(
+                            symbol=target,
+                            depth=3,
+                            agent=agent,
+                            task_id=task_id,
+                            session_id=session_id,
+                            workspace=workspace,
+                            intent=intent
+                        )
+                        deps_data = json.loads(deps_str)
+                        inner_data = deps_data.get("data")
+                        target_item["dependencies"] = inner_data
+                        if inner_data and isinstance(inner_data, dict) and "warnings" in inner_data:
+                            if isinstance(inner_data["warnings"], list):
+                                target_item["warnings"].extend(inner_data["warnings"])
+                    except Exception as e:
+                        target_item["errors"].append(f"Failed to trace dependencies: {e}")
+
+        except Exception as e:
+            target_item["errors"].append(f"Preflight query failed: {e}")
+
+        targets_out.append(target_item)
+
+    verification_plan = None
+    if include_verification_plan:
+        try:
+            from mcp_server.verification_plan import generate_verification_plan
+            verification_plan = await generate_verification_plan(
+                objective=objective,
+                targets=targets,
+                workspace=root,
+                rpc_call=rpc.call
+            )
+        except Exception as e:
+            warnings.append(f"Failed to suggest verification plan: {e}")
+
+    response_data = {
+        "status": "ok",
+        "objective": objective,
+        "workspace": root,
+        "targets": targets_out,
+        "verification_plan": verification_plan,
+        "warnings": warnings,
+        "errors": errors,
+        "metadata": {
+            "engine": "pi_lite_python_preflight_batch",
+            "duration_ms": elapsed_ms(start),
+            "schema_version": 1
+        }
+    }
+
+    summary = f"Preflight batch completed for {len(targets)} targets."
+    return format_json(response_envelope(
+        summary,
+        response_data,
+        scope="verification",
+        meta={"tool": "preflight_batch", "latency_ms": elapsed_ms(start)}
+    ))
+
+
 def filter_correlation(agent: str, task_id: str | None, session_id: str | None, workspace: str | None, intent: str | None) -> dict[str, str]:
     fields = {"agent": agent}
     if task_id: fields["task_id"] = task_id
