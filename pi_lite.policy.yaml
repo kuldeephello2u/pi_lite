@@ -18,3 +18,32 @@ rules:
     condition: "ConfidenceBelow: 0.5"
     outcomes:
       save: "ReviewRequired"
+
+blast_radius:
+  test_only:
+    base_risk: "negligible"
+    approval_strategy: "auto-approve"
+    paths:
+      - "frontend/test/**"
+      - "backend/tests/**"
+      - "spec/**"
+  tooling:
+    base_risk: "low"
+    approval_strategy: "review_recommended"
+    paths:
+      - "scripts/**"
+      - "tools/**"
+      - "*scripts.dart"
+  production:
+    base_risk: "elevated"
+    approval_strategy: "manual_approval_required"
+    paths:
+      - "frontend/lib/**"
+      - "src/**"
+  core_math:
+    base_risk: "critical"
+    approval_strategy: "manual_approval_required"
+    paths:
+      - "backend/core/**"
+      - "domain/**"
+      - "compute/**"

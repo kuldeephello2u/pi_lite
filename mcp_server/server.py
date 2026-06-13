@@ -48,6 +48,54 @@ def root_dir() -> str:
 def target_root(workspace: str | None = None) -> str:
     return workspace or root_dir()
 
+def evaluate_blast_radius(path: str, root: str) -> dict:
+    import yaml
+    import fnmatch
+    
+    # Check for policy override in target workspace, then fallback to pi_lite default
+    policy_paths = [
+        os.path.join(root, "pi_lite.policy.yaml"),
+        os.path.join(root_dir(), "pi_lite.policy.yaml")
+    ]
+    
+    policy_data = None
+    for pp in policy_paths:
+        if os.path.exists(pp):
+            try:
+                with open(pp, "r") as f:
+                    policy_data = yaml.safe_load(f)
+                break
+            except Exception as e:
+                logger.error(f"Failed to parse policy {pp}: {e}")
+                
+    blast_config = policy_data.get("blast_radius", {}) if policy_data else {}
+    
+    # Ensure path uses forward slashes
+    norm_path = path.replace("\\", "/")
+    
+    # Iterate through tiers to find a match
+    for tier, cfg in blast_config.items():
+        patterns = cfg.get("paths", [])
+        for pattern in patterns:
+            # Simple glob matching
+            if fnmatch.fnmatch(norm_path, pattern) or fnmatch.fnmatch(norm_path, "*/" + pattern):
+                return {
+                    "isolation": tier,
+                    "base_risk": cfg.get("base_risk", "medium"),
+                    "approval_strategy": cfg.get("approval_strategy", "manual_approval_required"),
+                    "confidence": 0.92,
+                    "classification_reason": [f"Matched path rule: {pattern}"]
+                }
+                
+    # Fallback default
+    return {
+        "isolation": "unknown",
+        "base_risk": "medium",
+        "approval_strategy": "manual_approval_required",
+        "confidence": 0.5,
+        "classification_reason": ["No matching path rule found in pi_lite.policy.yaml"]
+    }
+
 def elapsed_ms(start: float) -> float:
     return round((perf_counter() - start) * 1000, 2)
 
@@ -245,19 +293,7 @@ async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str |
             registry = BusinessLogicRegistry(root)
             affected = registry.get_affected_concepts_for_symbol_impact({"impacted_nodes": all_impacted_nodes})
 
-            def get_blast_radius_context_native(path: str) -> dict:
-                path_lower = path.lower()
-                if "/test/" in path_lower or "/spec/" in path_lower:
-                    return {"isolation": "test_only", "base_risk": "negligible", "approval_strategy": "auto-approve"}
-                if "/scripts/" in path_lower or "/tools/" in path_lower or path_lower.endswith("scripts.dart"):
-                    return {"isolation": "tooling", "base_risk": "low", "approval_strategy": "review_recommended"}
-                if "/frontend/lib/" in path_lower or "/src/" in path_lower:
-                    return {"isolation": "production", "base_risk": "elevated", "approval_strategy": "manual_approval_required"}
-                if "/backend/core/" in path_lower or "/domain/" in path_lower or "/compute/" in path_lower:
-                    return {"isolation": "core_math", "base_risk": "critical", "approval_strategy": "manual_approval_required"}
-                return {"isolation": "unknown", "base_risk": "medium", "approval_strategy": "manual_approval_required"}
-
-            br_context_native = get_blast_radius_context_native(container_path)
+            br_context_native = evaluate_blast_radius(container_path, root)
 
             data = {
                 "input_type": "file",
@@ -268,11 +304,7 @@ async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str |
                 "per_symbol_summary": mapped_summary,
                 "warnings": res.get("warnings", []),
                 "affected_business_concepts": affected,
-                "blast_radius": {
-                    "isolation": br_context_native["isolation"],
-                    "base_risk": br_context_native["base_risk"]
-                },
-                "approval_strategy": br_context_native["approval_strategy"]
+                "blast_radius": br_context_native
             }
 
             return format_json(response_envelope(
@@ -392,19 +424,7 @@ async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str |
         registry = BusinessLogicRegistry(root)
         affected = registry.get_affected_concepts_for_symbol_impact({"impacted_nodes": all_impacted_nodes})
 
-        def get_blast_radius_context(path: str) -> dict:
-            path_lower = path.lower()
-            if "/test/" in path_lower or "/spec/" in path_lower:
-                return {"isolation": "test_only", "base_risk": "negligible", "approval_strategy": "auto-approve"}
-            if "/scripts/" in path_lower or "/tools/" in path_lower or path_lower.endswith("scripts.dart"):
-                return {"isolation": "tooling", "base_risk": "low", "approval_strategy": "review_recommended"}
-            if "/frontend/lib/" in path_lower or "/src/" in path_lower:
-                return {"isolation": "production", "base_risk": "elevated", "approval_strategy": "manual_approval_required"}
-            if "/backend/core/" in path_lower or "/domain/" in path_lower or "/compute/" in path_lower:
-                return {"isolation": "core_math", "base_risk": "critical", "approval_strategy": "manual_approval_required"}
-            return {"isolation": "unknown", "base_risk": "medium", "approval_strategy": "manual_approval_required"}
-
-        br_context = get_blast_radius_context(container_path)
+        br_context = evaluate_blast_radius(container_path, root)
         
         data = {
             "input_type": "file",
@@ -415,11 +435,7 @@ async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str |
             "per_symbol_summary": per_symbol_summary,
             "warnings": warnings,
             "affected_business_concepts": affected,
-            "blast_radius": {
-                "isolation": br_context["isolation"],
-                "base_risk": br_context["base_risk"]
-            },
-            "approval_strategy": br_context["approval_strategy"]
+            "blast_radius": br_context
         }
         
         print("DEBUG IN SERVER.PY: keys in data:", list(data.keys()))
@@ -449,27 +465,11 @@ async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str |
     registry = BusinessLogicRegistry(root)
     affected = registry.get_affected_concepts_for_symbol_impact(translated_res)
     
-    def get_blast_radius_context(path: str) -> dict:
-        path_lower = path.lower()
-        if "/test/" in path_lower or "/spec/" in path_lower:
-            return {"isolation": "test_only", "base_risk": "negligible", "approval_strategy": "auto-approve"}
-        if "/scripts/" in path_lower or "/tools/" in path_lower or path_lower.endswith("scripts.dart"):
-            return {"isolation": "tooling", "base_risk": "low", "approval_strategy": "review_recommended"}
-        if "/frontend/lib/" in path_lower or "/src/" in path_lower:
-            return {"isolation": "production", "base_risk": "elevated", "approval_strategy": "manual_approval_required"}
-        if "/backend/core/" in path_lower or "/domain/" in path_lower or "/compute/" in path_lower:
-            return {"isolation": "core_math", "base_risk": "critical", "approval_strategy": "manual_approval_required"}
-        return {"isolation": "unknown", "base_risk": "medium", "approval_strategy": "manual_approval_required"}
-
-    br_context = get_blast_radius_context(symbol)
+    br_context = evaluate_blast_radius(symbol, root)
 
     if isinstance(translated_res, dict):
         translated_res["affected_business_concepts"] = affected
-        translated_res["blast_radius"] = {
-            "isolation": br_context["isolation"],
-            "base_risk": br_context["base_risk"]
-        }
-        translated_res["approval_strategy"] = br_context["approval_strategy"]
+        translated_res["blast_radius"] = br_context
     
     return format_json(response_envelope(
         f"Impact analysis for {symbol}: {impacted} impacted graph objects estimated.",
