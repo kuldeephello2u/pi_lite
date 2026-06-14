@@ -211,6 +211,135 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
                 None,
             )
         }
+        "ingest_runtime_topology" => {
+            if let Ok(mut payload) = serde_json::from_value::<pi_core_lite::graph::runtime_topology::RuntimeTopologyPayload>(req.params.clone()) {
+                {
+                    let engine = state.engine.read().await;
+                    let policy = pi_core_lite::policy::PolicyEngine::new(std::path::Path::new(&state.root));
+                    for node in &mut payload.nodes {
+                        let mut found_file = None;
+                        
+                        // Exact match
+                        if let Some(file) = engine.symbol_to_file.get(&node.id) {
+                            found_file = Some(file.clone());
+                        } else {
+                            // Suffix match
+                            let suffix1 = format!("::{}", node.id);
+                            let suffix2 = format!("::{}Provider", node.id);
+                            let suffix3 = format!("::{}Notifier", node.id);
+                            let suffix4 = if node.id.ends_with("Provider") {
+                                format!("::{}", &node.id[..node.id.len() - 8])
+                            } else {
+                                "::IMPOSSIBLE_MATCH".to_string()
+                            };
+                            
+                            for (sym, file) in engine.symbol_to_file.iter() {
+                                if sym.ends_with(&suffix1) || sym.ends_with(&suffix2) || sym.ends_with(&suffix3) || sym.ends_with(&suffix4) {
+                                    found_file = Some(file.clone());
+                                    break;
+                                }
+                            }
+                        }
+
+                        if let Some(file) = found_file {
+                            let br = policy.evaluate_blast_radius(&file);
+                            node.blast_radius = Some(br.as_str().unwrap_or("unknown").to_string());
+                            
+                            if file.contains("frontend/lib/providers") {
+                                node.category = Some("State".to_string());
+                            } else if file.contains("frontend/lib/widgets") || file.contains("frontend/lib/screens") {
+                                node.category = Some("Presentation".to_string());
+                            } else if file.contains("backend/planes/compute") {
+                                node.category = Some("Core Math".to_string());
+                            } else if file.contains("backend/planes/feed") {
+                                node.category = Some("Data Ingestion".to_string());
+                            } else if file.contains("backend/planes/delivery") {
+                                node.category = Some("Delivery".to_string());
+                            } else if file.contains("backend/db") {
+                                node.category = Some("Database".to_string());
+                            } else {
+                                node.category = Some("Component".to_string());
+                            }
+                        } else {
+                            node.category = Some("Unknown".to_string());
+                            node.blast_radius = Some("unknown".to_string());
+                        }
+                    }
+                }
+                let mut rt = state.runtime_topology.write().await;
+                rt.ingest_payload(payload.clone());
+                
+                // Phase 53: Generate and persist SemanticGraphSnapshot
+                let mut nodes_metrics = std::collections::HashMap::new();
+                let mut fanout_counts = std::collections::HashMap::new();
+                
+                for edge in &payload.edges {
+                    *fanout_counts.entry(edge.source.clone()).or_insert(0) += 1;
+                }
+                
+                for node in &payload.nodes {
+                    nodes_metrics.insert(node.id.clone(), pi_core_lite::prediction::SemanticNodeMetrics {
+                        category: node.category.clone().unwrap_or("Unknown".to_string()),
+                        blast_radius: node.blast_radius.clone().unwrap_or("unknown".to_string()),
+                        fanout: *fanout_counts.get(&node.id).unwrap_or(&0),
+                    });
+                }
+                
+                let mut edges_metrics = std::collections::HashMap::new();
+                for edge in &payload.edges {
+                    edges_metrics.insert(format!("{}->{}", edge.source, edge.destination), pi_core_lite::prediction::SemanticEdgeMetrics {
+                        updates: edge.update_count,
+                        latency_ms: edge.latency_ms,
+                    });
+                }
+                
+                let snapshot = pi_core_lite::prediction::SemanticGraphSnapshot {
+                    commit: "HEAD".to_string(),
+                    timestamp: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(),
+                    replay_fps: 60.0,
+                    nodes: nodes_metrics,
+                    edges: edges_metrics,
+                };
+                
+                let history_file = std::path::Path::new(&state.root).join(".pi_lite").join("runtime_graph_history.jsonl");
+                if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(history_file) {
+                    use std::io::Write;
+                    if let Ok(json) = serde_json::to_string(&snapshot) {
+                        let _ = writeln!(file, "{}", json);
+                    }
+                }
+                
+                (
+                    Some(serde_json::json!({"status": "ok", "nodes": rt.graph.node_count(), "edges": rt.graph.edge_count()})),
+                    None,
+                )
+            } else {
+                (None, Some("Invalid payload for RuntimeTopologyPayload".into()))
+            }
+        }
+        "query_runtime_topology" => {
+            let rt = state.runtime_topology.read().await;
+            (
+                Some(serde_json::json!({
+                    "nodes": rt.graph.node_count(),
+                    "edges": rt.graph.edge_count(),
+                    "weights": rt.weights.clone()
+                })),
+                None,
+            )
+        }
+        "predict_guidance" => {
+            if let Ok(payload) = serde_json::from_value::<pi_core_lite::prediction::PredictionPayload>(req.params.clone()) {
+                let rt = state.runtime_topology.read().await;
+                let report = pi_core_lite::prediction::predict_guidance(&payload, &rt);
+                (
+                    Some(serde_json::to_value(report).unwrap_or(serde_json::Value::Null)),
+                    None,
+                )
+            } else {
+                (None, Some("Invalid payload for PredictionPayload".into()))
+            }
+        }
         "perceive" | "evaluate" => {
             let path = req.params["file_path"].as_str().unwrap_or("");
             let engine = state.engine.read().await;
@@ -252,6 +381,20 @@ pub async fn handle_request(req: Request, state: Arc<ServerState>) -> Response {
                     })),
                     None,
                 )
+            }
+        }
+        "simulate_refactor" => {
+            if let Ok(action) = serde_json::from_value::<pi_core_lite::refactor::refactor_engine::RefactorAction>(req.params.clone()) {
+                let rt = state.runtime_topology.read().await;
+                let simulated_rt = pi_core_lite::refactor::simulator::simulate_refactor(&rt, &action);
+                let impact = pi_core_lite::refactor::simulator::calculate_impact(&rt, &simulated_rt, &action);
+                
+                (
+                    Some(serde_json::to_value(impact).unwrap_or(serde_json::Value::Null)),
+                    None,
+                )
+            } else {
+                (None, Some("Invalid payload for RefactorAction".into()))
             }
         }
         "set_branch" => (
@@ -421,6 +564,9 @@ async fn log_agent_outcome(
                 "intent",
                 "tool",
                 "success",
+                "files_changed",
+                "initial_plan",
+                "final_plan",
             ] {
                 if let Some(val) = params.get(*field) {
                     obj.insert(field.to_string(), val.clone());

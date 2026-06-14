@@ -62,6 +62,7 @@ pub struct ServerState {
     pub indexer_active: Arc<AtomicBool>,
     pub rpc_path: String,
     pub query_semaphore: Arc<Semaphore>,
+    pub runtime_topology: Arc<RwLock<crate::graph::runtime_topology::RuntimeTopology>>,
     // Telemetry and observability
     pub telemetry: crate::observability::telemetry_context::TelemetryContext,
     pub event_ring: Arc<EventRing>,

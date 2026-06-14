@@ -13,7 +13,10 @@ pub mod query;
 pub mod storage;
 pub mod topology;
 pub mod traversal;
+pub mod refactor;
 pub mod types;
+pub mod policy;
+pub mod prediction;
 
 extern crate pi_shared;
 pub use pi_shared::{Symbol, SymbolKind};

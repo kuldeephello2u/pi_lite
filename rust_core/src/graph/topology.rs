@@ -138,6 +138,8 @@ impl GraphEngine {
             || s.contains("/.pytest_cache/")
             || s.contains("/tmp/")
             || s.contains("/logs/")
+            || s.contains("/.pub-cache/")
+            || s.contains("/.symlinks/")
         {
             return false;
         }

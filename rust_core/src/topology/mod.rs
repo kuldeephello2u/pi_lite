@@ -29,6 +29,8 @@ const IGNORE_DIRS: &[&str] = &[
     ".pytest_cache",
     "coverage",
     "logs",
+    ".pub-cache",
+    ".symlinks",
 ];
 const SOURCE_EXTS: &[&str] = &["py", "js", "jsx", "tsx", "go", "rs", "ts", "dart"];
 const SERVER_ROUTE_EXTS: &[&str] = &["py", "go"];
@@ -384,7 +386,9 @@ fn scan_service_topology_incremental(
     root_key: &str,
     paths: Vec<PathBuf>,
 ) -> ServiceTopology {
+    println!("DEBUG_TOPO: Starting scan_service_topology_incremental for {}", paths.len());
     let project_constants = collect_project_constants(&paths);
+    println!("DEBUG_TOPO: Done collect_project_constants");
     let constants_signature = project_constant_signature(&project_constants);
     let project_constants_changed = {
         let mut signatures = PROJECT_CONSTANT_SIGNATURES.write();
@@ -399,6 +403,7 @@ fn scan_service_topology_incremental(
     let file_cache = file_cache_by_root.entry(root_key.to_string()).or_default();
     let mut current_files = BTreeSet::new();
     for path in paths.into_iter().take(MAX_FILES) {
+        println!("DEBUG_TOPO: Checking path: {}", path.display());
         let rel = rel_path(root, &path);
         current_files.insert(rel.clone());
         let signature = file_signature(&path);
@@ -433,6 +438,7 @@ fn scan_file_fact(
     path: &Path,
     project_constants: &BTreeMap<String, String>,
 ) -> FileTopologyFacts {
+    println!("DEBUG_SCAN: {}", path.display());
     let text = read_text(path);
     let rel = rel_path(root, path);
     let service = service_for(root, path);
@@ -1347,7 +1353,7 @@ fn paren_delta(text: &str) -> i32 {
 
 fn collect_project_constants(paths: &[PathBuf]) -> BTreeMap<String, String> {
     let mut constants = BTreeMap::new();
-    for _ in 0..4 {
+    for _ in 0..1 {
         let mut changed = false;
         for path in paths {
             let ext = path
@@ -1384,7 +1390,7 @@ fn collect_client_constants_with_project(
     project_constants: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
     let mut constants = project_constants.clone();
-    for _ in 0..4 {
+    for _ in 0..1 {
         let mut changed = false;
         let mut current_class: Option<String> = None;
         for line in text.lines() {

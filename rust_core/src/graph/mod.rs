@@ -7,6 +7,7 @@ pub mod security_topology;
 pub mod symbol_ids;
 pub mod telemetry;
 pub mod topology;
+pub mod runtime_topology;
 
 // Re-export core graph types for convenience
 pub use impact_cache::{ImpactCache, ImpactCacheKey, ImpactCacheMetrics};

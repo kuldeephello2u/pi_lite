@@ -16,6 +16,8 @@ pub struct ImpactResult {
     pub symbol_id: String,
     pub risk_score: f32,
     pub impacted_nodes: Vec<ImpactNode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blast_radius: Option<serde_json::Value>,
 }
 
 impl GraphEngine {
@@ -99,10 +101,17 @@ impl GraphEngine {
             .count() as f32;
         let risk_score = ((direct * 0.15) + (transitive * 0.05)).min(1.0);
 
+        let mut blast_radius = None;
+        if let Some(file_path) = self.symbol_to_file.get(symbol_id) {
+            let policy = crate::policy::PolicyEngine::new(&self.root);
+            blast_radius = Some(policy.evaluate_blast_radius(file_path));
+        }
+
         let result = ImpactResult {
             symbol_id: symbol_id.to_string(),
             risk_score,
             impacted_nodes,
+            blast_radius,
         };
 
         self.impact_cache
@@ -181,6 +190,9 @@ impl GraphEngine {
             .count() as f32;
         let aggregate_risk_score = ((direct_count * 0.15) + (transitive_count * 0.05)).min(1.0);
 
+        let policy = crate::policy::PolicyEngine::new(&self.root);
+        let blast_radius = policy.evaluate_blast_radius(file_path);
+
         serde_json::json!({
             "file": file_path,
             "file_key": file_key,
@@ -188,7 +200,8 @@ impl GraphEngine {
             "impacted_nodes": union_impacted_nodes,
             "per_symbol_summary": per_symbol_summary,
             "symbols": symbol_ids,
-            "warnings": warnings
+            "warnings": warnings,
+            "blast_radius": blast_radius
         })
     }
 }

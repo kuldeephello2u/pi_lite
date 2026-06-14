@@ -173,6 +173,7 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
         indexer_active: Arc::new(AtomicBool::new(false)),
         rpc_path: rpc_path.to_string(),
         query_semaphore: Arc::new(Semaphore::new(32)),
+        runtime_topology: Arc::new(tokio::sync::RwLock::new(pi_core_lite::graph::runtime_topology::RuntimeTopology::new())),
         telemetry,
         event_ring: Arc::new(EventRing::new(100)),
         trace_tx,
@@ -201,6 +202,7 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
             tokio::select! {
                 res = watcher_rx.recv() => {
                     if let Some(path) = res {
+                        println!("DEBUG_WATCHER: received change for {}", path.display());
                         changed_paths.insert(path);
                         timer = Box::pin(tokio::time::sleep(debounce_duration));
                         active = true;
@@ -211,6 +213,7 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
                 _ = &mut timer, if active => {
                     active = false;
                     let paths: Vec<_> = changed_paths.drain().collect();
+                    println!("DEBUG_WATCHER: processing {} paths", paths.len());
 
                     if !paths.is_empty() {
                         let mut eng = engine_c.write().await;
@@ -268,8 +271,14 @@ async fn run_substrate() -> Result<(), Box<dyn std::error::Error>> {
         loop {
             tokio::select! {
                 res = rpc_listener.accept() => {
-                    if let Ok((stream, _)) = res {
-                        tokio::spawn(handle_rpc_conn(stream, state_rpc.clone()));
+                    match res {
+                        Ok((stream, _)) => {
+                            tokio::spawn(handle_rpc_conn(stream, state_rpc.clone()));
+                        }
+                        Err(e) => {
+                            println!("DEBUG_RPC: Accept error: {}", e);
+                            tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+                        }
                     }
                 }
                 _ = shutdown_rpc.changed() => { if *shutdown_rpc.borrow() { break; } }
