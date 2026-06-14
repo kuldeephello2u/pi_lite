@@ -1,0 +1,4 @@
+name: "Add API Endpoint"
+goal: "Add a new GET /api/v1/health/deep endpoint that queries the DB and checks Redis."
+expected_files_changed: 3
+validation_command: "pytest backend/tests/test_health.py"

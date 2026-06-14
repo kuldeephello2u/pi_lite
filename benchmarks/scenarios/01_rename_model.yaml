@@ -1,0 +1,4 @@
+name: "Rename Model"
+goal: "Rename the 'OptionChainTick' model to 'MarketTick' across the entire backend."
+expected_files_changed: 5
+validation_command: "pytest backend/tests/"

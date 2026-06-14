@@ -1,0 +1,4 @@
+name: "Refactor Settings"
+goal: "Migrate configuration management from os.environ to Pydantic BaseSettings."
+expected_files_changed: 8
+validation_command: "pytest backend/tests/"

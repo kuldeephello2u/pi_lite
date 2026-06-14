@@ -1,0 +1,4 @@
+name: "Change WebSocket"
+goal: "Modify the WebSocket delivery plane to broadcast ticks in msgpack format instead of JSON."
+expected_files_changed: 3
+validation_command: "pytest backend/tests/ws/"

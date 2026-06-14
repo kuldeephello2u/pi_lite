@@ -1,0 +1,4 @@
+name: "Modify Schema"
+goal: "Add a new 'volatility_index' column to the option_chain_snapshots table and update ORM."
+expected_files_changed: 4
+validation_command: "alembic upgrade head && pytest backend/tests/db/"
