@@ -3,11 +3,17 @@ from __future__ import annotations
 
 import json
 import statistics
+import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
 import os
+
+# Ensure pi_lite is in sys.path
+pi_lite_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if pi_lite_dir not in sys.path:
+    sys.path.append(pi_lite_dir)
 
 ROOT = Path(os.environ.get("PI_LITE_ROOT", Path.cwd()))
 BASE = ROOT / ".pi_lite"
@@ -1067,35 +1073,123 @@ def summarize_tools(rows):
 
 
 
+MAX_FRESHNESS_WINDOW_SECONDS = 1800
+
 def summarize_tasks(rows, outcomes):
     task_ids = set()
     pi_lite_task_ids = set()
+    
+    # Store all pi lite tool calls per task
+    task_pi_lite_calls = defaultdict(list)
     for r in rows:
         tid = r.get("task_id")
         if tid:
             task_ids.add(tid)
             pi_lite_task_ids.add(tid)
+            task_pi_lite_calls[tid].append(r)
+            
+    # Store all outcomes per task
+    task_outcomes = defaultdict(list)
     for o in outcomes:
         tid = o.get("task_id")
         if tid:
             task_ids.add(tid)
+            task_outcomes[tid].append(o)
 
     total_tasks = len(task_ids)
     tasks_using_pi_lite = len(pi_lite_task_ids)
+    
     tasks_followed_by_edit = set()
     tasks_followed_by_commit = set()
     tasks_abandoned = set()
+    
+    protected_writes = set()
+    unprotected_writes = set()
+    non_compliant_sessions = []
+    
+    for tid, t_outcomes in task_outcomes.items():
+        has_edit = False
+        first_edit_ts = None
+        
+        for o in sorted(t_outcomes, key=lambda x: parse_ts(x.get("timestamp")) or datetime.min.replace(tzinfo=timezone.utc)):
+            event = outcome_kind(o)
+            if "edit" in event:
+                tasks_followed_by_edit.add(tid)
+                if not has_edit:
+                    has_edit = True
+                    first_edit_ts = parse_ts(o.get("timestamp"))
+            if "commit" in event:
+                tasks_followed_by_commit.add(tid)
+            if "abandoned" in event:
+                tasks_abandoned.add(tid)
+                
+        if has_edit:
+            is_protected = False
+            reason = "telemetry gap"
+            calls = task_pi_lite_calls.get(tid, [])
+            
+            if not calls:
+                reason = "agent bypass"
+            else:
+                if not first_edit_ts:
+                    reason = "startup race / task_started missing"
+                else:
+                    valid_calls = []
+                    for c in calls:
+                        c_ts = parse_ts(c.get("timestamp"))
+                        if c_ts and c_ts < first_edit_ts:
+                            delta = (first_edit_ts - c_ts).total_seconds()
+                            if 0 <= delta <= MAX_FRESHNESS_WINDOW_SECONDS:
+                                valid_calls.append(c)
+                    
+                    if valid_calls:
+                        is_protected = True
+                    else:
+                        old_calls = [c for c in calls if parse_ts(c.get("timestamp")) and parse_ts(c.get("timestamp")) < first_edit_ts]
+                        if old_calls:
+                            reason = "freshness violation"
+                        else:
+                            reason = "post-edit consultation"
+            
+            if is_protected:
+                protected_writes.add(tid)
+            else:
+                unprotected_writes.add(tid)
+                non_compliant_sessions.append({
+                    "task": tid,
+                    "consulted": False,
+                    "reason": reason
+                })
+
+    task_initial_plans = defaultdict(set)
+    task_final_plans = defaultdict(set)
     for o in outcomes:
         tid = o.get("task_id")
-        if not tid:
-            continue
-        event = outcome_kind(o)
-        if "edit" in event:
-            tasks_followed_by_edit.add(tid)
-        if "commit" in event:
-            tasks_followed_by_commit.add(tid)
-        if "abandoned" in event:
-            tasks_abandoned.add(tid)
+        if tid:
+            init_p = o.get("initial_plan")
+            if isinstance(init_p, list):
+                task_initial_plans[tid].update(init_p)
+            fin_p = o.get("final_plan")
+            if isinstance(fin_p, list):
+                task_final_plans[tid].update(fin_p)
+
+    influence_scores = []
+    expansions = []
+    removals = []
+    corrections = []
+    for tid in task_ids:
+        init_set = task_initial_plans.get(tid, set())
+        fin_set = task_final_plans.get(tid, set())
+        if fin_set or init_set:
+            exp = len(fin_set - init_set)
+            rem = len(init_set - fin_set)
+            corr = len(init_set.intersection(fin_set))
+            expansions.append(exp)
+            removals.append(rem)
+            corrections.append(corr)
+    avg_dependency_discovery = statistics.mean(expansions) if expansions else 0.0
+    avg_removal = statistics.mean(removals) if removals else 0.0
+    avg_correction = statistics.mean(corrections) if corrections else 0.0
 
     tool_use_per_task = defaultdict(set)
     for r in rows:
@@ -1117,6 +1211,12 @@ def summarize_tasks(rows, outcomes):
         "tasks_followed_by_edit": len(tasks_followed_by_edit),
         "tasks_followed_by_commit": len(tasks_followed_by_commit),
         "tasks_abandoned_after_pi_lite": len(tasks_abandoned),
+        "protected_writes": len(protected_writes),
+        "unprotected_writes": len(unprotected_writes),
+        "non_compliant_sessions": non_compliant_sessions,
+        "dependency_discovery": round(avg_dependency_discovery, 2),
+        "plan_removal": round(avg_removal, 2),
+        "plan_correction": round(avg_correction, 2),
         "top_tools_by_task": top_tools[:5],
     }
 
@@ -1267,7 +1367,82 @@ def build_file_facts(service=None, file=None):
     }
 
 
-def build_summary(include_file_facts=False, range_name="current_session", source_filter="all", telemetry_filter="all"):
+def get_base_summary_cache_path() -> Path:
+    return BASE / "reports" / "base_summary_cache.json"
+
+def is_cache_valid(cache_path: Path) -> bool:
+    if not cache_path.exists():
+        return False
+    try:
+        cache_mtime = cache_path.stat().st_mtime
+    except Exception:
+        return False
+    
+    # Check if any telemetry log file is newer than the cache
+    for path in get_telemetry_logs():
+        try:
+            if path.exists() and path.stat().st_mtime > cache_mtime:
+                return False
+        except Exception:
+            pass
+            
+    # Check if any outcome log file is newer than the cache
+    for path in get_outcome_logs():
+        try:
+            if path.exists() and path.stat().st_mtime > cache_mtime:
+                return False
+        except Exception:
+            pass
+            
+    # Check if any report file is newer than the cache
+    for name, paths in REPORTS.items():
+        for path in paths:
+            try:
+                if path.exists() and path.stat().st_mtime > cache_mtime:
+                    return False
+            except Exception:
+                pass
+                
+    return True
+
+def archive_old_telemetry(max_hot_days=14):
+    telemetry_root = BASE / "telemetry"
+    if not telemetry_root.exists():
+        return
+    
+    archive_root = BASE / "archive"
+    from datetime import datetime, timedelta
+    cutoff = datetime.now() - timedelta(days=max_hot_days)
+    
+    # Iterate through BASE / telemetry / <repo_name> / <date>
+    for repo_dir in telemetry_root.iterdir():
+        if not repo_dir.is_dir():
+            continue
+        for date_dir in repo_dir.iterdir():
+            if not date_dir.is_dir():
+                continue
+            # Try to parse folder name as date YYYY-MM-DD
+            try:
+                folder_date = datetime.strptime(date_dir.name, "%Y-%m-%d")
+            except ValueError:
+                continue
+                
+            if folder_date < cutoff:
+                # Move this directory to archive
+                target_dir = archive_root / repo_dir.name / date_dir.name
+                try:
+                    target_dir.parent.mkdir(parents=True, exist_ok=True)
+                    import shutil
+                    if target_dir.exists():
+                        shutil.rmtree(target_dir)
+                    shutil.move(str(date_dir), str(target_dir))
+                except Exception as e:
+                    pass
+
+def build_raw_base_summary(include_file_facts=False):
+    # Run automatic archival of telemetry older than 14 days
+    archive_old_telemetry(max_hot_days=14)
+
     rows = []
     sources = []
     for path in get_telemetry_logs():
@@ -1298,13 +1473,59 @@ def build_summary(include_file_facts=False, range_name="current_session", source
         if tool["effectiveness_signal"].startswith("needs attention"):
             warnings.append(f"{tool['tool']}: {tool['effectiveness_signal']}")
 
-    status_report = raw_reports.get("status")
+    status_report = raw_reports.get("status") or {}
     context = status_report.get("context") if isinstance(status_report, dict) else None
     if not context and rows:
         for r in reversed(rows):
             if "context" in r:
                 context = r["context"]
                 break
+
+    return {
+        "rows": rows,
+        "sources": sources,
+        "outcomes": outcomes,
+        "outcome_sources": outcome_sources,
+        "outcome_counts": outcome_counts,
+        "reports": reports,
+        "tools": tools,
+        "provenance": provenance,
+        "topology": topology,
+        "warnings": warnings,
+        "context": context,
+    }
+
+def load_cached_base_summary(include_file_facts=False):
+    cache_path = get_base_summary_cache_path()
+    if is_cache_valid(cache_path):
+        try:
+            with open(cache_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+
+    base = build_raw_base_summary(include_file_facts=include_file_facts)
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(cache_path, "w", encoding="utf-8") as f:
+            json.dump(base, f, indent=2)
+    except Exception:
+        pass
+    return base
+
+def build_summary(include_file_facts=False, range_name="current_session", source_filter="all", telemetry_filter="all"):
+    base = load_cached_base_summary(include_file_facts=include_file_facts)
+    rows = base["rows"]
+    sources = base["sources"]
+    outcomes = base["outcomes"]
+    outcome_sources = base.get("outcome_sources") or []
+    outcome_counts = base.get("outcome_counts") or {}
+    reports = base["reports"]
+    tools = base["tools"]
+    provenance = base["provenance"]
+    topology = base["topology"]
+    warnings = list(base["warnings"])
+    context = base["context"]
 
     rng = parse_range_filter(range_name)
     current_session_id = context.get("session_id") if isinstance(context, dict) else None

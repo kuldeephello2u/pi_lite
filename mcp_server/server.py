@@ -814,7 +814,7 @@ async def trace_service_flow(service: str, agent: str = "antigravity", task_id: 
     return format_json(response_envelope(f"Service flow for {service}: {related} related topology objects found via Rust.", flow, risk="medium" if related >= 20 else "low", confidence=0.9, scope="service", actions=["Run scan_topology for repository-wide context."] if related == 0 else [], meta={"tool": "trace_service_flow", "latency_ms": elapsed_ms(start), "source": "rust_rpc", "topology_root": target_root(workspace)}))
 
 @mcp.tool()
-async def record_outcome(event: str, tool: str | None = None, success: bool = True, polling_check: dict[str, Any] | None = None, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
+async def record_outcome(event: str, tool: str | None = None, success: bool = True, polling_check: dict[str, Any] | None = None, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None, files_changed: int | None = None, initial_plan: list[str] | None = None, final_plan: list[str] | None = None) -> str:
     """Record an agent outcome or task event for telemetry correlation."""
     start = perf_counter()
     root = target_root(workspace)
@@ -829,6 +829,13 @@ async def record_outcome(event: str, tool: str | None = None, success: bool = Tr
     else:
         params = {"event": event, "tool": tool, "success": success}
         
+    if files_changed is not None:
+        params["files_changed"] = files_changed
+    if initial_plan is not None:
+        params["initial_plan"] = initial_plan
+    if final_plan is not None:
+        params["final_plan"] = final_plan
+        
     params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
     res = await rpc.call("record_outcome", params)
     
@@ -842,8 +849,11 @@ async def record_outcome(event: str, tool: str | None = None, success: bool = Tr
         meta={"tool": "record_outcome", "latency_ms": elapsed_ms(start)}
     ))
 
-async def _record_helper(event: str, success: bool, agent: str, task_id: str | None, session_id: str | None, workspace: str | None, intent: str | None) -> str:
-    return await record_outcome(event=event, success=success, agent=agent, task_id=task_id, session_id=session_id, workspace=workspace, intent=intent)
+async def _record_helper(event: str, success: bool, agent: str, task_id: str | None, session_id: str | None, workspace: str | None, intent: str | None, files_changed: int | None = None) -> str:
+    params = {"event": event, "success": success, "agent": agent, "task_id": task_id, "session_id": session_id, "workspace": workspace, "intent": intent}
+    if files_changed is not None:
+        params["files_changed"] = files_changed
+    return await record_outcome(**params)
 
 @mcp.tool()
 async def task_started(objective: str | None = None, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
@@ -853,9 +863,9 @@ async def task_started(objective: str | None = None, agent: str = "antigravity",
     return await _record_helper("task_started", True, agent, task_id, session_id, workspace, final_intent)
 
 @mcp.tool()
-async def edit_completed(agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
+async def edit_completed(files_changed: int = 1, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     """Record that an Antigravity task produced an edit."""
-    return await _record_helper("edit_completed", True, agent, task_id, session_id, workspace, intent)
+    return await _record_helper("edit_completed", True, agent, task_id, session_id, workspace, intent, files_changed=files_changed)
 
 @mcp.tool()
 async def tests_run(success: bool = True, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
@@ -1611,3 +1621,180 @@ if __name__ == "__main__":
     else:
         mcp.run(transport="stdio")
 
+
+
+@mcp.tool()
+async def predict_guidance(agent: str = "antigravity", target_file: str | None = None, task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
+    start = perf_counter()
+    import os, json
+    
+    root = target_root(workspace)
+    history_file = os.path.join(root, ".pi_lite", "runtime_graph_history.jsonl")
+    history = []
+    
+    if os.path.exists(history_file):
+        with open(history_file, "r") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    history.append(json.loads(line))
+                    
+    blast_radius_label = "unknown"
+    if target_file:
+        blast_radius_label = "production"
+        if "backend/core" in target_file or "compute" in target_file:
+            blast_radius_label = "core_math"
+            
+    payload = {
+        "history": history,
+        "blast_radius": blast_radius_label
+    }
+    
+    try:
+        report = await rpc.call("predict_guidance", payload)
+        
+        ascii_report = (
+            "Pi Lite Guidance Report\n"
+            "────────────────────────────────\n\n"
+            f"Correctness:\n{report.get("correctness_stable", True)}\n\n"
+            f"Performance:\n{report.get("performance_trend", "Stable")}\n\n"
+            f"Topology:\n{report.get("topology_trend", "Stable")}\n"
+        )
+        
+        if report.get("expected_breach_commits") is not None:
+            ascii_report += f"Expected threshold breach: ~{report["expected_breach_commits"]} commits\n"
+            
+        ascii_report += f"\nGovernance:\n⚠ {report.get("governance_alert", "None")}\n\n"
+        ascii_report += f"Recommendation:\n{report.get("recommendation", "PROCEED")}\n\n"
+        ascii_report += f"Confidence:\n{int(report.get("confidence", 0.0) * 100)}%\n"
+
+        return ascii_report
+    except Exception as e:
+        logger.error(f"Native predict_guidance failed: {e}")
+        return format_json(response_envelope(f"Failed: {e}", None, risk="high", meta={"tool": "predict_guidance"}))
+
+@mcp.tool()
+async def suggest_refactor(target_commit: str = "HEAD", agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
+    start = perf_counter()
+    import os, json
+    
+    root = target_root(workspace)
+    history_file = os.path.join(root, ".pi_lite", "runtime_graph_history.jsonl")
+    history = []
+    
+    if os.path.exists(history_file):
+        with open(history_file, "r") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    history.append(json.loads(line))
+                    
+    payload = {
+        "history": history,
+        "blast_radius": "unknown"
+    }
+    
+    try:
+        report = await rpc.call("predict_guidance", payload)
+        if isinstance(report, dict) and "refactor_plan" in report and report["refactor_plan"] is not None:
+            plan = report["refactor_plan"]
+            plan["source"] = {
+                "engine": "predict_guidance",
+                "version": "v2",
+                "mode": "advisory"
+            }
+            
+            output = [
+                "=== Pi Lite Autonomous Refactoring Advisor ===",
+                "STATUS: SUGGESTION ONLY - REQUIRES HUMAN APPROVAL",
+                "",
+                f"Source Engine:         {plan.get('source', {}).get('engine', 'Unknown')}",
+                f"Source Version:        {plan.get('source', {}).get('version', 'Unknown')}",
+                f"Root Cause Identified: {plan.get('root_cause', 'Unknown')}",
+                f"Blast Radius Domain:   {plan.get('blast_radius_domain', 'Unknown')}",
+                f"Risk Level:            {plan.get('risk_level', 'unknown').upper()}",
+                f"Expected Improvement:  +{plan.get('expected_improvement', 0.0)}%",
+                "",
+                "Causal Chain:"
+            ]
+            
+            for link in plan.get("causal_chain", []):
+                output.append(f"  -> {link}")
+                
+            output.append("")
+            output.append("Affected Nodes:")
+            
+            for node in plan.get("affected_nodes", []):
+                output.append(f"  - {node}")
+                
+            output.append("")
+            output.append("Suggested Actions (Advisory):")
+            
+            for action in plan.get("suggested_actions", []):
+                for key, val in action.items():
+                    if key == "SplitProvider":
+                        output.append(f"  [x] Split Provider '{val['target']}' into a derived + raw layer.")
+                    elif key == "IntroduceMemoization":
+                        output.append(f"  [x] Insert a memoized selector boundary before '{val['target']}'.")
+                    elif key == "IsolateSelector":
+                        output.append(f"  [x] Introduce selector isolation boundary around '{val['target']}'.")
+                    elif key == "AddCachingLayer":
+                        output.append(f"  [x] Add caching layer to '{val['target']}'.")
+                    elif key == "ReduceFanout":
+                        output.append(f"  [x] Reduce downstream fanout from '{val['source']}'.")
+                    elif key == "DecoupleLayerBoundary":
+                        output.append(f"  [x] Decouple boundary: Introduce intermediary State Provider between '{val['source']}' and '{val['dest']}'.")
+                    elif key == "ThrottleUpdateChain":
+                        output.append(f"  [x] Throttle Updates: Use distinctUntilChanged or debounce between '{val['source']}' and '{val['dest']}'.")
+                    elif key == "EnforceBoundaryIsolation":
+                        output.append(f"  [x] Enforce Boundary Isolation: Prevent '{val['from']}' from mutating '{val['to']}'.")
+                    elif key == "ExtractSubgraph":
+                        output.append(f"  [x] Extract Subgraph: Cluster these nodes into an independent component: {val['nodes']}.")
+                    elif key == "InvertDependency":
+                        output.append(f"  [x] Invert Dependency: Reroute flow from '{val['source']}' to '{val['target']}'.")
+                    else:
+                        output.append(f"  [x] {key}: {val}")
+                        
+            return format_json(response_envelope("\n".join(output), plan, risk=plan.get("risk_level", "low"), confidence=0.85, scope="repo", meta={"tool": "suggest_refactor", "latency_ms": elapsed_ms(start)}))
+        else:
+            return format_json(response_envelope("Architecture is stable. No refactoring suggestions necessary.", None, risk="low", confidence=1.0, scope="repo", meta={"tool": "suggest_refactor", "latency_ms": elapsed_ms(start)}))
+            
+    except Exception as e:
+        logger.error(f"Native suggest_refactor failed: {e}")
+        return format_json(response_envelope(f"Failed to suggest refactor: {e}", None, risk="high", confidence=0.0, scope="repo", meta={"tool": "suggest_refactor", "latency_ms": elapsed_ms(start)}))
+
+@mcp.tool()
+async def simulate_refactor(
+    action: dict,
+    workspace: str | None = None,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    intent: str | None = None
+) -> str:
+    """Run a counterfactual simulation of a RefactorAction and return the Expected Impact Report.
+    The action should be a dictionary matching the RefactorAction enum payload structure.
+    Example: {"ReduceFanout": {"source": "market_feed"}}
+    """
+    start = perf_counter()
+    import os, json
+    
+    try:
+        report = await rpc.call("simulate_refactor", action)
+        
+        output = [
+            "=== Pi Lite Counterfactual Simulator ===",
+            "STATUS: EXPECTED IMPACT REPORT (NO EXECUTION)",
+            "",
+            f"Simulated Action:      {list(action.keys())[0]}",
+            f"Edges Removed:         {report.get('edges_removed', 0)}",
+            f"Updates Reduced:       {report.get('updates_reduced', 0)}",
+            f"Fanout Delta:          {report.get('fanout_delta', 0)}",
+            f"Boundaries Resolved:   {'Yes' if report.get('boundaries_resolved') else 'No'}",
+            ""
+        ]
+        
+        return format_json(response_envelope("\n".join(output), report, risk="low", confidence=0.95, scope="repo", meta={"tool": "simulate_refactor", "latency_ms": elapsed_ms(start)}))
+    except Exception as e:
+        logger.error(f"Native simulate_refactor failed: {e}")
+        return format_json(response_envelope(f"Failed to simulate refactor: {e}", None, risk="high", confidence=0.0, scope="repo", meta={"tool": "simulate_refactor", "latency_ms": elapsed_ms(start)}))

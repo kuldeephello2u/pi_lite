@@ -197,6 +197,8 @@
       <section><h2>Route Links</h2><div id="route-links"></div></section>
       <section><h2>Telemetry Provenance</h2><div id="provenance"></div></section>
       <section style="grid-column: span 2"><h2>Route Link Examples</h2><table id="routeLinkExamples"></table></section>
+      <section style="grid-column: span 2"><h2>Phase 57 Compliance Audit</h2><table id="complianceAudit"></table></section>
+      <section style="grid-column: span 2"><h2>Benchmark Runs Audit</h2><table id="benchmarkRuns"></table></section>
       <section><h2>Recent Tool Activity</h2><div id="recent"></div></section>
       <section><h2>Telemetry Context</h2><div id="context"></div></section>
       <section style="grid-column: span 2"><h2>Raw Reports</h2><pre id="raw"></pre></section>
@@ -328,10 +330,74 @@
         rows.push(row('Avg calls/session', ag.avg_calls_per_session ?? 0));
       }
       rows.push(row('Followed by edit', ag.tasks_followed_by_edit ?? 0));
+      rows.push(row('Protected writes', ag.protected_writes ?? 0));
+      rows.push(row('Unprotected writes', ag.unprotected_writes ?? 0));
       rows.push(row('Followed by commit', ag.tasks_followed_by_commit ?? 0));
       rows.push(row('Tasks abandoned', ag.tasks_abandoned_after_pi_lite ?? 0));
+      rows.push(row('Dependency Discovery', (ag.dependency_discovery ?? 0) + ' items'));
+      rows.push(row('Plan Correction', (ag.plan_correction ?? 0) + ' items'));
+      rows.push(row('Plan Removal', (ag.plan_removal ?? 0) + ' items'));
       const note = ag.telemetry_message ? `<div class="warning" style="margin-top:12px">${ag.telemetry_message}${ag.telemetry_action ? '<br>' + ag.telemetry_action : ''}</div>` : '';
       $('antigravity').innerHTML = rows.join('') + note;
+    }
+
+    function renderComplianceAudit(data) {
+      const ag = data.antigravity || {};
+      const sessions = ag.non_compliant_sessions || [];
+      if (!sessions.length) {
+        $('complianceAudit').innerHTML = '<tr><td colspan="3" class="empty">No non-compliant sessions found. 100% Protected Writes!</td></tr>';
+        return;
+      }
+      $('complianceAudit').innerHTML = '<thead><tr><th>Task/Session ID</th><th>Consulted</th><th>Classification</th></tr></thead><tbody>' + sessions.map(s => `<tr><td><div class="tool">${s.task.substring(0, 8)}...</div></td><td><span class="badge warn">FALSE</span></td><td><span class="badge ${s.reason === 'freshness violation' ? 'orange' : 'red'}">${s.reason.toUpperCase()}</span></td></tr>`).join('') + '</tbody>';
+    }
+
+    async function renderBenchmarkRuns() {
+      try {
+        const res = await fetch('/api/benchmark-report', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const runs = data.runs || [];
+        if (!runs.length) {
+          $('benchmarkRuns').innerHTML = '<tr><td colspan="6" class="empty">No benchmark runs recorded yet. Run the benchmark suite to populate.</td></tr>';
+          return;
+        }
+        $('benchmarkRuns').innerHTML = '<thead><tr><th>Scenario</th><th>Pi Lite</th><th>Duration</th><th>Files</th><th>Tests Run</th><th>Failures</th></tr></thead><tbody>' + 
+          runs.map((r, i) => {
+            const filesList = (r.files_changed || []).map(f => `<div class="event-meta" style="font-size:10px">${f}</div>`).join('');
+            const failuresList = (r.failures || []).map(f => `<div class="event-meta" style="color:var(--red);font-size:10px">${f}</div>`).join('');
+            const followupsList = (r.followups || []).map(f => `<div class="event-meta" style="font-size:10px">${f}</div>`).join('');
+            const isGood = r.failures && r.failures.length === 0;
+            return `
+              <tr style="cursor: pointer; transition: background 0.2s;" onclick="document.getElementById('bench-detail-${i}').style.display = document.getElementById('bench-detail-${i}').style.display === 'none' ? 'table-row' : 'none';" onmouseover="this.style.background='rgba(255,255,255,0.05)'" onmouseout="this.style.background='transparent'">
+                <td><div class="tool">${r.scenario}</div><div class="event-meta">ID: ${r.task_id ? r.task_id.substring(0, 8) : 'unknown'}</div></td>
+                <td><span class="badge ${r.pi_lite_enabled ? 'good' : 'warn'}">${r.pi_lite_enabled ? 'ENABLED' : 'DISABLED'}</span></td>
+                <td>${r.completion_time_minutes ?? 0}m</td>
+                <td>${(r.files_changed || []).length} files</td>
+                <td><div class="event-meta" style="font-size: 11px;">${(r.tests_run || []).length > 0 ? (r.tests_run || []).join(', ') : 'None'}</div></td>
+                <td><span class="badge ${!isGood ? 'bad' : 'good'}">${r.failures ? r.failures.length : 0} errors</span></td>
+              </tr>
+              <tr id="bench-detail-${i}" style="display: none; background: rgba(0,0,0,0.2);">
+                <td colspan="6" style="padding: 16px;">
+                  <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+                    <div>
+                      <strong>Files Changed:</strong>
+                      <div style="margin-top: 8px; max-height: 120px; overflow-y: auto;">${filesList || '<span class="empty">None</span>'}</div>
+                    </div>
+                    <div>
+                      <strong>Failures:</strong>
+                      <div style="margin-top: 8px; max-height: 120px; overflow-y: auto;">${failuresList || '<span class="empty">None</span>'}</div>
+                    </div>
+                    <div style="grid-column: span 2;">
+                      <strong>Followups Needed:</strong>
+                      <div style="margin-top: 8px;">${followupsList || '<span class="empty">None</span>'}</div>
+                    </div>
+                  </div>
+                </td>
+              </tr>`;
+          }).join('') + '</tbody>';
+      } catch (e) {
+        console.error("Failed to render benchmark runs:", e);
+      }
     }
 
     function renderRouteLinks(data) { const rl = data.route_link_summary || {}; $('route-links').innerHTML = [row('Client API calls', rl.client_calls ?? 0), row('Server routes', rl.http_routes ?? 0), row('Route links', rl.route_links ?? 0), row('WebSocket links', rl.websocket_links ?? 0), row('Methods', Object.keys(rl.methods || {}).length), row('Top clients', rl.top_client_services?.[0]?.service || '—'), row('Top servers', rl.top_server_services?.[0]?.service || '—')].join(''); }
@@ -908,6 +974,8 @@
         renderSecurity(x);
         renderRouteLinks(data);
         renderRouteLinkExamples(data);
+        renderComplianceAudit(data);
+        renderBenchmarkRuns();
         renderRecent(x);
         renderProvenance(data);
         renderContext(data);

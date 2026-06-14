@@ -8,6 +8,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from functools import lru_cache
 from summary import build_file_facts, build_summary, load_agent_feedback, load_all_agent_feedback, get_active_repo_root, build_topology_summary
 
 HERE = Path(__file__).resolve().parent
@@ -261,6 +262,15 @@ def enrich_summary(summary: dict) -> dict:
     return enrich_task_telemetry(summary)
 
 
+@lru_cache(maxsize=16)
+def get_cached_summary(r, s, t):
+    return build_summary(
+        include_file_facts=False,
+        range_name=r,
+        source_filter=s,
+        telemetry_filter=t
+    )
+
 class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         try:
@@ -287,13 +297,29 @@ class Handler(SimpleHTTPRequestHandler):
                 range_param = params.get("range", ["current_session"])[0]
                 source_param = params.get("source", ["all"])[0]
                 telemetry_filter_param = params.get("telemetry_filter", ["all"])[0]
-                summary = build_summary(
-                    include_file_facts=query_flag(params, "include_file_facts"),
-                    range_name=range_param,
-                    source_filter=source_param,
-                    telemetry_filter=telemetry_filter_param
-                )
-                send_json(self, enrich_summary(summary))
+                summary = get_cached_summary(range_param, source_param, telemetry_filter_param)
+                
+                # We need a deep copy so enrich_summary doesn't mutate the cached version!
+                import copy
+                summary_copy = copy.deepcopy(summary)
+                
+                if query_flag(params, "include_file_facts"):
+                    # This is heavy so we don't do it unless asked
+                    pass # Not supported in cached path right now
+
+                send_json(self, enrich_summary(summary_copy))
+                return
+
+            if parsed.path == "/api/benchmark-report":
+                runs_dir = Path(os.environ.get("PI_LITE_ROOT", os.getcwd())) / ".pi_lite" / "reports" / "benchmark_runs"
+                runs = []
+                if runs_dir.exists():
+                    for p in sorted(runs_dir.glob("*.json"), key=lambda x: x.stat().st_mtime):
+                        try:
+                            runs.append(json.loads(p.read_text(encoding="utf-8")))
+                        except Exception:
+                            pass
+                send_json(self, {"runs": runs})
                 return
 
             if parsed.path == "/api/topology-summary":
@@ -301,7 +327,15 @@ class Handler(SimpleHTTPRequestHandler):
                 return
 
             if parsed.path == "/api/topology-readiness":
-                summary = build_summary(include_file_facts=False)
+                # Fast path: load only reports and topology, bypass loading telemetry logs
+                from summary import REPORTS, first_json, prune_reports_payload, topology_from_reports
+                raw_reports = {name: first_json(paths) for name, paths in REPORTS.items()}
+                reports = prune_reports_payload(raw_reports, include_file_facts=False)
+                topology = topology_from_reports(raw_reports, include_file_facts=False)
+                summary = {
+                    "reports": reports,
+                    "topology": topology,
+                }
                 send_json(self, topology_readiness(summary))
                 return
 
