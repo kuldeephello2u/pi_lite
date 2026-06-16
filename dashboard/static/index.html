@@ -110,6 +110,52 @@
       border-color: var(--primary);
       box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
     }
+
+    /* Tabs Layout Styling */
+    .tabs-nav {
+      display: flex;
+      gap: 12px;
+      margin-bottom: 24px;
+      background: rgba(15, 23, 42, 0.4);
+      padding: 6px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      width: fit-content;
+      backdrop-filter: blur(8px);
+    }
+    .tab-btn {
+      background: transparent;
+      border: 0;
+      color: var(--muted);
+      padding: 8px 20px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s;
+      outline: none;
+    }
+    .tab-btn:hover {
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.05);
+    }
+    .tab-btn.active {
+      color: #030712;
+      background: var(--primary);
+      font-weight: 700;
+      box-shadow: 0 2px 4px rgba(56, 189, 248, 0.2);
+    }
+    .tab-content {
+      display: none;
+    }
+    .tab-content.active {
+      display: block;
+      animation: fadeIn 0.25s ease-out;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
   </style>
 </head>
 <body>
@@ -176,11 +222,11 @@
       </div>
     </div>
 
-    <!-- API Keys Configuration Card -->
+    <!-- API Keys Configuration Card (Shown Globally at top for easy setup) -->
     <section style="margin-bottom: 24px; background: rgba(30,41,59,0.4); border: 1px solid var(--border); border-radius: 16px; padding: 24px; backdrop-filter: blur(10px);">
       <h2 style="margin-top: 0; margin-bottom: 20px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); border-bottom: 1px solid var(--border); padding-bottom: 8px;">API Keys Configuration</h2>
       <div style="margin-bottom: 16px; font-size: 13px; color: var(--muted);">
-        Configure global API keys for semantic workspace exploration. Masks (`***` or `gsk_***...`) indicate saved keys; leave unchanged or enter a new value to update. Clear the field to delete a key.
+        Configure global API keys for semantic workspace exploration. Masks (`***` or `gsk_***...`) indicate saved keys; enter a new value to update. Clear the field to delete.
       </div>
       <div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-end;">
         <div style="flex: 1; min-width: 280px; display: flex; flex-direction: column;">
@@ -198,48 +244,77 @@
       <div id="keysStatus" style="margin-top: 12px; font-size: 13px; display: none;"></div>
     </section>
 
-    <section style="margin-bottom: 24px;">
-      <h2>High-Level KPIs</h2>
-      <div class="kpi-grid" id="kpis">
-        <div class="kpi-box"><span class="kpi-label">Active Nodes</span><span class="kpi-value" id="kpi-nodes">--</span></div>
-        <div class="kpi-box"><span class="kpi-label">Total Edges</span><span class="kpi-value" id="kpi-edges">--</span></div>
-        <div class="kpi-box"><span class="kpi-label">Memory RSS</span><span class="kpi-value" id="kpi-rss">--</span></div>
-        <div class="kpi-box"><span class="kpi-label">Avg Latency</span><span class="kpi-value" id="kpi-latency">--</span></div>
-      </div>
-    </section>
+    <!-- Tab Navigation Bar -->
+    <div class="tabs-nav">
+      <button class="tab-btn active" onclick="switchTab('overview')">📊 Overview & Health</button>
+      <button class="tab-btn" onclick="switchTab('governance')">🛡️ Business Governance</button>
+      <button class="tab-btn" onclick="switchTab('agent')">🧠 Agent Telemetry</button>
+      <button class="tab-btn" onclick="switchTab('analytics')">🔬 Advanced Analytics</button>
+    </div>
 
-    <div class="grid-main">
-      <section>
-        <h2>Topology Summary</h2>
-        <div id="topology-summary">
-          <div class="data-row"><span class="data-label">Status</span><span class="badge state-unknown" id="topo-summary-ready" style="font-size: 11px;">Loading...</span></div>
-          <div class="data-row"><span class="data-label">Files Scanned</span><span class="data-value" id="topo-summary-files">--</span></div>
-          <div class="data-row"><span class="data-label">HTTP Routes</span><span class="data-value" id="topo-summary-routes">--</span></div>
-          <div class="data-row"><span class="data-label">Client Calls</span><span class="data-value" id="topo-summary-calls">--</span></div>
-          <div class="data-row"><span class="data-label">Route Links</span><span class="data-value" id="topo-summary-links">--</span></div>
-          <div class="data-row"><span class="data-label">Freshness Age</span><span class="data-value" id="topo-summary-age">--</span></div>
+    <!-- TAB 1: OVERVIEW & HEALTH -->
+    <div id="tab-overview" class="tab-content active">
+      <section style="margin-bottom: 24px;">
+        <h2>High-Level KPIs</h2>
+        <div class="kpi-grid" id="kpis">
+          <div class="kpi-box"><span class="kpi-label">Active Nodes</span><span class="kpi-value" id="kpi-nodes">--</span></div>
+          <div class="kpi-box"><span class="kpi-label">Total Edges</span><span class="kpi-value" id="kpi-edges">--</span></div>
+          <div class="kpi-box"><span class="kpi-label">Memory RSS</span><span class="kpi-value" id="kpi-rss">--</span></div>
+          <div class="kpi-box"><span class="kpi-label">Avg Latency</span><span class="kpi-value" id="kpi-latency">--</span></div>
         </div>
       </section>
-      <section><h2>System Status</h2><div id="system"></div></section>
-      <section><h2>Graph Breakdown</h2><div id="breakdown"></div></section>
-      <section><h2>Agent Activity</h2><div id="antigravity"></div></section>
-      <section><h2>Filtered Trust Metrics</h2><div id="trust-metrics"></div></section>
-      <section><h2>Warnings</h2><div id="warnings"></div></section>
-      <section style="grid-column: span 2"><h2>Business Concepts & Rules</h2><div id="business-concepts"></div></section>
-      <section style="grid-column: span 2"><h2>Stale Script & Test Loop Contention Alerts</h2><div id="stale-script-log"></div></section>
-      <section style="grid-column: span 2"><h2>Agent Feedback / Friction Log</h2><div id="feedback-log"></div></section>
-      <section style="grid-column: span 2"><h2>MCP Tool Telemetry</h2><table><thead><tr><th>Tool</th><th>Calls</th><th>Failures</th><th>Retries</th><th>Abandoned</th><th>Latency</th><th>Edits</th><th>Telemetry</th></tr></thead><tbody id="toolRows"></tbody></table></section>
-      <section><h2>Cache Performance</h2><div id="cache"></div></section>
-      <section><h2>Invalidation</h2><div id="invalidation"></div></section>
-      <section><h2>Security Topology</h2><div id="security"></div></section>
-      <section><h2>Route Links</h2><div id="route-links"></div></section>
-      <section><h2>Telemetry Provenance</h2><div id="provenance"></div></section>
-      <section style="grid-column: span 2"><h2>Route Link Examples</h2><table id="routeLinkExamples"></table></section>
-      <section style="grid-column: span 2"><h2>Phase 57 Compliance Audit</h2><table id="complianceAudit"></table></section>
-      <section style="grid-column: span 2"><h2>Benchmark Runs Audit</h2><table id="benchmarkRuns"></table></section>
-      <section><h2>Recent Tool Activity</h2><div id="recent"></div></section>
-      <section><h2>Telemetry Context</h2><div id="context"></div></section>
-      <section style="grid-column: span 2"><h2>Raw Reports</h2><pre id="raw"></pre></section>
+
+      <div class="grid-main">
+        <section><h2>System Status</h2><div id="system"></div></section>
+        <section><h2>Warnings</h2><div id="warnings"></div></section>
+        <section><h2>Telemetry Provenance</h2><div id="provenance"></div></section>
+      </div>
+    </div>
+
+    <!-- TAB 2: BUSINESS GOVERNANCE -->
+    <div id="tab-governance" class="tab-content">
+      <div class="grid-main">
+        <section style="grid-column: span 2"><h2>Business Concepts & Rules</h2><div id="business-concepts"></div></section>
+        <section style="grid-column: span 2"><h2>Stale Script & Test Loop Contention Alerts</h2><div id="stale-script-log"></div></section>
+        <section style="grid-column: span 2"><h2>Phase 57 Compliance Audit</h2><table id="complianceAudit"></table></section>
+        <section style="grid-column: span 2"><h2>Benchmark Runs Audit</h2><table id="benchmarkRuns"></table></section>
+      </div>
+    </div>
+
+    <!-- TAB 3: AGENT TELEMETRY -->
+    <div id="tab-agent" class="tab-content">
+      <div class="grid-main">
+        <section><h2>Agent Activity</h2><div id="antigravity"></div></section>
+        <section><h2>Filtered Trust Metrics</h2><div id="trust-metrics"></div></section>
+        <section style="grid-column: span 2"><h2>Agent Feedback / Friction Log</h2><div id="feedback-log"></div></section>
+        <section style="grid-column: span 2"><h2>MCP Tool Telemetry</h2><table><thead><tr><th>Tool</th><th>Calls</th><th>Failures</th><th>Retries</th><th>Abandoned</th><th>Latency</th><th>Edits</th><th>Telemetry</th></tr></thead><tbody id="toolRows"></tbody></table></section>
+        <section><h2>Recent Tool Activity</h2><div id="recent"></div></section>
+        <section><h2>Telemetry Context</h2><div id="context"></div></section>
+      </div>
+    </div>
+
+    <!-- TAB 4: ADVANCED ANALYTICS -->
+    <div id="tab-analytics" class="tab-content">
+      <div class="grid-main">
+        <section>
+          <h2>Topology Summary</h2>
+          <div id="topology-summary">
+            <div class="data-row"><span class="data-label">Status</span><span class="badge state-unknown" id="topo-summary-ready" style="font-size: 11px;">Loading...</span></div>
+            <div class="data-row"><span class="data-label">Files Scanned</span><span class="data-value" id="topo-summary-files">--</span></div>
+            <div class="data-row"><span class="data-label">HTTP Routes</span><span class="data-value" id="topo-summary-routes">--</span></div>
+            <div class="data-row"><span class="data-label">Client Calls</span><span class="data-value" id="topo-summary-calls">--</span></div>
+            <div class="data-row"><span class="data-label">Route Links</span><span class="data-value" id="topo-summary-links">--</span></div>
+            <div class="data-row"><span class="data-label">Freshness Age</span><span class="data-value" id="topo-summary-age">--</span></div>
+          </div>
+        </section>
+        <section><h2>Graph Breakdown</h2><div id="breakdown"></div></section>
+        <section><h2>Cache Performance</h2><div id="cache"></div></section>
+        <section><h2>Invalidation</h2><div id="invalidation"></div></section>
+        <section><h2>Security Topology</h2><div id="security"></div></section>
+        <section><h2>Route Links</h2><div id="route-links"></div></section>
+        <section style="grid-column: span 2"><h2>Route Link Examples</h2><table id="routeLinkExamples"></table></section>
+        <section style="grid-column: span 2"><h2>Raw Reports</h2><pre id="raw"></pre></section>
+      </div>
     </div>
   </main>
 
@@ -1111,6 +1186,22 @@
         statusDiv.textContent = `Network error: ${e.message}`;
       }
     }
+
+    function switchTab(tabId) {
+      document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
+      document.querySelectorAll('.tab-content').forEach(content => content.classList.remove('active'));
+      
+      const btn = document.querySelector(`button[onclick="switchTab('${tabId}')"]`);
+      if (btn) btn.classList.add('active');
+      const content = document.getElementById(`tab-${tabId}`);
+      if (content) content.classList.add('active');
+      
+      localStorage.setItem('active_tab', tabId);
+    }
+    
+    // Restore active tab on load
+    const savedTab = localStorage.getItem('active_tab') || 'overview';
+    switchTab(savedTab);
 
     loadKeys();
     load();
