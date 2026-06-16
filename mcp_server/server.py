@@ -1512,6 +1512,7 @@ async def perform_mcp_validation(mcp_instance, custom_schema_dir: str | None = N
     # 1. Get registered tool names from FastMCP instance
     try:
         registered_tools = [t.name for t in await mcp_instance.list_tools()]
+        logger.info(f"Registered tools list during validation: {registered_tools}")
     except Exception as e:
         logger.error(f"[MCP Validation] Error listing registered tools: {e}")
         registered_tools = []
@@ -1605,21 +1606,7 @@ async def run_startup_validation():
         logger.error(f"[MCP Validation] Startup validation failed: {e}")
 
 
-if __name__ == "__main__":
-    import asyncio
-    transport = os.environ.get("MCP_TRANSPORT", "stdio")
-    
-    # Run startup validation ONLY if not using stdio transport to prevent JSON-RPC corruption
-    if transport != "stdio":
-        try:
-            asyncio.run(run_startup_validation())
-        except Exception as e:
-            logger.error(f"Error running startup MCP validation: {e}")
 
-    if transport == "sse":
-        mcp.run(transport="sse", host="0.0.0.0", port=8000)
-    else:
-        mcp.run(transport="stdio")
 
 
 
@@ -1798,3 +1785,358 @@ async def simulate_refactor(
     except Exception as e:
         logger.error(f"Native simulate_refactor failed: {e}")
         return format_json(response_envelope(f"Failed to simulate refactor: {e}", None, risk="high", confidence=0.0, scope="repo", meta={"tool": "simulate_refactor", "latency_ms": elapsed_ms(start)}))
+
+
+def query_llm_urllib(prompt: str, api_key: str, provider: str) -> str:
+    import json
+    import urllib.request
+    import urllib.error
+    
+    user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    if provider == "groq":
+        url = "https://api.groq.com/openai/v1/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": user_agent
+        }
+        payload = {
+            "model": "llama-3.1-8b-instant",
+            "messages": [
+                {"role": "system", "content": "You are a repository-exploration assistant. Your goal is to guide the user to the exact file paths and line numbers containing the requested logic. Keep your reasoning brief. Use the search functions provided."},
+                {"role": "user", "content": prompt}
+            ],
+            "temperature": 0.0
+        }
+    elif provider == "gemini":
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": user_agent
+        }
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": 0.0,
+                "maxOutputTokens": 4096,
+                # Cap thinking budget to avoid the default 'dynamic' mode which
+                # can burn 120s+ on 10KB+ prompts before producing any output.
+                # 1024 tokens gives enough reasoning for quality structured output
+                # while keeping latency well under the 120s network timeout.
+                "thinkingConfig": {"thinkingBudget": 1024}
+            }
+        }
+    else:
+        raise ValueError(f"Unknown provider: {provider}")
+
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as response:
+            res_data = response.read().decode("utf-8")
+            res_json = json.loads(res_data)
+            if provider == "groq":
+                return res_json["choices"][0]["message"]["content"]
+            else:
+                return res_json["candidates"][0]["content"]["parts"][0]["text"]
+    except urllib.error.HTTPError as e:
+        error_body = e.read().decode("utf-8") if e.fp else ""
+        raise RuntimeError(f"LLM API request failed with HTTP status {e.code}: {e.reason}. Body: {error_body}")
+    except Exception as e:
+        raise RuntimeError(f"LLM API request failed: {e}")
+
+
+def run_fastcontext_exploration(root_dir: str, query: str, api_key: str, provider: str) -> str:
+    import os
+    import re
+    import json
+    from pathlib import Path
+    
+    root_path = Path(root_dir).resolve()
+    
+    IGNORE_DIRS = {
+        ".git", ".github", ".venv_audit", ".venv", "node_modules", 
+        "__pycache__", ".mypy_cache", ".pytest_cache", ".vscode", "data", "logs", "build",
+        ".dart_tool", "android", "ios", "web", "windows", "linux", "macos",
+        ".pi_lite", "temp_pi_lite", ".agents", "tests", "test", "scripts", "docs", "alembic"
+    }
+    IGNORE_EXTENSIONS = {
+        ".png", ".jpg", ".jpeg", ".ico", ".zip", ".tar", ".gz", ".db", ".lock", ".pdf", ".mp4", ".mp3", ".wav", ".webp",
+        ".jsonl", ".log", ".pyc"
+    }
+    
+    file_paths = []
+    for root, dirs, files in os.walk(root_path):
+        dirs[:] = [d for d in dirs if d not in IGNORE_DIRS]
+        
+        for file in files:
+            ext = Path(file).suffix.lower()
+            if ext in IGNORE_EXTENSIONS:
+                continue
+            if file.startswith("scratch_"):
+                continue
+            
+            full_path = Path(root) / file
+            try:
+                rel_path = full_path.relative_to(root_path)
+                file_paths.append(str(rel_path))
+            except ValueError:
+                continue
+                
+    # Tokenize query to find keywords (keep 2+ letter words like db, oi, etc.)
+    keywords = [w.lower() for w in re.findall(r'[a-zA-Z0-9]+', query) if len(w) >= 2]
+    # Filter out common stop words
+    stop_words = {"find", "the", "where", "what", "how", "file", "code", "logic", "implement", "here", "show", "search", "query"}
+    keywords = [k for k in keywords if k not in stop_words]
+    
+    def score_path(rel_path: str) -> int:
+        score = 0
+        path_lower = rel_path.lower()
+        for kw in keywords:
+            if kw in path_lower:
+                score += 10
+                # Extra points if the keyword is an exact path segment
+                segments = re.split(r'[/\\._-]', path_lower)
+                if kw in segments:
+                    score += 5
+        return score
+
+    # Sort files: files with higher scores first. For files with equal scores, preserve alphabetical order
+    scored_files = [(score_path(p), p) for p in file_paths]
+    scored_files.sort(key=lambda x: (-x[0], x[1]))
+    all_files = [p for score, p in scored_files]
+
+    # Limit flat list in the initial prompt to 60 files to stay under token/latency limits
+    if len(all_files) > 60:
+        file_paths = all_files[:60] + [f"... and {len(all_files) - 60} more files (truncated)"]
+    else:
+        file_paths = list(all_files)
+
+
+    init_prompt = f"""
+We need to explore the codebase to address this request: "{query}"
+
+Here is the flat list of files in the repository:
+{json.dumps(file_paths, indent=2)}
+
+Please select which files or terms we should explore further.
+Provide your response in this JSON format:
+{{
+  "reasoning": "Brief justification",
+  "grep_patterns": ["pattern1", "pattern2"],
+  "files_to_read": [
+     {{"path": "relative/path/to/file.py", "start_line": 1, "end_line": 50}}
+  ]
+}}
+Only return the raw JSON object. Do not include markdown code block backticks.
+"""
+
+    print(f"[FASTCONTEXT] Sending initial planning prompt to LLM (Provider: {provider}, File count: {len(file_paths)})...")
+    plan_raw = query_llm_urllib(init_prompt, api_key, provider)
+    plan_raw = re.sub(r"```json|```", "", plan_raw).strip()
+    try:
+        plan = json.loads(plan_raw)
+    except Exception as e:
+        match = re.search(r"\{.*\}", plan_raw, re.DOTALL)
+        if match:
+            plan = json.loads(match.group(0))
+        else:
+            raise RuntimeError(f"Failed to parse initial exploration plan: {e}. Raw response: {plan_raw}")
+
+    print(f"[FASTCONTEXT] Planning response received.")
+    print(f"  Reasoning: {plan.get('reasoning')}")
+    print(f"  Grep patterns: {plan.get('grep_patterns', [])}")
+    print(f"  Files to read: {[f.get('path') for f in plan.get('files_to_read', [])]}")
+
+    evidence = []
+    
+    def grep_file(pattern: str) -> str:
+        matches = []
+        try:
+            rx = re.compile(pattern, re.IGNORECASE)
+            for rel_path in all_files:
+                full_path = root_path / rel_path
+                try:
+                    with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
+                        for line_num, line in enumerate(f, 1):
+                            if rx.search(line):
+                                matches.append(f"{rel_path}:{line_num}: {line.strip()}")
+                                if len(matches) >= 30:
+                                    return "\n".join(matches) + "\n... (truncated)"
+                except Exception:
+                    continue
+        except Exception as e:
+            return f"Error executing grep: {e}"
+        return "\n".join(matches) if matches else "No matches found."
+
+    def read_lines(rel_path: str, start: int, end: int) -> str:
+        full_path = root_path / rel_path
+        if not full_path.exists():
+            return f"Error: File {rel_path} does not exist."
+        try:
+            lines = []
+            with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
+                for line_num, line in enumerate(f, 1):
+                    if start <= line_num <= end:
+                        lines.append(f"{line_num}: {line.rstrip()}")
+            return "\n".join(lines) if lines else "Empty line range."
+        except Exception as e:
+            return f"Error reading file: {e}"
+
+    print(f"[FASTCONTEXT] Running local grep searches...")
+    for pattern in plan.get("grep_patterns", []):
+        if pattern:
+            res = grep_file(pattern)
+            evidence.append(f"Grep results for '{pattern}':\n{res}\n")
+            
+    print(f"[FASTCONTEXT] Reading file segments...")
+    for file_info in plan.get("files_to_read", []):
+        path = file_info.get("path")
+        start = file_info.get("start_line", 1)
+        end = file_info.get("end_line", 100)
+        if path:
+            res = read_lines(path, start, end)
+            evidence.append(f"Content of {path} (Lines {start}-{end}):\n{res}\n")
+
+    # Cap evidence size per provider to avoid rate limits and truncated output.
+    # Groq free tier: 6,000 TPM → keep evidence under ~12,000 chars (~3,000 tokens).
+    # Gemini: no hard token limit but >20,000 chars causes slow/truncated synthesis.
+    MAX_EVIDENCE_CHARS = 12_000 if provider == "groq" else 20_000
+    evidence_text = "".join(evidence)
+    if len(evidence_text) > MAX_EVIDENCE_CHARS:
+        evidence_text = evidence_text[:MAX_EVIDENCE_CHARS] + \
+            f"\n\n... [Evidence truncated at {MAX_EVIDENCE_CHARS} chars to stay within model limits. " \
+            f"Focus synthesis on the evidence shown above.]\n"
+
+    final_prompt = f"""
+We are locating the code for this request: "{query}"
+
+Here is the evidence gathered:
+{evidence_text}
+
+Please output the final list of specific file paths and line ranges where the code resides.
+Format your output as a clear markdown table with columns: File Path | Line Range | Description.
+"""
+    try:
+        with open("/home/kuldeep/.gemini/antigravity-ide/scratch/last_final_prompt.txt", "w", encoding="utf-8") as f:
+            f.write(final_prompt)
+    except Exception:
+        pass
+    print(f"[FASTCONTEXT] Sending final synthesis prompt to LLM (Evidence length: {sum(len(e) for e in evidence)} chars)...")
+    final_output = query_llm_urllib(final_prompt, api_key, provider)
+    return final_output
+
+
+@mcp.tool()
+async def explore_repository(
+    query: str,
+    workspace: str | None = None,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    intent: str | None = None
+) -> str:
+    """Explore the repository semantically using FastContext."""
+    start = perf_counter()
+    root = target_root(workspace)
+    
+    api_key = os.getenv("GROQ_API_KEY") or os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        try:
+            keys_file = Path(home) / ".pi_lite" / "keys.json"
+            if keys_file.exists():
+                with open(keys_file, "r") as f:
+                    keys = json.load(f)
+                    if keys.get("GROQ_API_KEY"):
+                        os.environ["GROQ_API_KEY"] = keys["GROQ_API_KEY"]
+                    if keys.get("GEMINI_API_KEY"):
+                        os.environ["GEMINI_API_KEY"] = keys["GEMINI_API_KEY"]
+                api_key = os.getenv("GROQ_API_KEY") or os.getenv("GEMINI_API_KEY")
+        except Exception:
+            pass
+
+    if not api_key:
+        return format_json(response_envelope(
+            "Error: Neither GROQ_API_KEY nor GEMINI_API_KEY is configured in the environment or keys.json.",
+            {"error": "Missing API key", "status": "error"},
+            risk="low",
+            confidence=1.0,
+            scope="runtime",
+            meta={"tool": "explore_repository", "latency_ms": elapsed_ms(start)}
+        ))
+    
+    try:
+        # Build ordered provider list: Groq first (faster, ~2s, lower token cost),
+        # Gemini second (~20s, higher daily capacity). Try each in order, falling
+        # through only on recoverable errors (rate-limit 429 or network timeout).
+        groq_key = os.getenv("GROQ_API_KEY")
+        gemini_key = os.getenv("GEMINI_API_KEY")
+
+        providers: list[tuple[str, str]] = []
+        if groq_key:
+            providers.append(("groq", groq_key))
+        if gemini_key:
+            providers.append(("gemini", gemini_key))
+
+        import asyncio
+        last_error: Exception | None = None
+        result: str | None = None
+
+        for provider, key in providers:
+            try:
+                result = await asyncio.to_thread(
+                    run_fastcontext_exploration, root, query, key, provider
+                )
+                break  # success — stop trying other providers
+            except Exception as e:
+                last_error = e
+                err_str = str(e)
+                # Only fall through to next provider for recoverable API errors.
+                # Code bugs or bad configs should surface immediately.
+                if any(tok in err_str for tok in ("429", "rate_limit", "timed out", "Too Many Requests", "RESOURCE_EXHAUSTED")):
+                    logger.warning(
+                        f"[explore_repository] {provider} failed ({type(e).__name__}: {e}), "
+                        f"trying next provider..."
+                    )
+                    continue
+                raise  # unexpected error — propagate to outer except
+
+        if result is None:
+            raise last_error  # type: ignore[misc]  — all providers exhausted
+
+        return format_json(response_envelope(
+            "Semantic exploration completed.",
+            {"result": result, "status": "success"},
+            risk="low",
+            confidence=0.9,
+            scope="repo",
+            meta={"tool": "explore_repository", "latency_ms": elapsed_ms(start)}
+        ))
+    except Exception as e:
+        logger.error(f"FastContext exploration failed: {e}")
+        return format_json(response_envelope(
+            f"Error during repository exploration: {e}",
+            {"error": str(e), "status": "error"},
+            risk="high",
+            confidence=0.0,
+            scope="repo",
+            meta={"tool": "explore_repository", "latency_ms": elapsed_ms(start)}
+        ))
+
+
+if __name__ == "__main__":
+    import asyncio
+    transport = os.environ.get("MCP_TRANSPORT", "stdio")
+    
+    # Run startup validation ONLY if not using stdio transport to prevent JSON-RPC corruption
+    if transport != "stdio":
+        try:
+            asyncio.run(run_startup_validation())
+        except Exception as e:
+            logger.error(f"Error running startup MCP validation: {e}")
+
+    if transport == "sse":
+        mcp.run(transport="sse", host="0.0.0.0", port=8000)
+    else:
+        mcp.run(transport="stdio")
+

@@ -35,12 +35,26 @@ pkill -f "dashboard/server.py" 2>/dev/null || true
 fuser -k 8000/tcp 8765/tcp 2>/dev/null || true
 sleep 1
 
-MCP_TRANSPORT=sse PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" "$VENV_PYTHON" -m mcp_server.server > "$LOG_DIR/mcp_bridge.log" 2>&1 &
-MCP_PID=$!
+if command -v setsid >/dev/null 2>&1; then
+  setsid env MCP_TRANSPORT=sse PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" "$VENV_PYTHON" -m mcp_server.server > "$LOG_DIR/mcp_bridge.log" 2>&1 &
+  MCP_PID=$!
+  disown $MCP_PID || true
 
-PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" python3 "$PI_LITE_HOME/dashboard/server.py" > "$LOG_DIR/dashboard.log" 2>&1 &
-DASHBOARD_PID=$!
+  setsid env PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" python3 "$PI_LITE_HOME/dashboard/server.py" > "$LOG_DIR/dashboard.log" 2>&1 &
+  DASHBOARD_PID=$!
+  disown $DASHBOARD_PID || true
+else
+  nohup env MCP_TRANSPORT=sse PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" "$VENV_PYTHON" -m mcp_server.server > "$LOG_DIR/mcp_bridge.log" 2>&1 &
+  MCP_PID=$!
+  disown $MCP_PID || true
+
+  nohup env PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" python3 "$PI_LITE_HOME/dashboard/server.py" > "$LOG_DIR/dashboard.log" 2>&1 &
+  DASHBOARD_PID=$!
+  disown $DASHBOARD_PID || true
+fi
 
 echo "MCP Bridge restarted on port 8000 (PID: $MCP_PID)"
 echo "Dashboard restarted at http://127.0.0.1:8765 (PID: $DASHBOARD_PID)"
 echo "Rust substrate was not stopped."
+
+

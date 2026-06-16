@@ -34,7 +34,7 @@ if [ "$PI_LITE_HOME/rust_core/target/release/pi_server" -nt "$SUBSTRATE_BIN" ]; 
     SUBSTRATE_BIN="$PI_LITE_HOME/rust_core/target/release/pi_server"
 fi
 
-LOG_DIR="/tmp"
+LOG_DIR="$PI_LITE_HOME/logs"
 SOCKET_PATH="/tmp/pi_lite_xray.sock"
 CANONICAL_LINK="/tmp/.pi_lite/active_rpc.sock"
 LOCK_PATH="$PROJECT_ROOT/.pi_lite/substrate.lock"
@@ -179,6 +179,16 @@ VENV_PYTHON="$PI_LITE_HOME/mcp_server/.venv/bin/python3"
 if [ ! -f "$VENV_PYTHON" ]; then
     echo "⚠️  Venv not found at $VENV_PYTHON, falling back to system python3"
     VENV_PYTHON="python3"
+fi
+
+# Kill any stale MCP bridge holding port 8000 before spawning a fresh one.
+# Without this, a second start leaves two processes: new code can't bind,
+# old code stays in service, and agents run against outdated behaviour.
+EXISTING_MCP_PID=$(ss -tlnp 2>/dev/null | grep ':8000' | grep -oP 'pid=\K[0-9]+' | head -1 || true)
+if [[ -n "$EXISTING_MCP_PID" ]]; then
+    echo "🧹 Killing stale MCP bridge (PID $EXISTING_MCP_PID) on port 8000..."
+    kill -9 "$EXISTING_MCP_PID" 2>/dev/null || true
+    sleep 1
 fi
 
 MCP_TRANSPORT=sse PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" "$VENV_PYTHON" -m mcp_server.server > "$LOG_DIR/mcp_bridge.log" 2>&1 &

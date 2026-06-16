@@ -110,6 +110,13 @@ check_health() {
         return 1
     fi
 
+    # 4. Check MCP Bridge is bound on port 8000.
+    # This is the most critical check — the substrate and dashboard can be
+    # alive while the bridge is crashed, leaving all MCP tool calls broken.
+    if ! ss -tlnp 2>/dev/null | grep -q ':8000'; then
+        return 1
+    fi
+
     return 0
 }
 

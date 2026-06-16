@@ -94,6 +94,22 @@
     .badge.state-partial { background: rgba(245, 158, 11, 0.15); color: var(--orange); border: 1px solid var(--orange); }
     .badge.state-no { background: rgba(239, 68, 68, 0.15); color: var(--red); border: 1px solid var(--red); }
     .badge.state-unknown { background: rgba(148, 163, 184, 0.15); color: var(--muted); border: 1px solid var(--muted); }
+    
+    input[type="text"], input[type="password"] {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 12px;
+      border-radius: 6px;
+      font-family: inherit;
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+    input[type="text"]:focus, input[type="password"]:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
+    }
   </style>
 </head>
 <body>
@@ -159,6 +175,28 @@
         <div><div class="kpi-label">Active Filter Range</div><div class="data-value" id="trust-active-range" style="text-align: left; font-size: 12px;">--</div></div>
       </div>
     </div>
+
+    <!-- API Keys Configuration Card -->
+    <section style="margin-bottom: 24px; background: rgba(30,41,59,0.4); border: 1px solid var(--border); border-radius: 16px; padding: 24px; backdrop-filter: blur(10px);">
+      <h2 style="margin-top: 0; margin-bottom: 20px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); border-bottom: 1px solid var(--border); padding-bottom: 8px;">API Keys Configuration</h2>
+      <div style="margin-bottom: 16px; font-size: 13px; color: var(--muted);">
+        Configure global API keys for semantic workspace exploration. Masks (`***` or `gsk_***...`) indicate saved keys; leave unchanged or enter a new value to update. Clear the field to delete a key.
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-end;">
+        <div style="flex: 1; min-width: 280px; display: flex; flex-direction: column;">
+          <label style="display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; margin-bottom: 6px; font-weight: bold; letter-spacing: 0.05em;">Groq API Key (FastContext)</label>
+          <input type="password" id="groqKey" placeholder="gsk_..." style="width: 100%;" />
+        </div>
+        <div style="flex: 1; min-width: 280px; display: flex; flex-direction: column;">
+          <label style="display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; margin-bottom: 6px; font-weight: bold; letter-spacing: 0.05em;">Google AI Studio API Key (Gemini)</label>
+          <input type="password" id="geminiKey" placeholder="AIzaSy..." style="width: 100%;" />
+        </div>
+        <div>
+          <button class="btn primary" onclick="saveKeys()" style="padding: 9px 20px; height: 38px; font-weight: bold;">SAVE KEYS</button>
+        </div>
+      </div>
+      <div id="keysStatus" style="margin-top: 12px; font-size: 13px; display: none;"></div>
+    </section>
 
     <section style="margin-bottom: 24px;">
       <h2>High-Level KPIs</h2>
@@ -1016,7 +1054,67 @@
       }
       catch (e) { if (e.name === 'AbortError') return; $('warnings').innerHTML = `<div class="warning">Dashboard error: ${e.message}</div>`; $('updated').textContent = 'Error'; }
     }
-    load(); setInterval(load, 3000);
+
+    async function loadKeys() {
+      try {
+        const res = await fetch('/api/keys', { cache: 'no-store' });
+        if (res.ok) {
+          const keys = await res.json();
+          const groqInput = $('groqKey');
+          const geminiInput = $('geminiKey');
+          if (groqInput) groqInput.value = keys.GROQ_API_KEY || '';
+          if (geminiInput) geminiInput.value = keys.GEMINI_API_KEY || '';
+        }
+      } catch (e) {
+        console.error('Failed to load keys:', e);
+      }
+    }
+
+    async function saveKeys() {
+      const groqKey = $('groqKey')?.value.trim() || '';
+      const geminiKey = $('geminiKey')?.value.trim() || '';
+      const statusDiv = $('keysStatus');
+      
+      if (!statusDiv) return;
+      
+      statusDiv.style.display = 'block';
+      statusDiv.className = '';
+      statusDiv.style.color = 'var(--muted)';
+      statusDiv.textContent = 'Saving keys...';
+      
+      try {
+        const res = await fetch('/api/keys', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            GROQ_API_KEY: groqKey,
+            GEMINI_API_KEY: geminiKey
+          })
+        });
+        
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          statusDiv.style.color = 'var(--green)';
+          statusDiv.textContent = 'Keys saved successfully!';
+          await loadKeys();
+          setTimeout(() => {
+            statusDiv.style.display = 'none';
+          }, 3000);
+        } else {
+          statusDiv.style.color = 'var(--red)';
+          statusDiv.textContent = `Error: ${data.error || 'Failed to save keys'}`;
+        }
+      } catch (e) {
+        statusDiv.style.color = 'var(--red)';
+        statusDiv.textContent = `Network error: ${e.message}`;
+      }
+    }
+
+    loadKeys();
+    load();
+    setInterval(load, 3000);
   </script>
 </body>
 </html>

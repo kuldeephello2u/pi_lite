@@ -276,6 +276,23 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             parsed = urlparse(self.path)
             params = parse_qs(parsed.query)
+            if parsed.path == "/api/keys":
+                keys_file = Path(ROOT) / ".pi_lite" / "keys.json"
+                data = {}
+                if keys_file.exists():
+                    try:
+                        with open(keys_file, "r") as f:
+                            raw = json.load(f)
+                            for k, v in raw.items():
+                                if v:
+                                    data[k] = v[:6] + "..." if len(v) > 6 else "***"
+                                else:
+                                    data[k] = ""
+                    except Exception:
+                        pass
+                send_json(self, {"GROQ_API_KEY": data.get("GROQ_API_KEY", ""), "GEMINI_API_KEY": data.get("GEMINI_API_KEY", "")})
+                return
+
             if parsed.path == "/api/export":
                 from export_bundle import create_bundle
                 zip_path = create_bundle()
@@ -358,6 +375,60 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         try:
+            if self.path == "/api/keys":
+                content_length = int(self.headers.get("Content-Length", 0))
+                body = self.rfile.read(content_length).decode("utf-8")
+                try:
+                    payload = json.loads(body)
+                except Exception as e:
+                    send_json(self, {"ok": False, "error": f"Invalid JSON: {e}"}, status=400)
+                    return
+                
+                groq_key = payload.get("GROQ_API_KEY", "").strip()
+                gemini_key = payload.get("GEMINI_API_KEY", "").strip()
+                
+                keys_dir = Path(ROOT) / ".pi_lite"
+                keys_dir.mkdir(parents=True, exist_ok=True)
+                keys_file = keys_dir / "keys.json"
+                
+                existing = {}
+                if keys_file.exists():
+                    try:
+                        with open(keys_file, "r") as f:
+                            existing = json.load(f)
+                    except Exception:
+                        pass
+                
+                if groq_key and not groq_key.endswith("..."):
+                    existing["GROQ_API_KEY"] = groq_key
+                elif not groq_key and "GROQ_API_KEY" in existing:
+                    existing.pop("GROQ_API_KEY")
+                    
+                if gemini_key and not gemini_key.endswith("..."):
+                    existing["GEMINI_API_KEY"] = gemini_key
+                elif not gemini_key and "GEMINI_API_KEY" in existing:
+                    existing.pop("GEMINI_API_KEY")
+                
+                try:
+                    with open(keys_file, "w") as f:
+                        json.dump(existing, f, indent=2)
+                except Exception as e:
+                    send_json(self, {"ok": False, "error": f"Failed to write keys: {e}"}, status=500)
+                    return
+                
+                if "GROQ_API_KEY" in existing:
+                    os.environ["GROQ_API_KEY"] = existing["GROQ_API_KEY"]
+                else:
+                    os.environ.pop("GROQ_API_KEY", None)
+                    
+                if "GEMINI_API_KEY" in existing:
+                    os.environ["GEMINI_API_KEY"] = existing["GEMINI_API_KEY"]
+                else:
+                    os.environ.pop("GEMINI_API_KEY", None)
+                
+                send_json(self, {"ok": True, "message": "Keys saved successfully"})
+                return
+
             if self.path == "/api/reboot":
                 project_root = os.environ.get("PI_LITE_ROOT", os.getcwd())
                 script = ROOT / "scripts" / "reboot_bridge.sh"

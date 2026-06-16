@@ -438,3 +438,65 @@ async def test_analyze_file_impact_native_fallback():
         data = res["data"]
         assert data["per_symbol_summary"] == {"my_func": {"qualified_id": "dummy.my_func", "impacted_count": 1, "risk_score": 0.15}}
         assert mock_call.call_count == 4
+
+
+@pytest.mark.asyncio
+async def test_explore_repository_missing_api_key():
+    from mcp_server.server import explore_repository
+    with patch.dict("os.environ", {}, clear=True), patch("pathlib.Path.exists", return_value=False):
+        res_str = await explore_repository(query="find the db connection logic")
+        res = json.loads(res_str)
+        assert "Error" in res["summary"]
+        assert "Missing API key" in res["data"]["error"]
+
+
+
+@pytest.mark.asyncio
+async def test_explore_repository_success():
+    from mcp_server.server import explore_repository
+    import json
+    
+    mock_plan = json.dumps({
+        "reasoning": "Search for db configuration",
+        "grep_patterns": ["DATABASE_URL"],
+        "files_to_read": [{"path": "backend/db/engine.py", "start_line": 1, "end_line": 10}]
+    })
+    mock_synthesis = "| File Path | Line Range | Description |\n|---|---|---|\n| backend/db/engine.py | 1-10 | DB configuration |"
+    
+    mock_walk = [
+        ("/workspace", ["backend"], ["README.md"]),
+        ("/workspace/backend", ["db"], []),
+        ("/workspace/backend/db", [], ["engine.py"])
+    ]
+    
+    # Create a mock file context manager
+    mock_file = MagicMock()
+    mock_file.__enter__.return_value = ["DATABASE_URL=postgresql://..."]
+    mock_file.__exit__.return_value = False
+    
+    mock_response_1 = MagicMock()
+    mock_response_1.__enter__.return_value = mock_response_1
+    mock_response_1.read.return_value = json.dumps({
+        "choices": [{"message": {"content": mock_plan}}]
+    }).encode("utf-8")
+    
+    mock_response_2 = MagicMock()
+    mock_response_2.__enter__.return_value = mock_response_2
+    mock_response_2.read.return_value = json.dumps({
+        "choices": [{"message": {"content": mock_synthesis}}]
+    }).encode("utf-8")
+    
+    with patch.dict("os.environ", {"GROQ_API_KEY": "test-key"}), \
+         patch("urllib.request.urlopen") as mock_urlopen, \
+         patch("os.walk", return_value=mock_walk), \
+         patch("os.path.exists", return_value=True), \
+         patch("builtins.open", return_value=mock_file):
+         
+        mock_urlopen.side_effect = [mock_response_1, mock_response_2]
+        
+        res_str = await explore_repository(query="find the db connection logic", workspace="/workspace")
+        res = json.loads(res_str)
+        assert res["data"]["status"] == "success"
+        assert mock_synthesis in res["data"]["result"]
+
+

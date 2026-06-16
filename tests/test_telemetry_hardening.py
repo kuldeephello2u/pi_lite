@@ -447,10 +447,10 @@ def test_telemetry_backfill_vs_live_classification():
             "agent": "antigravity",
         }
     ]
-    
     with patch("dashboard.summary.get_telemetry_logs", return_value=["mock_telemetry.jsonl"]), \
          patch("dashboard.summary.read_jsonl", return_value=mock_logs), \
-         patch("dashboard.summary.load_outcomes", return_value=([], [])):
+         patch("dashboard.summary.load_outcomes", return_value=([], [])), \
+         patch("dashboard.summary.is_cache_valid", return_value=False):
          
          res_all = build_summary(telemetry_filter="all", range_name="all_time")
          assert res_all["filtered_tool_usage"]["total_calls"] == 2
