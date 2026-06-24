@@ -29,9 +29,8 @@ if [ "$#" -gt 0 ]; then
     python3 -c "
 import sys
 sys.path.insert(0, '$PI_LITE_HOME')
-from mcp_server.business_logic_registry import BusinessLogicRegistry
-registry = BusinessLogicRegistry('$WORKSPACE_ROOT')
-concepts = registry.get_affected_concepts('$file')
+from mcp_server.server import get_affected_business_concepts
+concepts = get_affected_business_concepts('$WORKSPACE_ROOT', ['$file'])
 if concepts:
     print('======================================================================')
     print('💡 [Pi-Lite] Business Logic Context for:', '$file')

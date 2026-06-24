@@ -34,6 +34,27 @@ if [ "$PI_LITE_HOME/rust_core/target/release/pi_server" -nt "$SUBSTRATE_BIN" ]; 
     SUBSTRATE_BIN="$PI_LITE_HOME/rust_core/target/release/pi_server"
 fi
 
+CBM_BIN="$PI_LITE_HOME/.pi_lite/bin/codebase-memory-mcp"
+if [ ! -f "$CBM_BIN" ]; then
+    echo "⬇️  Downloading codebase-memory-mcp binary..."
+    mkdir -p "$PI_LITE_HOME/.pi_lite/bin"
+    OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+    ARCH=$(uname -m)
+    if [ "$ARCH" = "x86_64" ]; then ARCH="amd64"; fi
+    if [ "$ARCH" = "aarch64" ]; then ARCH="arm64"; fi
+    TAR_FILE="codebase-memory-mcp-${OS}-${ARCH}.tar.gz"
+    # In case of real downloading, use latest release
+    curl -fsSL -o "/tmp/$TAR_FILE" "https://github.com/DeusData/codebase-memory-mcp/releases/latest/download/$TAR_FILE"
+    tar xzf "/tmp/$TAR_FILE" -C "/tmp" 2>/dev/null || true
+    if [ -f "/tmp/codebase-memory-mcp" ]; then
+        mv "/tmp/codebase-memory-mcp" "$CBM_BIN"
+        chmod +x "$CBM_BIN"
+    else
+        echo "⚠️ Failed to extract codebase-memory-mcp."
+    fi
+    rm -f "/tmp/$TAR_FILE"
+fi
+
 LOG_DIR="$PI_LITE_HOME/logs"
 SOCKET_PATH="/tmp/pi_lite_xray.sock"
 CANONICAL_LINK="/tmp/.pi_lite/active_rpc.sock"
@@ -71,108 +92,9 @@ stop_pid_gracefully() {
     echo "   $label PID $pid is still alive after graceful stop request"
 }
 
-recover_stale_lock() {
-    if [[ ! -f "$LOCK_PATH" ]]; then
-        return 0
-    fi
-    local lock_pid
-    if grep -q '"pid"' "$LOCK_PATH" 2>/dev/null; then
-        lock_pid=$(grep -o '"pid"[[:space:]]*:[[:space:]]*[0-9]*' "$LOCK_PATH" | cut -d: -f2 | tr -d ' ' || true)
-    else
-        lock_pid=$(tr -cd '0-9' < "$LOCK_PATH" || true)
-    fi
-    if [[ -z "$lock_pid" ]]; then
-        echo "🧹 Invalid substrate lock format: $LOCK_PATH (will be overwritten by substrate)"
-        return 0
-    fi
-    if pid_alive "$lock_pid" && pid_cmd_contains "$lock_pid" "pi_server"; then
-        if [[ "$STOP_EXISTING" == "1" ]]; then
-            echo "🧹 Existing substrate lock points to live PID $lock_pid; stopping because --stop-existing was requested"
-            stop_pid_gracefully "$lock_pid" "substrate"
-        else
-            echo "ℹ️  Existing live substrate detected from lock PID $lock_pid. Reusing if socket is healthy."
-        fi
-    else
-        echo "🧹 Stale substrate lock detected for dead PID: $LOCK_PATH (will be overwritten by substrate)"
-    fi
-}
 
-wait_for_rpc() {
-    local method="$1"
-    local timeout_seconds="$2"
-    for i in $(seq 1 "$timeout_seconds"); do
-        if python3 "$PI_LITE_HOME/scripts/rpc_probe.py" --socket "$SOCKET_PATH" --method "$method" --timeout 2 >/dev/null 2>&1; then
-            echo "✅ Substrate RPC ready via $method (${i}s)"
-            return 0
-        fi
-        sleep 1
-    done
-    return 1
-}
-
-echo "🧹 [Phase 1] Preparing Pi Lite lifecycle..."
-
-if [[ "$STOP_EXISTING" == "1" ]]; then
-    # Invoke the root-scoped stop script to clean up existing processes for this root
-    bash "$PI_LITE_HOME/pi_lite_stop.sh" --root "$PROJECT_ROOT"
-fi
-
-# Write wrapper PID now that existing wrappers are stopped
-mkdir -p "$PROJECT_ROOT/.pi_lite"
-echo "$$" > "$PROJECT_ROOT/.pi_lite/wrapper.pid"
-
-recover_stale_lock
-
-SUBSTRATE_PID=""
-if [[ -f "$LOCK_PATH" ]]; then
-    if grep -q '"pid"' "$LOCK_PATH" 2>/dev/null; then
-        LOCK_PID=$(grep -o '"pid"[[:space:]]*:[[:space:]]*[0-9]*' "$LOCK_PATH" | cut -d: -f2 | tr -d ' ' || true)
-    else
-        LOCK_PID=$(tr -cd '0-9' < "$LOCK_PATH" || true)
-    fi
-    if pid_alive "$LOCK_PID" && pid_cmd_contains "$LOCK_PID" "pi_server" && [[ -S "$SOCKET_PATH" ]]; then
-        SUBSTRATE_PID="$LOCK_PID"
-        echo "♻️  Reusing live Rust Substrate PID $SUBSTRATE_PID"
-    fi
-fi
-
-if [[ -z "$SUBSTRATE_PID" ]]; then
-    if [[ -S "$SOCKET_PATH" ]]; then
-        if python3 -c "import socket; s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(0.5); s.connect('$SOCKET_PATH')" 2>/dev/null; then
-            echo "⚠️  Warning: Socket path $SOCKET_PATH exists and appears live! Avoid corrupting active service."
-        else
-            # Socket exists but is dead/unreachable. Remove quietly (info-level equivalent/no warning noise).
-            rm -f "$SOCKET_PATH"
-        fi
-    fi
-    echo "🧠 [Phase 2] Starting Rust Substrate for root: $PROJECT_ROOT"
-    "$SUBSTRATE_BIN" --root "$PROJECT_ROOT" --data-dir "$PROJECT_ROOT/.pi_lite" > "$LOG_DIR/substrate.log" 2>&1 &
-    SUBSTRATE_PID=$!
-    echo "$SUBSTRATE_PID" > "$LOCK_PATH"
-    echo "   PID: $SUBSTRATE_PID — waiting for socket/RPC..."
-else
-    echo "🧠 [Phase 2] Rust Substrate already running for this root"
-fi
-
-for i in $(seq 1 15); do
-    if [ -S "$SOCKET_PATH" ]; then
-        echo "✅ Substrate socket present at $SOCKET_PATH (${i}s)"
-        break
-    fi
-    if [ $i -eq 15 ]; then
-        echo "❌ Substrate socket did not appear within 15s. Check $LOG_DIR/substrate.log"
-        exit 1
-    fi
-    sleep 1
-done
-
-if ! wait_for_rpc status 15; then
-    echo "❌ Substrate RPC did not become ready within 15s. Check $LOG_DIR/substrate.log"
-    exit 1
-fi
-
-ln -sf "$SOCKET_PATH" "$CANONICAL_LINK"
-echo "🔗 Isolated link: $CANONICAL_LINK -> $SOCKET_PATH"
+echo "🧠 [Phase 2] Indexing Target Repository via CBM..."
+"$CBM_BIN" cli index_repository "{\"repo_path\": \"$PROJECT_ROOT\"}"
 
 echo "🌉 [Phase 3] Starting Python MCP Bridge (SSE)..."
 VENV_PYTHON="$PI_LITE_HOME/mcp_server/.venv/bin/python3"
@@ -194,6 +116,7 @@ fi
 MCP_TRANSPORT=sse PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" "$VENV_PYTHON" -m mcp_server.server > "$LOG_DIR/mcp_bridge.log" 2>&1 &
 MCP_PID=$!
 echo "$MCP_PID" > "$PROJECT_ROOT/.pi_lite/mcp.pid"
+echo "$MCP_PID" > "$LOCK_PATH"
 echo "✅ MCP Bridge started on port 8000 (PID: $MCP_PID)"
 
 if [[ "$PRIME_TOPOLOGY" == "1" ]]; then

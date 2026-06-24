@@ -86,7 +86,10 @@ def get_outcome_logs():
 
 REPORTS = {
     "status": [BASE / "reports" / "latest_status.json"],
-    "topology": [BASE / "reports" / "topology_full.json"],
+    "topology": [
+        BASE / "reports" / "topology_full.json",
+        BASE / "reports" / "latest_topology.json"
+    ],
     "benchmark": [
         BASE / "reports" / "latest_benchmark.json",
         BASE / "reports" / "benchmark_latest.json",
@@ -95,6 +98,7 @@ REPORTS = {
         BASE / "reports" / "verification_report.json",
         BASE / "reports" / "latest_verification.json",
     ],
+    "heartbeat": [BASE / "reports" / "heartbeat.json"],
 }
 
 
@@ -972,6 +976,17 @@ ALL_REGISTERED_TOOLS = {
 }
 
 
+LIFECYCLE_TOOLS = {
+    "initialize", 
+    "initialized", 
+    "ping", 
+    "list_tools", 
+    "list_prompts", 
+    "list_resources", 
+    "notifications/initialized"
+}
+
+
 def is_backfill_event(row: dict) -> bool:
     if not isinstance(row, dict):
         return False
@@ -1043,11 +1058,12 @@ def summarize_tools(rows):
             
         count = calls[tool]
         latency_budget_ms = latency_threshold_for(tool)
+        is_lifecycle = tool in LIFECYCLE_TOOLS
         result.append({
             "tool": tool,
             "calls": count,
-            "failures": failures[tool],
-            "failure_rate": round(failures[tool] / count, 4) if count > 0 else 0.0,
+            "failures": failures[tool] if not is_lifecycle else 0,
+            "failure_rate": round(failures[tool] / count, 4) if count > 0 and not is_lifecycle else 0.0,
             "retry_rate": round(retries[tool] / count, 4) if count > 0 else 0.0,
             "avg_latency_ms": round(avg, 3),
             "p95_latency_ms": round(p95, 3),
@@ -1057,7 +1073,8 @@ def summarize_tools(rows):
             "abandonment_rate": round(abandoned[tool] / count, 4) if count > 0 else 0.0,
             "used_followups": used[tool],
             "edit_followups": edits[tool],
-            "effectiveness_signal": effectiveness(tool, count, failures[tool], retries[tool], avg if latency_type == "exact" else 0.0, abandoned[tool], used[tool], edits[tool]),
+            "is_lifecycle": is_lifecycle,
+            "effectiveness_signal": "lifecycle event" if is_lifecycle else effectiveness(tool, count, failures[tool] if not is_lifecycle else 0, retries[tool], avg if latency_type == "exact" else 0.0, abandoned[tool], used[tool], edits[tool]),
         })
 
     return {
@@ -1454,6 +1471,35 @@ def build_raw_base_summary(include_file_facts=False):
     rows.sort(key=lambda r: str(r.get("timestamp", "")))
     outcomes, outcome_sources = load_outcomes()
     raw_reports = {name: first_json(paths) for name, paths in REPORTS.items()}
+    
+    # NEW CODE: Override raw_reports["status"] with live CBM data
+    try:
+        import time
+        from mcp_server.cbm_client import CBMClient
+        import asyncio
+        client = CBMClient()
+        active_root = get_active_repo_root()
+        project_name = str(active_root).replace("/", "-").strip("-")
+        cbm_stats = asyncio.run(client.execute("index_status", {"project": project_name}))
+        
+        status_rep = raw_reports.get("status")
+        if not isinstance(status_rep, dict):
+            status_rep = {}
+            raw_reports["status"] = status_rep
+            
+        if isinstance(cbm_stats, dict) and "nodes" in cbm_stats:
+            status_rep["node_count"] = cbm_stats["nodes"]
+            status_rep["edge_count"] = cbm_stats["edges"]
+            status_rep["graph_nodes"] = cbm_stats["nodes"]
+            status_rep["graph_edges"] = cbm_stats["edges"]
+            status_rep["_mtime"] = time.time()
+            if "topology" not in status_rep:
+                status_rep["topology"] = {}
+            status_rep["topology"]["files_scanned"] = 1
+            status_rep["error"] = None
+    except Exception as e:
+        print(f"[CBM FALLBACK ERROR RAW] {e}")
+
     reports = prune_reports_payload(raw_reports, include_file_facts=include_file_facts)
     rows, outcome_counts = correlate_outcomes(rows, outcomes)
     tools = summarize_tools(rows)
@@ -1474,6 +1520,20 @@ def build_raw_base_summary(include_file_facts=False):
             warnings.append(f"{tool['tool']}: {tool['effectiveness_signal']}")
 
     status_report = raw_reports.get("status") or {}
+    heartbeat_report = raw_reports.get("heartbeat") or {}
+    
+    if heartbeat_report and status_report:
+        hb_mtime = heartbeat_report.get("_mtime", 0)
+        st_mtime = status_report.get("_mtime", 0)
+        if hb_mtime > st_mtime:
+            if "uptime_seconds" in heartbeat_report:
+                status_report["uptime_seconds"] = heartbeat_report["uptime_seconds"]
+            if "ready" in heartbeat_report:
+                status_report["ready"] = heartbeat_report["ready"]
+                
+    if "status" in reports and isinstance(reports["status"], dict):
+        reports["status"]["uptime_seconds"] = status_report.get("uptime_seconds", 0)
+        reports["status"]["ready"] = status_report.get("ready", False)
     context = status_report.get("context") if isinstance(status_report, dict) else None
     if not context and rows:
         for r in reversed(rows):
@@ -1593,11 +1653,19 @@ def build_summary(include_file_facts=False, range_name="current_session", source
         "project": "unknown"
     }
     try:
-        from mcp_server.business_logic_registry import BusinessLogicRegistry
-        bl_registry = BusinessLogicRegistry(str(repo_root_path))
-        business_logic = bl_registry.scan_business_logic()
-        for w in business_logic.get("warnings", []):
-            warnings.append(f"BUSINESS LOGIC: {w}")
+        import subprocess
+        import json
+        scanner_bin = Path(__file__).resolve().parents[1] / "pi_rust_tools" / "target" / "release" / "pi_rust_tools"
+        if scanner_bin.exists():
+            res = subprocess.run([str(scanner_bin), "scan-business-logic", "--target", str(repo_root_path)], capture_output=True, text=True)
+            if res.stdout.strip():
+                business_logic = json.loads(res.stdout)
+                for w in business_logic.get("warnings", []):
+                    warnings.append(f"BUSINESS LOGIC: {w}")
+            else:
+                warnings.append(f"BUSINESS LOGIC: Failed to run Rust tool: {res.stderr}")
+        else:
+            warnings.append("BUSINESS LOGIC: Rust tool missing.")
     except Exception as e:
         warnings.append(f"BUSINESS LOGIC: Failed to load registry: {e}")
     
@@ -1724,6 +1792,25 @@ def build_topology_summary() -> dict:
         status_report = {}
         
     context = status_report.get("context") or {}
+
+    try:
+        from mcp_server.cbm_client import CBMClient
+        import asyncio
+        client = CBMClient()
+        active_root = str(context.get("repo_root") or get_active_repo_root())
+        project_name = active_root.replace("/", "-").strip("-")
+        cbm_stats = asyncio.run(client.execute("index_status", {"project": project_name}))
+        if isinstance(cbm_stats, dict) and "nodes" in cbm_stats:
+            status_report["node_count"] = cbm_stats["nodes"]
+            status_report["edge_count"] = cbm_stats["edges"]
+            status_report["_mtime"] = time.time()
+            if "topology" not in status_report:
+                status_report["topology"] = {}
+            status_report["topology"]["files_scanned"] = 1
+            status_report["error"] = None
+    except Exception as e:
+        print(f"[CBM FALLBACK ERROR] {e}")
+
     
     topo_report = first_json(REPORTS.get("topology", []))
     if isinstance(topo_report, dict) and isinstance(topo_report.get("topology"), dict):

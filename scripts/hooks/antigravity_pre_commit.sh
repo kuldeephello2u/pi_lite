@@ -95,23 +95,24 @@ bl_output=$(python3 -c "
 import sys, subprocess, os
 sys.path.append('$PI_LITE_HOME')
 try:
-    from mcp_server.business_logic_registry import BusinessLogicRegistry
-    registry = BusinessLogicRegistry('$WORKSPACE_ROOT')
+    import json
+    from mcp_server.server import get_affected_business_concepts
     
     # Get staged files
     staged = subprocess.run(['git', 'diff', '--cached', '--name-only'], cwd='$WORKSPACE_ROOT', capture_output=True, text=True).stdout.splitlines()
     
-    affected = {}
-    for f in staged:
-        for c in registry.get_affected_concepts(f):
-            affected[c['title']] = c
+    affected_list = get_affected_business_concepts('$WORKSPACE_ROOT', staged)
+    affected = {c['title']: c for c in affected_list}
             
     if affected:
         print('💡 [Pi-Lite] Changed Business Concepts in this commit:')
         for title, c in affected.items():
-            print(f'   • {title} ({c[\"risk\"].upper()} Risk) - Status: {c[\"status\"]}')
+            print(f'   • {title} ({c.get("risk", "low").upper()} Risk) - Status: {c.get("status", "unknown")}')
             
-    res = registry.scan_business_logic()
+    scanner_bin = os.path.join('$PI_LITE_HOME', 'pi_rust_tools', 'target', 'release', 'pi_rust_tools')
+    res_text = subprocess.run([scanner_bin, 'scan-business-logic', '--target', '$WORKSPACE_ROOT'], capture_output=True, text=True).stdout
+    res = json.loads(res_text) if res_text.strip() else {}
+    
     health = res.get('health', {})
     ca = health.get('change_awareness', {})
     

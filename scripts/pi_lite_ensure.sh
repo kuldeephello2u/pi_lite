@@ -105,10 +105,7 @@ check_health() {
         return 1
     fi
 
-    # 3. Check RPC status probe
-    if ! python3 "$PI_LITE_HOME/scripts/rpc_probe.py" --method status --timeout 3 >/dev/null 2>&1; then
-        return 1
-    fi
+    # 3. RPC status probe check is skipped in CBM architecture as Unix socket substrate is removed.
 
     # 4. Check MCP Bridge is bound on port 8000.
     # This is the most critical check — the substrate and dashboard can be

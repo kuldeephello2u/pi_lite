@@ -365,6 +365,26 @@ class Handler(SimpleHTTPRequestHandler):
                 send_json(self, payload)
                 return
 
+            if parsed.path == "/api/diagnostics":
+                active_repo = get_active_repo_root()
+                data_dir = ROOT / ".pi_lite"
+                reports_dir = data_dir / "reports"
+                logs_dir = data_dir / "logs"
+                current_log = logs_dir / "current" / "mcp_bridge.log"
+                socket_path = "/tmp/pi_lite_xray.sock"
+                
+                send_json(self, {
+                    "workspace_root": str(active_repo),
+                    "pi_lite_root": str(ROOT),
+                    "data_dir": str(data_dir),
+                    "reports_dir": str(reports_dir),
+                    "logs_dir": str(logs_dir),
+                    "current_bridge_log": str(current_log),
+                    "substrate_socket": socket_path,
+                    "dashboard_port": 8765
+                })
+                return
+
             if parsed.path == "/":
                 self.path = "/index.html"
 
@@ -450,7 +470,7 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    host = "127.0.0.1"
+    host = "0.0.0.0"
     port = 8765
     print(f"Pi Lite dashboard running at http://{host}:{port}")
     ThreadingHTTPServer((host, port), Handler).serve_forever()
