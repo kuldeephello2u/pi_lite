@@ -827,6 +827,13 @@ async def scan_topology(agent: str = "antigravity", task_id: str | None = None, 
     translator = PathTranslator(root)
     topo = translator.translate_object_paths(topo)
     
+    # ------------------ Prevent Massive JSON EOF Crashes ----------------------
+    if isinstance(topo, dict):
+        for heavy_key in list(topo.keys()):
+            if isinstance(topo[heavy_key], list) and len(topo[heavy_key]) > 50:
+                topo[heavy_key] = f"[{len(topo[heavy_key])} items omitted for MCP payload limits]"
+    # --------------------------------------------------------------------------
+    
     # ------------------ OpenAPI Ingestion & Drift Integration ------------------
     _check_openapi_drift(root)
     # --------------------------------------------------------------------------
@@ -1212,6 +1219,140 @@ async def reboot_bridge(workspace: str | None = None, agent: str = "antigravity"
     subprocess.Popen([str(script), "--root", root], cwd=str(home), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     return format_json(response_envelope("Bridge reboot requested. Rust substrate was not stopped.", {"workspace": root, "script": str(script)}, scope="runtime", meta={"tool": "reboot_bridge", "latency_ms": elapsed_ms(start)}))
 
+@mcp.tool()
+async def postflight_batch(
+    files_changed: int = 1,
+    tests_passed: bool = True,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None
+) -> str:
+    """Record a batch of standard outcome events (edit, tests, commit, task finish) in a single call."""
+    start = perf_counter()
+    res_edit = await _record_helper("edit_completed", True, agent, task_id, session_id, workspace, intent, files_changed=files_changed)
+    res_test = await _record_helper("tests_run", tests_passed, agent, task_id, session_id, workspace, intent)
+    res_commit = await _record_helper("commit_created", True, agent, task_id, session_id, workspace, intent)
+    res_finish = await _record_helper("task_completed", True, agent, task_id, session_id, workspace, intent)
+    
+    return format_json(response_envelope(
+        "Successfully aggregated postflight events (edit, tests, commit, task_completed).",
+        {"edit": True, "tests": tests_passed, "commit": True, "task": True},
+        scope="runtime",
+        meta={"tool": "postflight_batch", "latency_ms": elapsed_ms(start)}
+    ))
+
+@mcp.tool()
+async def map_concept(
+    file_path: str,
+    concept_name: str,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None
+) -> str:
+    """Map a file to an architectural concept in BUSINESS_LOGIC.yaml safely."""
+    start = perf_counter()
+    root = target_root(workspace)
+    yaml_path = os.path.join(root, ".agents", "BUSINESS_LOGIC.yaml")
+    
+    if not os.path.exists(yaml_path):
+        return format_json(response_envelope(
+            f"Error: BUSINESS_LOGIC.yaml not found at {yaml_path}",
+            {"status": "error"},
+            risk="low",
+            scope="file",
+            meta={"tool": "map_concept"}
+        ))
+        
+    try:
+        from ruamel.yaml import YAML
+        yaml = YAML()
+        yaml.preserve_quotes = True
+        
+        with open(yaml_path, "r") as f:
+            data = yaml.load(f)
+            
+        found = False
+        for concept in data.get("concepts", []):
+            if concept.get("title") == concept_name:
+                found = True
+                files = concept.get("files", [])
+                if file_path not in files:
+                    files.append(file_path)
+                    concept["files"] = sorted(files)
+                break
+                
+        if not found:
+            return format_json(response_envelope(
+                f"Error: Concept '{concept_name}' not found.",
+                {"status": "error"},
+                risk="low",
+                scope="file",
+                meta={"tool": "map_concept"}
+            ))
+            
+        import tempfile
+        import shutil
+        fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(yaml_path), text=True)
+        try:
+            with os.fdopen(fd, "w") as f:
+                yaml.dump(data, f)
+            # Atomic rename (POSIX guarantees atomic rename over same filesystem)
+            os.rename(temp_path, yaml_path)
+        except Exception as write_err:
+            os.remove(temp_path)
+            raise write_err
+            
+        return format_json(response_envelope(
+            f"Successfully mapped {file_path} to '{concept_name}'",
+            {"status": "success", "concept": concept_name, "file": file_path},
+            scope="file",
+            meta={"tool": "map_concept", "latency_ms": elapsed_ms(start)}
+        ))
+    except Exception as e:
+        return format_json(response_envelope(
+            f"Error updating YAML: {str(e)}",
+            {"status": "error", "error": str(e)},
+            risk="low",
+            scope="file",
+            meta={"tool": "map_concept"}
+        ))
+
+@mcp.tool()
+async def bridge_info(workspace: str | None = None) -> str:
+    """Retrieve runtime context, version, and cache health of the Pi-Lite bridge."""
+    start = perf_counter()
+    root = target_root(workspace)
+    
+    info = {
+        "version": "3.0.0",
+        "workspace": root,
+        "mcp_transport": os.environ.get("MCP_TRANSPORT", "stdio"),
+        "uptime_sec": elapsed_ms(0) / 1000.0, # Approximate uptime since import
+    }
+    
+    # Attempt to fetch graph info from codebase-memory-mcp
+    try:
+        topo = await cbm.execute("scan_topology", {"root": root})
+        if isinstance(topo, dict):
+            info["graph_version"] = topo.get("meta", {}).get("version", "unknown")
+            info["indexed_files"] = len(topo.get("file_facts", []))
+            info["topology_nodes"] = len(topo.get("nodes", []))
+            info["topology_edges"] = len(topo.get("edges", []))
+    except Exception as e:
+        info["graph_status"] = f"Unreachable: {e}"
+
+    return format_json(response_envelope(
+        "Pi-Lite Bridge Diagnostics",
+        info,
+        scope="runtime",
+        meta={"tool": "bridge_info", "latency_ms": elapsed_ms(start)}
+    ))
+
+@mcp.tool()
 async def preflight_batch(
     objective: str,
     targets: list[str],
