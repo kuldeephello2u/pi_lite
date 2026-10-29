@@ -71,6 +71,7 @@ logger = logging.getLogger("pi_lite.mcp_server")
 
 mcp = FastMCP("pi-lite")
 rpc = RpcClient()
+rpc.call = cbm.execute
 
 def format_json(data: Any) -> str:
     return json.dumps(data, indent=2, sort_keys=True)
@@ -227,7 +228,7 @@ async def inspect_file(path: str, agent: str = "antigravity", task_id: str | Non
     params = {"path": container_path}
     params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
     
-    res = await cbm.execute("inspect_file", params)
+    res = await rpc.call("inspect_file", params)
     
     # Translate container paths back to host paths recursively in returned response
     translated_res = translator.translate_object_paths(res)
@@ -310,13 +311,7 @@ async def analyze_impact(
             params = {"file_path": container_path}
             params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
             # [CBM MIGRATION]: Query CBM instead of Rust
-            cbm_res = await cbm.execute("detect_changes", params)
-            
-            # [INTELLIGENCE PORT]: Apply Python predictive governance on the CBM edges
-            guidance = predict_guidance({
-                "history": cbm_res.get("history", []),
-                "blast_radius": evaluate_blast_radius(container_path, root).get("isolation", "unknown")
-            })
+            cbm_res = await rpc.call("analyze_file_impact", params)
             
             res = cbm_res # Fallback map for legacy formatting
             if not isinstance(res, dict):
@@ -403,7 +398,7 @@ async def analyze_impact(
         inspect_params = {"path": container_path}
         inspect_params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
         
-        inspect_res = await cbm.execute("inspect_file", inspect_params)
+        inspect_res = await rpc.call("inspect_file", inspect_params)
         inspect_res = translator.translate_object_paths(inspect_res)
         symbols = inspect_res.get("symbols", [])
         
@@ -472,7 +467,7 @@ async def analyze_impact(
                     continue
                 sym_params = {"symbol": sym}
                 sym_params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
-                sym_res = await cbm.execute("analyze_impact", sym_params)
+                sym_res = await rpc.call("analyze_impact", sym_params)
                 sym_res = translator.translate_object_paths(sym_res)
                 
                 nodes = sym_res.get("impacted_nodes", []) or sym_res.get("nodes", []) or sym_res.get("affected", [])
@@ -533,7 +528,7 @@ async def analyze_impact(
 
     # Keep existing symbol behavior unchanged
     params = {"symbol": symbol}; params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
-    res = await cbm.execute("analyze_impact", params)
+    res = await rpc.call("analyze_impact", params)
     
     translator = PathTranslator(root)
     translated_res = translator.translate_object_paths(res)
@@ -593,9 +588,10 @@ async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigrav
         container_path = translator.to_container(file_path)
 
         try:
-            params = {"function_name": symbol, "direction": "both"}
+            params = {"file_path": container_path, "function_name": symbol, "direction": "both"}
+            params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
             # [CBM MIGRATION]: Query CBM instead of Rust
-            res = await cbm.execute("trace_path", params)
+            res = await rpc.call("trace_file_dependencies", params)
             if not isinstance(res, dict):
                 raise RuntimeError("Invalid response structure from CBM")
             res = translator.translate_object_paths(res)
@@ -675,7 +671,7 @@ async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigrav
         inspect_params = {"path": container_path}
         inspect_params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
         
-        inspect_res = await cbm.execute("inspect_file", inspect_params)
+        inspect_res = await rpc.call("inspect_file", inspect_params)
         inspect_res = translator.translate_object_paths(inspect_res)
         symbols = inspect_res.get("symbols", [])
         
@@ -750,7 +746,7 @@ async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigrav
                     sym_params = {"symbol": sym, "depth": bounded_depth}
                     sym_params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
                     try:
-                        sym_res = await cbm.execute("query_symbol_graph", sym_params)
+                        sym_res = await rpc.call("query_symbol_graph", sym_params)
                         sym_res = translator.translate_object_paths(sym_res)
                         graph_nodes = sym_res.get("graph", [])
                         for node in graph_nodes:
@@ -799,7 +795,7 @@ async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigrav
     # Keep existing symbol behavior unchanged
     translator = PathTranslator(root)
     params = {"symbol": symbol, "depth": bounded_depth}; params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
-    res = await cbm.execute("query_symbol_graph", params)
+    res = await rpc.call("query_symbol_graph", params)
     
     translated_res = translator.translate_object_paths(res)
     
@@ -818,7 +814,7 @@ async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigrav
 async def status(agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     """Check the operational status and metrics of the deterministic X-ray engine."""
     start = perf_counter(); params = filter_correlation(agent, task_id, session_id, workspace, intent)
-    res = await cbm.execute("get_operational_stats", params)
+    res = await rpc.call("get_operational_stats", params)
     
     root = target_root(workspace)
     translator = PathTranslator(root)
@@ -830,7 +826,7 @@ async def status(agent: str = "antigravity", task_id: str | None = None, session
 async def check_architecture(agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     """Analyze high-level architecture shape, service topology, and graph health."""
     start = perf_counter(); params = filter_correlation(agent, task_id, session_id, workspace, intent)
-    stats = await cbm.execute("get_operational_stats", params); topo_params = {"root": target_root(workspace)}; topo_params.update(params); topo = await cbm.execute("scan_topology", topo_params)
+    stats = await rpc.call("get_operational_stats", params); topo_params = {"root": target_root(workspace)}; topo_params.update(params); topo = await rpc.call("scan_topology", topo_params)
     
     root = target_root(workspace)
     translator = PathTranslator(root)
@@ -858,7 +854,7 @@ async def check_architecture(agent: str = "antigravity", task_id: str | None = N
 async def scan_topology(agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     """Extract microservice topology: HTTP routes, RPCs, topics, and deployments."""
     start = perf_counter(); params = {"root": target_root(workspace)}; params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
-    topo = await cbm.execute("scan_topology", params)
+    topo = await rpc.call("scan_topology", params)
     
     root = target_root(workspace)
     translator = PathTranslator(root)
@@ -894,7 +890,7 @@ async def get_topology_summary(agent: str = "antigravity", task_id: str | None =
 async def trace_service_flow(service: str, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     """Trace dependencies and flow for a specific service."""
     start = perf_counter(); params = {"root": target_root(workspace), "service": service}; params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
-    flow = await cbm.execute("trace_service_flow", params)
+    flow = await rpc.call("trace_service_flow", params)
     
     root = target_root(workspace)
     translator = PathTranslator(root)
@@ -927,7 +923,7 @@ async def record_outcome(event: str, tool: str | None = None, success: bool = Tr
         params["final_plan"] = final_plan
         
     params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
-    res = await cbm.execute("record_outcome", params)
+    res = await rpc.call("record_outcome", params)
     
     if polling_check:
         res["polling_results"] = poll_res
@@ -1146,7 +1142,7 @@ async def run_verification(
         if workspace: tele_params["workspace"] = workspace
         if intent: tele_params["intent"] = intent
         
-        await cbm.execute("record_outcome", tele_params)
+        await rpc.call("record_outcome", tele_params)
         telemetry_recorded = True
     except Exception as e:
         logger.error(f"Failed to record telemetry: {e}")
@@ -1193,7 +1189,7 @@ async def suggest_verification_plan(
             objective=objective,
             targets=targets,
             workspace=root,
-            rpc_call=cbm.execute
+            rpc_call=rpc.call
         )
         
         detected_categories = data["detected_categories"]
@@ -1373,7 +1369,7 @@ async def bridge_info(workspace: str | None = None) -> str:
     
     # Attempt to fetch graph info from codebase-memory-mcp
     try:
-        topo = await cbm.execute("scan_topology", {"root": root})
+        topo = await rpc.call("scan_topology", {"root": root})
         if isinstance(topo, dict):
             info["graph_version"] = topo.get("meta", {}).get("version", "unknown")
             info["indexed_files"] = len(topo.get("file_facts", []))
@@ -1392,7 +1388,8 @@ async def bridge_info(workspace: str | None = None) -> str:
 @mcp.tool()
 async def preflight_batch(
     objective: str,
-    targets: list[str],
+    targets: list[str] | None = None,
+    file_paths: list[str] | None = None,
     workspace: str | None = None,
     include_impact: bool = True,
     include_dependencies: bool = True,
@@ -1405,12 +1402,26 @@ async def preflight_batch(
     """Run a batch preflight check to estimate impact, trace dependencies, and suggest verification plans in one call."""
     start = perf_counter()
     root = target_root(workspace)
+    effective_targets = targets if targets is not None else (file_paths or [])
+
+    # Auto-record task_started telemetry if task initiation metadata is present
+    if objective:
+        try:
+            await _record_helper("task_started", True, agent, task_id, session_id, workspace, intent)
+        except Exception:
+            pass
+
+    # Trigger incremental CBM reindex so uncommitted or newly created files are indexed
+    try:
+        await cbm.reindex_incremental(root)
+    except Exception:
+        pass
 
     targets_out = []
     warnings = []
     errors = []
 
-    for target in targets:
+    for target in effective_targets:
         target_item = {
             "path": target,
             "exists": None,
@@ -1522,9 +1533,9 @@ async def preflight_batch(
             from mcp_server.verification_plan import generate_verification_plan
             verification_plan = await generate_verification_plan(
                 objective=objective,
-                targets=targets,
+                targets=effective_targets,
                 workspace=root,
-                rpc_call=cbm.execute
+                rpc_call=rpc.call
             )
         except Exception as e:
             warnings.append(f"Failed to suggest verification plan: {e}")
@@ -1544,7 +1555,7 @@ async def preflight_batch(
         }
     }
 
-    summary = f"Preflight batch completed for {len(targets)} targets."
+    summary = f"Preflight batch completed for {len(effective_targets)} targets."
     return format_json(response_envelope(
         summary,
         response_data,
@@ -1898,7 +1909,7 @@ async def predict_guidance(agent: str = "antigravity", target_file: str | None =
     }
     
     try:
-        report = await cbm.execute("predict_guidance", payload)
+        report = await rpc.call("predict_guidance", payload)
         
         ascii_report = (
             "Pi Lite Guidance Report\n"
@@ -1941,7 +1952,7 @@ async def suggest_refactor(target_commit: str = "HEAD", agent: str = "antigravit
     }
     
     try:
-        report = await cbm.execute("predict_guidance", payload)
+        report = await rpc.call("predict_guidance", payload)
         if isinstance(report, dict) and "refactor_plan" in report and report["refactor_plan"] is not None:
             plan = report["refactor_plan"]
             plan["source"] = {
@@ -2025,7 +2036,7 @@ async def simulate_refactor(
     import os, json
     
     try:
-        report = await cbm.execute("simulate_refactor", action)
+        report = await rpc.call("simulate_refactor", action)
         
         output = [
             "=== Pi Lite Counterfactual Simulator ===",
@@ -2387,7 +2398,7 @@ async def query_graph(query: str) -> str:
     """Execute openCypher graph queries against the codebase."""
     start = perf_counter()
     try:
-        res = await cbm.execute("query_graph", {"query": query})
+        res = await rpc.call("query_graph", {"query": query})
         return format_json(response_envelope("Cypher Query Executed", res, meta={"tool": "query_graph", "latency_ms": elapsed_ms(start)}))
     except Exception as e:
         return format_json(response_envelope(f"Query Failed: {e}", {}, risk="high", meta={"tool": "query_graph"}))
@@ -2399,7 +2410,7 @@ async def search_graph(name_pattern: str, label: str = "") -> str:
     try:
         params = {"name_pattern": name_pattern}
         if label: params["label"] = label
-        res = await cbm.execute("search_graph", params)
+        res = await rpc.call("search_graph", params)
         return format_json(response_envelope("Graph Search Results", res, meta={"tool": "search_graph", "latency_ms": elapsed_ms(start)}))
     except Exception as e:
         return format_json(response_envelope(f"Search Failed: {e}", {}, risk="high", meta={"tool": "search_graph"}))
@@ -2409,7 +2420,7 @@ async def manage_adr(action: str, title: str, content: str = "") -> str:
     """Manage Architecture Decision Records."""
     start = perf_counter()
     try:
-        res = await cbm.execute("manage_adr", {"action": action, "title": title, "content": content})
+        res = await rpc.call("manage_adr", {"action": action, "title": title, "content": content})
         return format_json(response_envelope(f"ADR {action} successful", res, meta={"tool": "manage_adr", "latency_ms": elapsed_ms(start)}))
     except Exception as e:
         return format_json(response_envelope(f"ADR Error: {e}", {}, risk="high", meta={"tool": "manage_adr"}))
@@ -2419,7 +2430,7 @@ async def scan_orphans() -> str:
     start = perf_counter()
     try:
         query = "MATCH (f) WHERE NOT EXISTS { (f)<-[:CALLS]-() } RETURN f.name"
-        res = await cbm.execute("query_graph", {"query": query})
+        res = await rpc.call("query_graph", {"query": query})
         return format_json(response_envelope("Orphan Scan Complete", res, meta={"tool": "scan_orphans", "latency_ms": elapsed_ms(start)}))
     except Exception as e:
         return format_json(response_envelope(f"Scan Failed: {e}", {}, risk="high", meta={"tool": "scan_orphans"}))
