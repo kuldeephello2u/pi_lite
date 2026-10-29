@@ -61,8 +61,20 @@ CANONICAL_LINK="/tmp/.pi_lite/active_rpc.sock"
 LOCK_PATH="$PROJECT_ROOT/.pi_lite/substrate.lock"
 
 mkdir -p "$LOG_DIR"
+mkdir -p "$HOME/.pi_lite"
 mkdir -p "/tmp/.pi_lite"
 mkdir -p "$PROJECT_ROOT/.pi_lite"
+
+# Persist active root pointer for decoupled MCP stdio bridge & tools
+echo "$PROJECT_ROOT" > "$HOME/.pi_lite/active_root"
+echo "$PROJECT_ROOT" > "/tmp/.pi_lite/active_root"
+
+# Ensure .pi_lite/ is ignored by git if target is a git repository
+if [ -d "$PROJECT_ROOT/.git" ] && [ -f "$PROJECT_ROOT/.gitignore" ]; then
+    if ! grep -q "^\.pi_lite" "$PROJECT_ROOT/.gitignore" 2>/dev/null; then
+        echo -e "\n.pi_lite/" >> "$PROJECT_ROOT/.gitignore"
+    fi
+fi
 
 pid_alive() {
     local pid="$1"
@@ -120,8 +132,8 @@ echo "$MCP_PID" > "$LOCK_PATH"
 echo "✅ MCP Bridge started on port 8000 (PID: $MCP_PID)"
 
 if [[ "$PRIME_TOPOLOGY" == "1" ]]; then
-    echo "🗺️  Priming topology cache via scan_topology..."
-    if python3 "$PI_LITE_HOME/scripts/rpc_probe.py" --socket "$SOCKET_PATH" --method scan_topology --params "{\"root\": \"$PROJECT_ROOT\"}" --timeout 60 > "$LOG_DIR/topology_prime.log" 2>&1; then
+    echo "🗺️  Priming topology cache via CBM..."
+    if python3 "$PI_LITE_HOME/scripts/prime_cbm_topology.py" --root "$PROJECT_ROOT" > "$LOG_DIR/topology_prime.log" 2>&1; then
         echo "✅ Topology primed"
     else
         echo "⚠️  Topology priming failed. Dashboard readiness will show not_scanned/empty until scan_topology succeeds. See $LOG_DIR/topology_prime.log"

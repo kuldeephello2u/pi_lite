@@ -81,6 +81,22 @@ def response_envelope(summary: str, data: Any, *, risk: str = "low", confidence:
     return {"summary": summary, "insight": {"risk": risk, "confidence": confidence, "scope": scope}, "data": data, "actions": actions or [], "meta": meta or {}}
 
 def root_dir() -> str:
+    active_root_file = Path.home() / ".pi_lite" / "active_root"
+    if active_root_file.exists():
+        try:
+            val = active_root_file.read_text().strip()
+            if val and os.path.isdir(val):
+                return val
+        except Exception:
+            pass
+    tmp_active = Path("/tmp/.pi_lite/active_root")
+    if tmp_active.exists():
+        try:
+            val = tmp_active.read_text().strip()
+            if val and os.path.isdir(val):
+                return val
+        except Exception:
+            pass
     return os.environ.get("PI_LITE_ROOT", os.getcwd())
 
 def target_root(workspace: str | None = None) -> str:
@@ -246,10 +262,31 @@ def detect_file_path(target: str, root: str) -> str | None:
 
 
 @mcp.tool()
-async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
-    """Analyze the impact of a symbol change across the graph."""
+async def analyze_impact(
+    symbol: str | None = None,
+    file: str | None = None,
+    files: list[str] | None = None,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None,
+) -> str:
+    """Analyze the impact of a symbol or file change across the graph."""
     start = perf_counter()
     root = target_root(workspace)
+
+    eff_symbol = symbol or file or (files[0] if files else None)
+    if not eff_symbol:
+        return format_json(response_envelope(
+            "Error: Either 'symbol', 'file', or 'files' must be provided.",
+            {"error": "Missing target symbol or file for impact analysis.", "status": "error"},
+            risk="low",
+            confidence=1.0,
+            scope="runtime",
+            meta={"tool": "analyze_impact", "latency_ms": elapsed_ms(start)}
+        ))
+    symbol = eff_symbol
     
     file_path = detect_file_path(symbol, root)
     if file_path is not None:

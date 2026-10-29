@@ -27,12 +27,26 @@ class CBMClient:
             raise FileNotFoundError(f"CBM binary not found at {self.bin_path}. Ensure auto-download ran successfully.")
             
         # Legacy Rust Pi-Lite -> CBM Mapping Adapter
-        if "workspace" in payload and "project" not in payload:
-            if payload.get("workspace"):
-                payload["project"] = str(payload["workspace"]).replace("/", "-").strip("-")
-        if "root" in payload and "project" not in payload:
-            if payload.get("root"):
-                payload["project"] = str(payload["root"]).replace("/", "-").strip("-")
+        # Auto-infer project from workspace, root, active_root file, or environment defaults
+        if not payload.get("project"):
+            target_ws = payload.get("workspace") or payload.get("root")
+            if not target_ws:
+                active_root_file = Path.home() / ".pi_lite" / "active_root"
+                tmp_active_root = Path("/tmp/.pi_lite/active_root")
+                if active_root_file.exists():
+                    try:
+                        target_ws = active_root_file.read_text().strip()
+                    except Exception:
+                        pass
+                if not target_ws and tmp_active_root.exists():
+                    try:
+                        target_ws = tmp_active_root.read_text().strip()
+                    except Exception:
+                        pass
+                if not target_ws:
+                    target_ws = os.environ.get("PI_LITE_ROOT") or os.environ.get("PROJECT_ROOT") or os.getcwd()
+            if target_ws:
+                payload["project"] = str(target_ws).replace("/", "-").strip("-")
                 
         tool_map = {
             "analyze_impact": "detect_changes",
