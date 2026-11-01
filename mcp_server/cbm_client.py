@@ -159,6 +159,17 @@ class CBMClient:
 
         project_id = payload.get("project", "")
 
+        # Validate Feature-Flag Precedence Matrix
+        read_flag = CBM_SQLITE_READ_ENABLED or kwargs.get("use_sqlite", False)
+        shadow_flag = CBM_SQLITE_SHADOW_ENABLED or kwargs.get("shadow_mode", False)
+        if read_flag and shadow_flag:
+            raise ValueError(
+                "Unsupported configuration: both CBM_SQLITE_READ_ENABLED and CBM_SQLITE_SHADOW_ENABLED "
+                "are enabled. Precedence between SQLite authority and shadow comparison is undefined. "
+                "Select either READ_ENABLED=true (authoritative SQLite with CLI fallback) or "
+                "SHADOW_ENABLED=true (authoritative CLI with SQLite shadow comparison)."
+            )
+
         # 2. inspect_file Adapter (Queries CBM Cypher or direct SQLite for symbols in file, with AST fallback)
         if tool_name == "inspect_file":
             raw_path = payload.get("path", "")
@@ -170,8 +181,8 @@ class CBMClient:
             symbols_data: list[dict] = []
 
             # Fast Path: Direct Read-Only SQLite if enabled or explicitly requested
-            use_sqlite = CBM_SQLITE_READ_ENABLED or kwargs.get("use_sqlite", False)
-            shadow_mode = (CBM_SQLITE_SHADOW_ENABLED or kwargs.get("shadow_mode", False)) and not use_sqlite
+            use_sqlite = read_flag
+            shadow_mode = shadow_flag
             sqlite_success = False
 
             if use_sqlite:
@@ -316,8 +327,8 @@ class CBMClient:
             clean_file, clean_rel = normalize_and_sanitize_path(file_path, target_ws)
             rel_path = clean_rel
 
-            use_sqlite = CBM_SQLITE_READ_ENABLED or kwargs.get("use_sqlite", False)
-            shadow_mode = (CBM_SQLITE_SHADOW_ENABLED or kwargs.get("shadow_mode", False)) and not use_sqlite
+            use_sqlite = read_flag
+            shadow_mode = shadow_flag
 
             extra_kwargs = {}
             if "use_sqlite" in kwargs:
@@ -370,7 +381,7 @@ class CBMClient:
             limit_clause = f" LIMIT {int(limit)}" if limit else ""
 
             # Fast Path: Direct Read-Only SQLite if enabled or explicitly requested
-            use_sqlite = CBM_SQLITE_READ_ENABLED or kwargs.get("use_sqlite", False)
+            use_sqlite = read_flag
             sqlite_success = False
 
             if use_sqlite:
@@ -607,8 +618,8 @@ class CBMClient:
                 rel_path = os.path.relpath(rel_path, str(target_ws))
             rel_path = rel_path.lstrip("./").lstrip("/")
 
-            use_sqlite = CBM_SQLITE_READ_ENABLED or kwargs.get("use_sqlite", False)
-            shadow_mode = (CBM_SQLITE_SHADOW_ENABLED or kwargs.get("shadow_mode", False)) and not use_sqlite
+            use_sqlite = read_flag
+            shadow_mode = shadow_flag
 
             extra_kwargs = {}
             if "use_sqlite" in kwargs:

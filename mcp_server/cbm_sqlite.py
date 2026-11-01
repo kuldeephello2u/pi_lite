@@ -16,6 +16,7 @@ Design Invariants:
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import logging
 import os
 from pathlib import Path
@@ -23,6 +24,17 @@ import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("pi_lite.mcp_server.cbm_sqlite")
+
+
+@dataclass
+class _SchemaCacheEntry:
+    inode: int
+    mtime_ns: int
+    size: int
+    schema_version: int
+    project: str
+    root_path: str
+    db_path: str
 
 
 class CBMDatabaseError(Exception):
@@ -68,13 +80,13 @@ class SQLiteReadAdapter:
             thread_name_prefix="cbm_sqlite_worker",
         )
         self._closed = False
-        self._validated_cache: set[tuple[str, str, str]] = set()
+        self._schema_cache: dict[tuple[str, str, str], _SchemaCacheEntry] = {}
 
     def close(self):
         """Shuts down the thread pool executor."""
         if not self._closed:
             self._closed = True
-            self._validated_cache.clear()
+            self._schema_cache.clear()
             self._executor.shutdown(wait=False)
 
     def _open_connection(self, db_path: str) -> sqlite3.Connection:
@@ -158,26 +170,47 @@ class SQLiteReadAdapter:
             if missing_edge_cols:
                 raise SchemaIncompatibleError(f"Missing required columns in edges table: {missing_edge_cols}")
 
+            # 5. Query schema_version
+            cursor.execute("PRAGMA schema_version;")
+            sv_row = cursor.fetchone()
+            schema_ver = sv_row[0] if sv_row else 0
+
             return {
                 "valid": True,
                 "project": db_proj_name,
                 "root_path": db_root_path,
                 "db_path": db_path,
+                "schema_version": schema_ver,
             }
         finally:
             conn.close()
 
     async def validate_schema(self, db_path: str, expected_workspace: str, expected_project: str) -> Dict[str, Any]:
-        """Validates CBM database identity and schema contract off the asyncio event loop."""
+        """
+        Validates CBM database identity and schema contract off the asyncio event loop.
+        Invalidates cached contract if database file identity (inode, mtime, size)
+        or SQLite schema_version changes.
+        """
         cache_key = (str(db_path), str(expected_workspace), str(expected_project))
-        if cache_key in self._validated_cache:
-            return {
-                "valid": True,
-                "project": expected_project,
-                "root_path": str(expected_workspace),
-                "db_path": str(db_path),
-                "cached": True,
-            }
+        try:
+            st = os.stat(db_path)
+            cached = self._schema_cache.get(cache_key)
+            if (
+                cached
+                and cached.inode == st.st_ino
+                and cached.mtime_ns == st.st_mtime_ns
+                and cached.size == st.st_size
+            ):
+                return {
+                    "valid": True,
+                    "project": cached.project,
+                    "root_path": cached.root_path,
+                    "db_path": cached.db_path,
+                    "schema_version": cached.schema_version,
+                    "cached": True,
+                }
+        except OSError:
+            pass
 
         loop = asyncio.get_running_loop()
         res = await loop.run_in_executor(
@@ -187,7 +220,21 @@ class SQLiteReadAdapter:
             expected_workspace,
             expected_project,
         )
-        self._validated_cache.add(cache_key)
+
+        try:
+            st = os.stat(db_path)
+            self._schema_cache[cache_key] = _SchemaCacheEntry(
+                inode=st.st_ino,
+                mtime_ns=st.st_mtime_ns,
+                size=st.st_size,
+                schema_version=res.get("schema_version", 0),
+                project=res["project"],
+                root_path=res["root_path"],
+                db_path=res["db_path"],
+            )
+        except OSError:
+            pass
+
         return res
 
     def _inspect_file_sync(
@@ -235,14 +282,15 @@ class SQLiteReadAdapter:
                     })
 
                 # Query B: Outgoing calls from symbols in this file
-                # Enforces CROSS JOIN so SQLite drives traversal from n (filtered by file)
-                # rather than performing an unconstrained scan on e
+                # Standard JOIN anchored via idx_edges_source (source_id, type).
+                # Requiring source_id naturally guides SQLite to search n first using idx_nodes_file
+                # without globally constraining join order via CROSS JOIN.
                 validated_limit = min(max(1, int(limit_calls)), 1000)
                 call_sql = f"""
                     SELECT m.name, m.qualified_name
                     FROM nodes n INDEXED BY idx_nodes_file
-                    CROSS JOIN edges e INDEXED BY idx_edges_source_type ON e.project = n.project AND e.source_id = n.id AND e.type = 'CALLS'
-                    CROSS JOIN nodes m ON m.project = n.project AND m.id = e.target_id
+                    JOIN edges e INDEXED BY idx_edges_source ON e.source_id = n.id AND e.type = 'CALLS' AND e.project = n.project
+                    JOIN nodes m ON m.project = n.project AND m.id = e.target_id
                     WHERE n.project = ?
                       AND n.file_path IN ({placeholders})
                     ORDER BY m.qualified_name ASC, m.name ASC
