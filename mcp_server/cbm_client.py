@@ -6,11 +6,14 @@ from pathlib import Path
 import time
 from typing import Any, Optional
 from mcp_server.working_tree_overlay import WorkingTreeOverlay
+from mcp_server.cbm_sqlite import SQLiteReadAdapter, CBMDatabaseError
 
 logger = logging.getLogger("pi_lite.mcp_server.cbm_client")
 
 _DEFAULT_MAX_CONCURRENCY = 4
 _GLOBAL_PROCESS_SEMAPHORE = asyncio.Semaphore(_DEFAULT_MAX_CONCURRENCY)
+
+CBM_SQLITE_READ_ENABLED = os.environ.get("CBM_SQLITE_READ_ENABLED", "false").lower() in ("true", "1", "yes")
 
 
 def normalize_and_sanitize_path(raw_path: str, target_ws: str | Path | None = None) -> tuple[str, str]:
@@ -40,6 +43,14 @@ class CBMClient:
         self.max_concurrency = _DEFAULT_MAX_CONCURRENCY
         self._process_semaphore = semaphore or _GLOBAL_PROCESS_SEMAPHORE
         self.subprocess_timeout = 8.0
+        self.sqlite_adapter = SQLiteReadAdapter(
+            max_workers=self.max_concurrency,
+            busy_timeout_ms=5000,
+        )
+
+    def get_db_path(self, project_id: str) -> Path:
+        """Returns the canonical path to the project's CBM SQLite database."""
+        return Path.home() / ".cache" / "codebase-memory-mcp" / f"{project_id}.db"
 
     async def call(self, tool_name: str, payload: dict | None = None, **kwargs) -> dict:
         """Alias for rpc.call compatibility."""
@@ -75,7 +86,7 @@ class CBMClient:
                 logger.warning("Incremental CBM reindex failed: %s", e)
                 return False
 
-    async def execute(self, tool_name: str, payload: dict | None = None) -> dict:
+    async def execute(self, tool_name: str, payload: dict | None = None, **kwargs) -> dict:
         payload = dict(payload or {})
 
         # 1. Telemetry Logger
@@ -128,7 +139,7 @@ class CBMClient:
 
         project_id = payload.get("project", "")
 
-        # 2. inspect_file Adapter (Queries CBM Cypher for symbols in file, with AST fallback)
+        # 2. inspect_file Adapter (Queries CBM Cypher or direct SQLite for symbols in file, with AST fallback)
         if tool_name == "inspect_file":
             raw_path = payload.get("path", "")
             clean_raw, clean_rel = normalize_and_sanitize_path(raw_path, target_ws)
@@ -136,43 +147,71 @@ class CBMClient:
 
             symbols: list[str] = []
             outgoing_calls: list[str] = []
+            symbols_data: list[dict] = []
 
-            # A & B. Query CBM graph for indexed symbols and outgoing calls concurrently
-            # Enforce exact match or directory-boundary suffix match to prevent substring collisions
-            sym_query = (
-                f'MATCH (n) WHERE (n.file_path = "{clean_rel}" OR n.file_path = "{clean_raw}" OR n.file_path ENDS WITH "/{clean_rel}") '
-                'RETURN n.name as name, n.qualified_name as qualified_name, n.label as kind'
-            )
-            call_query = (
-                f'MATCH (n)-[:CALLS]->(m) WHERE (n.file_path = "{clean_rel}" OR n.file_path = "{clean_raw}" OR n.file_path ENDS WITH "/{clean_rel}") '
-                'RETURN m.name as name, m.qualified_name as qualified_name LIMIT 50'
-            )
+            # Fast Path: Direct Read-Only SQLite if enabled or explicitly requested
+            use_sqlite = CBM_SQLITE_READ_ENABLED or kwargs.get("use_sqlite", False)
+            sqlite_success = False
 
-            res_sym, res_calls = await asyncio.gather(
-                self.execute("query_graph", {"query": sym_query, "project": project_id}),
-                self.execute("query_graph", {"query": call_query, "project": project_id}),
-                return_exceptions=True,
-            )
+            if use_sqlite:
+                db_path = self.get_db_path(project_id)
+                try:
+                    await self.sqlite_adapter.validate_schema(str(db_path), str(target_ws), project_id)
+                    res_sqlite = await self.sqlite_adapter.inspect_file(
+                        str(db_path), project_id, clean_rel, clean_raw, limit_calls=50
+                    )
+                    symbols = res_sqlite.get("symbols", [])
+                    symbols_data = res_sqlite.get("symbols_data", [])
+                    outgoing_calls = res_sqlite.get("outgoing_calls", [])
+                    sqlite_success = True
+                except Exception as e:
+                    logger.warning("Direct SQLite inspect_file fast path failed (%s), falling back to CBM CLI", e)
+                    symbols = []
+                    outgoing_calls = []
+                    symbols_data = []
 
-            if isinstance(res_sym, Exception):
-                logger.debug("Failed Cypher query for inspect_file symbols: %s", res_sym)
-            elif isinstance(res_sym, dict):
-                rows = res_sym.get("rows", [])
-                for r in rows:
-                    if len(r) > 1 and r[1]:
-                        symbols.append(str(r[1]))
+            if not sqlite_success:
+                # A & B. Query CBM graph for indexed symbols and outgoing calls concurrently
+                # Enforce exact match or directory-boundary suffix match to prevent substring collisions
+                sym_query = (
+                    f'MATCH (n) WHERE (n.file_path = "{clean_rel}" OR n.file_path = "{clean_raw}" OR n.file_path ENDS WITH "/{clean_rel}") '
+                    'RETURN n.name as name, n.qualified_name as qualified_name, n.label as kind'
+                )
+                call_query = (
+                    f'MATCH (n)-[:CALLS]->(m) WHERE (n.file_path = "{clean_rel}" OR n.file_path = "{clean_raw}" OR n.file_path ENDS WITH "/{clean_rel}") '
+                    'RETURN m.name as name, m.qualified_name as qualified_name LIMIT 50'
+                )
 
-            if isinstance(res_calls, Exception):
-                logger.debug("Failed Cypher query for inspect_file outgoing calls: %s", res_calls)
-            elif isinstance(res_calls, dict):
-                c_rows = res_calls.get("rows", [])
-                for r in c_rows:
-                    if len(r) > 1 and r[1]:
-                        outgoing_calls.append(str(r[1]))
+                res_sym, res_calls = await asyncio.gather(
+                    self.execute("query_graph", {"query": sym_query, "project": project_id}),
+                    self.execute("query_graph", {"query": call_query, "project": project_id}),
+                    return_exceptions=True,
+                )
 
-            # Deterministic sorting
-            symbols = sorted(list(dict.fromkeys(symbols)))
-            outgoing_calls = sorted(list(dict.fromkeys(outgoing_calls)))
+                if isinstance(res_sym, Exception):
+                    logger.debug("Failed Cypher query for inspect_file symbols: %s", res_sym)
+                elif isinstance(res_sym, dict):
+                    rows = res_sym.get("rows", [])
+                    for r in rows:
+                        if len(r) > 1 and r[1]:
+                            symbols.append(str(r[1]))
+                            symbols_data.append({
+                                "name": r[0] if len(r) > 0 else "",
+                                "qualified_name": r[1],
+                                "kind": r[2] if len(r) > 2 else "Symbol",
+                            })
+
+                if isinstance(res_calls, Exception):
+                    logger.debug("Failed Cypher query for inspect_file outgoing calls: %s", res_calls)
+                elif isinstance(res_calls, dict):
+                    c_rows = res_calls.get("rows", [])
+                    for r in c_rows:
+                        if len(r) > 1 and r[1]:
+                            outgoing_calls.append(str(r[1]))
+
+                # Deterministic sorting
+                symbols = sorted(list(dict.fromkeys(symbols)))
+                outgoing_calls = sorted(list(dict.fromkeys(outgoing_calls)))
 
             # C. Working-Tree Symbol Graph Overlay (P2)
             # Evaluates working-tree, staged, and untracked changes, taking precedence over stale committed symbols
@@ -245,90 +284,149 @@ class CBMClient:
             seen_nodes = set()
             query_warnings: list[str] = []
             partial_failure = False
+            is_truncated = False
 
             limit = payload.get("limit")
             limit_clause = f" LIMIT {int(limit)}" if limit else ""
 
-            # Optimization A: Filtered-node-first reversed Cypher traversal
-            # MATCH (n)<-[r]-(caller) anchors on the filtered node (n) first using idx_nodes_file
-            # Directory boundary "/{clean_rel}" prevents identical suffix collisions across packages
-            ext_query = (
-                f'MATCH (n)<-[r]-(caller) '
-                f'WHERE (n.file_path = "{clean_rel}" OR n.file_path = "{clean_file}" OR n.file_path ENDS WITH "/{clean_rel}") '
-                f'AND caller.file_path <> "" AND caller.file_path <> "{clean_file}" AND caller.file_path <> "{clean_rel}" '
-                f'AND NOT caller.file_path ENDS WITH "/{clean_rel}" '
-                f'RETURN caller.name, caller.file_path, type(r), n.name{limit_clause}'
-            )
-            # Query 2: Internal definitions and calls within this file
-            int_query = (
-                f'MATCH (n)-[r]->(m) '
-                f'WHERE (n.file_path = "{clean_rel}" OR n.file_path = "{clean_file}" OR n.file_path ENDS WITH "/{clean_rel}") '
-                f'RETURN n.name, n.file_path, type(r), m.name'
-            )
+            # Fast Path: Direct Read-Only SQLite if enabled or explicitly requested
+            use_sqlite = CBM_SQLITE_READ_ENABLED or kwargs.get("use_sqlite", False)
+            sqlite_success = False
 
-            # Optimization B: Execute independent queries in parallel via asyncio.gather
-            res_ext, res_int = await asyncio.gather(
-                self.execute("query_graph", {"query": ext_query, "project": project_id}),
-                self.execute("query_graph", {"query": int_query, "project": project_id}),
-                return_exceptions=True,
-            )
+            if use_sqlite:
+                db_path = self.get_db_path(project_id)
+                try:
+                    await self.sqlite_adapter.validate_schema(str(db_path), str(target_ws), project_id)
+                    parsed_limit = int(limit) if limit is not None else None
+                    rows_ext, rows_int, is_truncated_sql = await self.sqlite_adapter.get_dependencies(
+                        str(db_path), project_id, clean_rel, clean_file, limit=parsed_limit
+                    )
+                    is_truncated = is_truncated_sql
+                    if limit and is_truncated:
+                        query_warnings.append(f"Inbound callers analysis truncated at limit {limit}.")
 
-            is_truncated = False
-            if isinstance(res_ext, Exception):
-                err_msg = str(res_ext)
-                if "project not found or not indexed" in err_msg:
-                    logger.debug("Project %s not indexed in CBM, falling back to overlay", project_id)
-                else:
-                    logger.warning("Inbound callers query failed in analyze_file_impact: %s", res_ext)
-                    query_warnings.append(f"Inbound callers query failed: {res_ext}")
-                    partial_failure = True
-            elif isinstance(res_ext, dict):
-                rows_ext = res_ext.get("rows", [])
-                if limit and len(rows_ext) >= int(limit):
-                    is_truncated = True
-                    query_warnings.append(f"Inbound callers analysis truncated at limit {limit}.")
-                for row in rows_ext:
-                    if len(row) >= 4:
-                        caller_sym, caller_file, relation, target_sym = row[0], row[1], row[2], row[3]
-                        key = (caller_sym, caller_file)
-                        if key not in seen_nodes:
-                            seen_nodes.add(key)
-                            all_impacted_nodes.append({
-                                "symbol": caller_sym,
-                                "file": caller_file,
-                                "file_path": caller_file,
-                                "relation": relation,
-                                "distance": 1,
-                            })
-                        if target_sym in per_symbol_summary:
-                            per_symbol_summary[target_sym]["impacted_count"] += 1
-                            per_symbol_summary[target_sym]["risk_score"] = min(
-                                1.0, per_symbol_summary[target_sym]["impacted_count"] * 0.1
-                            )
+                    for row in rows_ext:
+                        if len(row) >= 4:
+                            caller_sym, caller_file, relation, target_sym = row[0], row[1], row[2], row[3]
+                            key = (caller_sym, caller_file)
+                            if key not in seen_nodes:
+                                seen_nodes.add(key)
+                                all_impacted_nodes.append({
+                                    "symbol": caller_sym,
+                                    "file": caller_file,
+                                    "file_path": caller_file,
+                                    "relation": relation,
+                                    "distance": 1,
+                                })
+                            if target_sym in per_symbol_summary:
+                                per_symbol_summary[target_sym]["impacted_count"] += 1
+                                per_symbol_summary[target_sym]["risk_score"] = min(
+                                    1.0, per_symbol_summary[target_sym]["impacted_count"] * 0.1
+                                )
 
-            if isinstance(res_int, Exception):
-                err_msg = str(res_int)
-                if "project not found or not indexed" in err_msg:
-                    logger.debug("Project %s not indexed in CBM (internal calls)", project_id)
-                else:
-                    logger.warning("Internal calls query failed in analyze_file_impact: %s", res_int)
-                    query_warnings.append(f"Internal calls query failed: {res_int}")
-                    partial_failure = True
-            elif isinstance(res_int, dict):
-                rows_int = res_int.get("rows", [])
-                for row in rows_int:
-                    if len(row) >= 4:
-                        source_sym, source_file, relation, target_sym = row[0], row[1], row[2], row[3]
-                        key = (source_sym, source_file)
-                        if key not in seen_nodes:
-                            seen_nodes.add(key)
-                            all_impacted_nodes.append({
-                                "symbol": source_sym,
-                                "file": source_file,
-                                "file_path": source_file,
-                                "relation": relation,
-                                "distance": 1,
-                            })
+                    for row in rows_int:
+                        if len(row) >= 4:
+                            source_sym, source_file, relation, target_sym = row[0], row[1], row[2], row[3]
+                            key = (source_sym, source_file)
+                            if key not in seen_nodes:
+                                seen_nodes.add(key)
+                                all_impacted_nodes.append({
+                                    "symbol": source_sym,
+                                    "file": source_file,
+                                    "file_path": source_file,
+                                    "relation": relation,
+                                    "distance": 1,
+                                })
+
+                    sqlite_success = True
+                except Exception as e:
+                    logger.warning("Direct SQLite analyze_file_impact fast path failed (%s), falling back to CBM CLI", e)
+                    seen_nodes.clear()
+                    all_impacted_nodes.clear()
+                    for sym in per_symbol_summary:
+                        per_symbol_summary[sym]["impacted_count"] = 0
+                        per_symbol_summary[sym]["risk_score"] = 0.0
+
+            if not sqlite_success:
+                # Optimization A: Filtered-node-first reversed Cypher traversal
+                # MATCH (n)<-[r]-(caller) anchors on the filtered node (n) first using idx_nodes_file
+                # Directory boundary "/{clean_rel}" prevents identical suffix collisions across packages
+                ext_query = (
+                    f'MATCH (n)<-[r]-(caller) '
+                    f'WHERE (n.file_path = "{clean_rel}" OR n.file_path = "{clean_file}" OR n.file_path ENDS WITH "/{clean_rel}") '
+                    f'AND caller.file_path <> "" AND caller.file_path <> "{clean_file}" AND caller.file_path <> "{clean_rel}" '
+                    f'AND NOT caller.file_path ENDS WITH "/{clean_rel}" '
+                    f'RETURN caller.name, caller.file_path, type(r), n.name{limit_clause}'
+                )
+                # Query 2: Internal definitions and calls within this file
+                int_query = (
+                    f'MATCH (n)-[r]->(m) '
+                    f'WHERE (n.file_path = "{clean_rel}" OR n.file_path = "{clean_file}" OR n.file_path ENDS WITH "/{clean_rel}") '
+                    f'RETURN n.name, n.file_path, type(r), m.name'
+                )
+
+                # Optimization B: Execute independent queries in parallel via asyncio.gather
+                res_ext, res_int = await asyncio.gather(
+                    self.execute("query_graph", {"query": ext_query, "project": project_id}),
+                    self.execute("query_graph", {"query": int_query, "project": project_id}),
+                    return_exceptions=True,
+                )
+
+                if isinstance(res_ext, Exception):
+                    err_msg = str(res_ext)
+                    if "project not found or not indexed" in err_msg:
+                        logger.debug("Project %s not indexed in CBM, falling back to overlay", project_id)
+                    else:
+                        logger.warning("Inbound callers query failed in analyze_file_impact: %s", res_ext)
+                        query_warnings.append(f"Inbound callers query failed: {res_ext}")
+                        partial_failure = True
+                elif isinstance(res_ext, dict):
+                    rows_ext = res_ext.get("rows", [])
+                    if limit and len(rows_ext) >= int(limit):
+                        is_truncated = True
+                        query_warnings.append(f"Inbound callers analysis truncated at limit {limit}.")
+                    for row in rows_ext:
+                        if len(row) >= 4:
+                            caller_sym, caller_file, relation, target_sym = row[0], row[1], row[2], row[3]
+                            key = (caller_sym, caller_file)
+                            if key not in seen_nodes:
+                                seen_nodes.add(key)
+                                all_impacted_nodes.append({
+                                    "symbol": caller_sym,
+                                    "file": caller_file,
+                                    "file_path": caller_file,
+                                    "relation": relation,
+                                    "distance": 1,
+                                })
+                            if target_sym in per_symbol_summary:
+                                per_symbol_summary[target_sym]["impacted_count"] += 1
+                                per_symbol_summary[target_sym]["risk_score"] = min(
+                                    1.0, per_symbol_summary[target_sym]["impacted_count"] * 0.1
+                                )
+
+                if isinstance(res_int, Exception):
+                    err_msg = str(res_int)
+                    if "project not found or not indexed" in err_msg:
+                        logger.debug("Project %s not indexed in CBM (internal calls)", project_id)
+                    else:
+                        logger.warning("Internal calls query failed in analyze_file_impact: %s", res_int)
+                        query_warnings.append(f"Internal calls query failed: {res_int}")
+                        partial_failure = True
+                elif isinstance(res_int, dict):
+                    rows_int = res_int.get("rows", [])
+                    for row in rows_int:
+                        if len(row) >= 4:
+                            source_sym, source_file, relation, target_sym = row[0], row[1], row[2], row[3]
+                            key = (source_sym, source_file)
+                            if key not in seen_nodes:
+                                seen_nodes.add(key)
+                                all_impacted_nodes.append({
+                                    "symbol": source_sym,
+                                    "file": source_file,
+                                    "file_path": source_file,
+                                    "relation": relation,
+                                    "distance": 1,
+                                })
 
             # Deterministic sorting of impacted nodes across file, symbol, and relation
             all_impacted_nodes.sort(key=lambda x: (x.get("file", ""), x.get("symbol", ""), x.get("relation", "")))
