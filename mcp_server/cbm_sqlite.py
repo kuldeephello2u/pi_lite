@@ -68,11 +68,13 @@ class SQLiteReadAdapter:
             thread_name_prefix="cbm_sqlite_worker",
         )
         self._closed = False
+        self._validated_cache: set[tuple[str, str, str]] = set()
 
     def close(self):
         """Shuts down the thread pool executor."""
         if not self._closed:
             self._closed = True
+            self._validated_cache.clear()
             self._executor.shutdown(wait=False)
 
     def _open_connection(self, db_path: str) -> sqlite3.Connection:
@@ -167,14 +169,26 @@ class SQLiteReadAdapter:
 
     async def validate_schema(self, db_path: str, expected_workspace: str, expected_project: str) -> Dict[str, Any]:
         """Validates CBM database identity and schema contract off the asyncio event loop."""
+        cache_key = (str(db_path), str(expected_workspace), str(expected_project))
+        if cache_key in self._validated_cache:
+            return {
+                "valid": True,
+                "project": expected_project,
+                "root_path": str(expected_workspace),
+                "db_path": str(db_path),
+                "cached": True,
+            }
+
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
+        res = await loop.run_in_executor(
             self._executor,
             self._validate_schema_sync,
             db_path,
             expected_workspace,
             expected_project,
         )
+        self._validated_cache.add(cache_key)
+        return res
 
     def _inspect_file_sync(
         self,
@@ -191,64 +205,73 @@ class SQLiteReadAdapter:
         conn = self._open_connection(db_path)
         try:
             cursor = conn.cursor()
+            cursor.execute("BEGIN DEFERRED;")
+            try:
+                # Exact path matching against clean_rel or clean_raw
+                paths_param = (clean_rel,) if clean_rel == clean_raw else (clean_rel, clean_raw)
+                placeholders = ",".join("?" for _ in paths_param)
 
-            # Exact path matching against clean_rel or clean_raw
-            paths_param = (clean_rel,) if clean_rel == clean_raw else (clean_rel, clean_raw)
-            placeholders = ",".join("?" for _ in paths_param)
+                # Query A: Symbols in file
+                sym_sql = f"""
+                    SELECT n.name, n.qualified_name, n.label
+                    FROM nodes n INDEXED BY idx_nodes_file
+                    WHERE n.project = ?
+                      AND n.file_path IN ({placeholders})
+                    ORDER BY n.qualified_name ASC, n.name ASC
+                """
+                cursor.execute(sym_sql, (project, *paths_param))
+                symbols_rows = cursor.fetchall()
 
-            # Query A: Symbols in file
-            sym_sql = f"""
-                SELECT n.name, n.qualified_name, n.label
-                FROM nodes n INDEXED BY idx_nodes_file
-                WHERE n.project = ?
-                  AND n.file_path IN ({placeholders})
-                ORDER BY n.qualified_name ASC, n.name ASC
-            """
-            cursor.execute(sym_sql, (project, *paths_param))
-            symbols_rows = cursor.fetchall()
+                symbols_list = []
+                symbols_data = []
+                for r in symbols_rows:
+                    name, qname, kind = r[0], r[1], r[2]
+                    if qname:
+                        symbols_list.append(str(qname))
+                    symbols_data.append({
+                        "name": name,
+                        "qualified_name": qname,
+                        "kind": kind,
+                    })
 
-            symbols_list = []
-            symbols_data = []
-            for r in symbols_rows:
-                name, qname, kind = r[0], r[1], r[2]
-                if qname:
-                    symbols_list.append(str(qname))
-                symbols_data.append({
-                    "name": name,
-                    "qualified_name": qname,
-                    "kind": kind,
-                })
+                # Query B: Outgoing calls from symbols in this file
+                # Enforces CROSS JOIN so SQLite drives traversal from n (filtered by file)
+                # rather than performing an unconstrained scan on e
+                validated_limit = min(max(1, int(limit_calls)), 1000)
+                call_sql = f"""
+                    SELECT m.name, m.qualified_name
+                    FROM nodes n INDEXED BY idx_nodes_file
+                    CROSS JOIN edges e INDEXED BY idx_edges_source_type ON e.project = n.project AND e.source_id = n.id AND e.type = 'CALLS'
+                    CROSS JOIN nodes m ON m.project = n.project AND m.id = e.target_id
+                    WHERE n.project = ?
+                      AND n.file_path IN ({placeholders})
+                    ORDER BY m.qualified_name ASC, m.name ASC
+                    LIMIT ?
+                """
+                cursor.execute(call_sql, (project, *paths_param, validated_limit))
+                calls_rows = cursor.fetchall()
+                raw_calls_count = len(calls_rows)
+                is_truncated = bool(validated_limit and raw_calls_count >= validated_limit)
 
-            # Query B: Outgoing calls from symbols in this file
-            validated_limit = min(max(1, int(limit_calls)), 1000)
-            call_sql = f"""
-                SELECT m.name, m.qualified_name
-                FROM nodes n INDEXED BY idx_nodes_file
-                JOIN edges e INDEXED BY idx_edges_source_type ON e.project = n.project AND e.source_id = n.id AND e.type = 'CALLS'
-                JOIN nodes m ON m.project = n.project AND m.id = e.target_id
-                WHERE n.project = ?
-                  AND n.file_path IN ({placeholders})
-                ORDER BY m.qualified_name ASC, m.name ASC
-                LIMIT ?
-            """
-            cursor.execute(call_sql, (project, *paths_param, validated_limit))
-            calls_rows = cursor.fetchall()
+                calls_list = []
+                for r in calls_rows:
+                    qname = r[1] or r[0]
+                    if qname:
+                        calls_list.append(str(qname))
 
-            calls_list = []
-            for r in calls_rows:
-                qname = r[1] or r[0]
-                if qname:
-                    calls_list.append(str(qname))
+                # Deduplicate preserving deterministic order
+                symbols_list = sorted(list(dict.fromkeys(symbols_list)))
+                calls_list = sorted(list(dict.fromkeys(calls_list)))
 
-            # Deduplicate preserving deterministic order
-            symbols_list = sorted(list(dict.fromkeys(symbols_list)))
-            calls_list = sorted(list(dict.fromkeys(calls_list)))
-
-            return {
-                "symbols": symbols_list,
-                "symbols_data": symbols_data,
-                "outgoing_calls": calls_list,
-            }
+                return {
+                    "symbols": symbols_list,
+                    "symbols_data": symbols_data,
+                    "outgoing_calls": calls_list,
+                    "is_truncated": is_truncated,
+                    "raw_calls_count": raw_calls_count,
+                }
+            finally:
+                cursor.execute("COMMIT;")
         finally:
             conn.close()
 
@@ -287,52 +310,55 @@ class SQLiteReadAdapter:
         conn = self._open_connection(db_path)
         try:
             cursor = conn.cursor()
+            cursor.execute("BEGIN DEFERRED;")
+            try:
+                paths_param = (clean_rel,) if clean_rel == clean_raw else (clean_rel, clean_raw)
+                placeholders = ",".join("?" for _ in paths_param)
 
-            paths_param = (clean_rel,) if clean_rel == clean_raw else (clean_rel, clean_raw)
-            placeholders = ",".join("?" for _ in paths_param)
+                # 1. External inbound callers query
+                # Replicates: MATCH (n)<-[r]-(caller)
+                # Anchors on idx_nodes_file and idx_edges_target for sub-millisecond traversal
+                validated_limit = min(max(1, int(limit)), 10000) if limit is not None else None
+                limit_clause = f" LIMIT {validated_limit}" if validated_limit else ""
 
-            # 1. External inbound callers query
-            # Replicates: MATCH (n)<-[r]-(caller)
-            # Anchors on idx_nodes_file and idx_edges_target for sub-millisecond traversal
-            validated_limit = min(max(1, int(limit)), 10000) if limit is not None else None
-            limit_clause = f" LIMIT {validated_limit}" if validated_limit else ""
+                ext_sql = f"""
+                    SELECT caller.name, caller.file_path, e.type, n.name
+                    FROM nodes n INDEXED BY idx_nodes_file
+                    JOIN edges e INDEXED BY idx_edges_target ON e.target_id = n.id
+                    JOIN nodes caller ON caller.id = e.source_id
+                    WHERE n.project = ?
+                      AND n.file_path IN ({placeholders})
+                      AND e.project = n.project
+                      AND caller.project = n.project
+                      AND caller.file_path != ''
+                      AND caller.file_path NOT IN ({placeholders})
+                    ORDER BY caller.file_path ASC, caller.name ASC, e.type ASC
+                    {limit_clause}
+                """
+                cursor.execute(ext_sql, (project, *paths_param, *paths_param))
+                ext_rows = cursor.fetchall()
+                is_truncated = bool(validated_limit and len(ext_rows) >= validated_limit)
 
-            ext_sql = f"""
-                SELECT caller.name, caller.file_path, e.type, n.name
-                FROM nodes n INDEXED BY idx_nodes_file
-                JOIN edges e INDEXED BY idx_edges_target ON e.target_id = n.id
-                JOIN nodes caller ON caller.id = e.source_id
-                WHERE n.project = ?
-                  AND n.file_path IN ({placeholders})
-                  AND e.project = n.project
-                  AND caller.project = n.project
-                  AND caller.file_path != ''
-                  AND caller.file_path NOT IN ({placeholders})
-                ORDER BY caller.file_path ASC, caller.name ASC, e.type ASC
-                {limit_clause}
-            """
-            cursor.execute(ext_sql, (project, *paths_param, *paths_param))
-            ext_rows = cursor.fetchall()
-            is_truncated = bool(validated_limit and len(ext_rows) >= validated_limit)
+                # 2. Internal definitions & outgoing relationships query
+                # Replicates: MATCH (n)-[r]->(m)
+                # Anchors on idx_nodes_file and idx_edges_source
+                int_sql = f"""
+                    SELECT n.name, n.file_path, e.type, m.name
+                    FROM nodes n INDEXED BY idx_nodes_file
+                    JOIN edges e INDEXED BY idx_edges_source ON e.source_id = n.id
+                    JOIN nodes m ON m.id = e.target_id
+                    WHERE n.project = ?
+                      AND n.file_path IN ({placeholders})
+                      AND e.project = n.project
+                      AND m.project = n.project
+                    ORDER BY n.name ASC, e.type ASC, m.name ASC
+                """
+                cursor.execute(int_sql, (project, *paths_param))
+                int_rows = cursor.fetchall()
 
-            # 2. Internal definitions & outgoing relationships query
-            # Replicates: MATCH (n)-[r]->(m)
-            # Anchors on idx_nodes_file and idx_edges_source
-            int_sql = f"""
-                SELECT n.name, n.file_path, e.type, m.name
-                FROM nodes n INDEXED BY idx_nodes_file
-                JOIN edges e INDEXED BY idx_edges_source ON e.source_id = n.id
-                JOIN nodes m ON m.id = e.target_id
-                WHERE n.project = ?
-                  AND n.file_path IN ({placeholders})
-                  AND e.project = n.project
-                  AND m.project = n.project
-                ORDER BY n.name ASC, e.type ASC, m.name ASC
-            """
-            cursor.execute(int_sql, (project, *paths_param))
-            int_rows = cursor.fetchall()
-
-            return ext_rows, int_rows, is_truncated
+                return ext_rows, int_rows, is_truncated
+            finally:
+                cursor.execute("COMMIT;")
         finally:
             conn.close()
 

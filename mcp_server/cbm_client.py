@@ -7,6 +7,12 @@ import time
 from typing import Any, Optional
 from mcp_server.working_tree_overlay import WorkingTreeOverlay
 from mcp_server.cbm_sqlite import SQLiteReadAdapter, CBMDatabaseError
+from mcp_server.cbm_shadow import (
+    ShadowAuditLedger,
+    ShadowComparisonResult,
+    compare_inspect_results,
+    compare_analyze_impact_results,
+)
 
 logger = logging.getLogger("pi_lite.mcp_server.cbm_client")
 
@@ -14,6 +20,7 @@ _DEFAULT_MAX_CONCURRENCY = 4
 _GLOBAL_PROCESS_SEMAPHORE = asyncio.Semaphore(_DEFAULT_MAX_CONCURRENCY)
 
 CBM_SQLITE_READ_ENABLED = os.environ.get("CBM_SQLITE_READ_ENABLED", "false").lower() in ("true", "1", "yes")
+CBM_SQLITE_SHADOW_ENABLED = os.environ.get("CBM_SQLITE_SHADOW_ENABLED", "false").lower() in ("true", "1", "yes")
 
 
 def normalize_and_sanitize_path(raw_path: str, target_ws: str | Path | None = None) -> tuple[str, str]:
@@ -47,6 +54,19 @@ class CBMClient:
             max_workers=self.max_concurrency,
             busy_timeout_ms=5000,
         )
+        self.shadow_ledger = ShadowAuditLedger(max_records=1000)
+
+    def get_shadow_summary(self) -> dict:
+        """Returns the summary statistics of all recorded shadow comparative runs."""
+        return self.shadow_ledger.get_summary()
+
+    def get_shadow_records(self) -> list[ShadowComparisonResult]:
+        """Returns the full list of shadow comparison records."""
+        return self.shadow_ledger.get_records()
+
+    def clear_shadow_records(self) -> None:
+        """Clears recorded shadow comparison history."""
+        self.shadow_ledger.clear()
 
     def get_db_path(self, project_id: str) -> Path:
         """Returns the canonical path to the project's CBM SQLite database."""
@@ -151,6 +171,7 @@ class CBMClient:
 
             # Fast Path: Direct Read-Only SQLite if enabled or explicitly requested
             use_sqlite = CBM_SQLITE_READ_ENABLED or kwargs.get("use_sqlite", False)
+            shadow_mode = (CBM_SQLITE_SHADOW_ENABLED or kwargs.get("shadow_mode", False)) and not use_sqlite
             sqlite_success = False
 
             if use_sqlite:
@@ -171,6 +192,7 @@ class CBMClient:
                     symbols_data = []
 
             if not sqlite_success:
+                t_cli_start = time.perf_counter()
                 # A & B. Query CBM graph for indexed symbols and outgoing calls concurrently
                 # Enforce exact match or directory-boundary suffix match to prevent substring collisions
                 sym_query = (
@@ -187,6 +209,7 @@ class CBMClient:
                     self.execute("query_graph", {"query": call_query, "project": project_id}),
                     return_exceptions=True,
                 )
+                cli_latency_ms = (time.perf_counter() - t_cli_start) * 1000.0
 
                 if isinstance(res_sym, Exception):
                     logger.debug("Failed Cypher query for inspect_file symbols: %s", res_sym)
@@ -201,10 +224,12 @@ class CBMClient:
                                 "kind": r[2] if len(r) > 2 else "Symbol",
                             })
 
+                cli_calls_count = 0
                 if isinstance(res_calls, Exception):
                     logger.debug("Failed Cypher query for inspect_file outgoing calls: %s", res_calls)
                 elif isinstance(res_calls, dict):
                     c_rows = res_calls.get("rows", [])
+                    cli_calls_count = len(c_rows)
                     for r in c_rows:
                         if len(r) > 1 and r[1]:
                             outgoing_calls.append(str(r[1]))
@@ -212,6 +237,48 @@ class CBMClient:
                 # Deterministic sorting
                 symbols = sorted(list(dict.fromkeys(symbols)))
                 outgoing_calls = sorted(list(dict.fromkeys(outgoing_calls)))
+
+                # Shadow execution & comparative verification
+                if shadow_mode:
+                    t_sql_start = time.perf_counter()
+                    try:
+                        db_path = self.get_db_path(project_id)
+                        await self.sqlite_adapter.validate_schema(str(db_path), str(target_ws), project_id)
+                        res_sqlite = await self.sqlite_adapter.inspect_file(
+                            str(db_path), project_id, clean_rel, clean_raw, limit_calls=50
+                        )
+                        sql_latency_ms = (time.perf_counter() - t_sql_start) * 1000.0
+                        cli_trunc = cli_calls_count >= 50
+                        sql_trunc = bool(res_sqlite.get("is_truncated", False))
+                        comp = compare_inspect_results(
+                            raw_path=raw_path,
+                            cli_symbols=symbols,
+                            cli_calls=outgoing_calls,
+                            sqlite_symbols=res_sqlite.get("symbols", []),
+                            sqlite_calls=res_sqlite.get("outgoing_calls", []),
+                            cli_latency_ms=cli_latency_ms,
+                            sqlite_latency_ms=sql_latency_ms,
+                            limit_calls=50,
+                            cli_truncated=cli_trunc,
+                            sqlite_truncated=sql_trunc,
+                        )
+                        self.shadow_ledger.record(comp)
+                        if not comp.is_equivalent:
+                            logger.warning("Shadow divergence in inspect_file for %s: %s", raw_path, comp.differences)
+                        else:
+                            logger.debug("Shadow match in inspect_file for %s (CLI: %.2fms, SQLite: %.2fms)", raw_path, cli_latency_ms, sql_latency_ms)
+                    except Exception as e:
+                        sql_latency_ms = (time.perf_counter() - t_sql_start) * 1000.0
+                        logger.warning("Shadow SQLite execution failed for inspect_file %s: %s", raw_path, e)
+                        err_comp = ShadowComparisonResult(
+                            tool="inspect_file",
+                            target=raw_path,
+                            is_equivalent=False,
+                            cli_latency_ms=cli_latency_ms,
+                            sqlite_latency_ms=sql_latency_ms,
+                            differences=[f"SQLite shadow execution exception: {e}"],
+                        )
+                        self.shadow_ledger.record(err_comp)
 
             # C. Working-Tree Symbol Graph Overlay (P2)
             # Evaluates working-tree, staged, and untracked changes, taking precedence over stale committed symbols
@@ -249,7 +316,20 @@ class CBMClient:
             clean_file, clean_rel = normalize_and_sanitize_path(file_path, target_ws)
             rel_path = clean_rel
 
-            insp = await self.execute("inspect_file", {"path": file_path, "project": project_id, "workspace": target_ws})
+            use_sqlite = CBM_SQLITE_READ_ENABLED or kwargs.get("use_sqlite", False)
+            shadow_mode = (CBM_SQLITE_SHADOW_ENABLED or kwargs.get("shadow_mode", False)) and not use_sqlite
+
+            extra_kwargs = {}
+            if "use_sqlite" in kwargs:
+                extra_kwargs["use_sqlite"] = kwargs["use_sqlite"]
+            if "shadow_mode" in kwargs:
+                extra_kwargs["shadow_mode"] = kwargs["shadow_mode"]
+
+            insp = await self.execute(
+                "inspect_file",
+                {"path": file_path, "project": project_id, "workspace": target_ws},
+                **extra_kwargs,
+            )
             symbols = insp.get("symbols", [])
             symbols_data = insp.get("symbols_data", [])
             sym_meta = {s["qualified_name"]: s for s in symbols_data}
@@ -348,14 +428,12 @@ class CBMClient:
                         per_symbol_summary[sym]["risk_score"] = 0.0
 
             if not sqlite_success:
-                # Optimization A: Filtered-node-first reversed Cypher traversal
-                # MATCH (n)<-[r]-(caller) anchors on the filtered node (n) first using idx_nodes_file
-                # Directory boundary "/{clean_rel}" prevents identical suffix collisions across packages
+                t_cli_start = time.perf_counter()
+                # Exact path matching prevents cross-package leakage
                 ext_query = (
                     f'MATCH (n)<-[r]-(caller) '
                     f'WHERE (n.file_path = "{clean_rel}" OR n.file_path = "{clean_file}" OR n.file_path ENDS WITH "/{clean_rel}") '
                     f'AND caller.file_path <> "" AND caller.file_path <> "{clean_file}" AND caller.file_path <> "{clean_rel}" '
-                    f'AND NOT caller.file_path ENDS WITH "/{clean_rel}" '
                     f'RETURN caller.name, caller.file_path, type(r), n.name{limit_clause}'
                 )
                 # Query 2: Internal definitions and calls within this file
@@ -371,6 +449,7 @@ class CBMClient:
                     self.execute("query_graph", {"query": int_query, "project": project_id}),
                     return_exceptions=True,
                 )
+                cli_latency_ms = (time.perf_counter() - t_cli_start) * 1000.0
 
                 if isinstance(res_ext, Exception):
                     err_msg = str(res_ext)
@@ -428,6 +507,71 @@ class CBMClient:
                                     "distance": 1,
                                 })
 
+                # Shadow execution & comparative verification
+                if shadow_mode:
+                    t_sql_start = time.perf_counter()
+                    try:
+                        db_path = self.get_db_path(project_id)
+                        await self.sqlite_adapter.validate_schema(str(db_path), str(target_ws), project_id)
+                        parsed_limit = int(limit) if limit is not None else None
+                        rows_ext_sql, rows_int_sql, is_truncated_sql = await self.sqlite_adapter.get_dependencies(
+                            str(db_path), project_id, clean_rel, clean_file, limit=parsed_limit
+                        )
+                        sql_latency_ms = (time.perf_counter() - t_sql_start) * 1000.0
+
+                        sqlite_impacted = []
+                        seen_sql = set()
+                        for r in rows_ext_sql:
+                            if len(r) >= 4:
+                                k = (r[0], r[1])
+                                if k not in seen_sql:
+                                    seen_sql.add(k)
+                                    sqlite_impacted.append({
+                                        "symbol": r[0],
+                                        "file": r[1],
+                                        "file_path": r[1],
+                                        "relation": r[2],
+                                        "distance": 1,
+                                    })
+                        for r in rows_int_sql:
+                            if len(r) >= 4:
+                                k = (r[0], r[1])
+                                if k not in seen_sql:
+                                    seen_sql.add(k)
+                                    sqlite_impacted.append({
+                                        "symbol": r[0],
+                                        "file": r[1],
+                                        "file_path": r[1],
+                                        "relation": r[2],
+                                        "distance": 1,
+                                    })
+
+                        comp = compare_analyze_impact_results(
+                            file_path=file_path,
+                            cli_nodes=all_impacted_nodes,
+                            sqlite_nodes=sqlite_impacted,
+                            cli_latency_ms=cli_latency_ms,
+                            sqlite_latency_ms=sql_latency_ms,
+                            limit=parsed_limit,
+                        )
+                        self.shadow_ledger.record(comp)
+                        if not comp.is_equivalent:
+                            logger.warning("Shadow divergence in analyze_file_impact for %s: %s", file_path, comp.differences)
+                        else:
+                            logger.debug("Shadow match in analyze_file_impact for %s (CLI: %.2fms, SQLite: %.2fms)", file_path, cli_latency_ms, sql_latency_ms)
+                    except Exception as e:
+                        sql_latency_ms = (time.perf_counter() - t_sql_start) * 1000.0
+                        logger.warning("Shadow SQLite execution failed for analyze_file_impact %s: %s", file_path, e)
+                        err_comp = ShadowComparisonResult(
+                            tool="analyze_file_impact",
+                            target=file_path,
+                            is_equivalent=False,
+                            cli_latency_ms=cli_latency_ms,
+                            sqlite_latency_ms=sql_latency_ms,
+                            differences=[f"SQLite shadow execution exception: {e}"],
+                        )
+                        self.shadow_ledger.record(err_comp)
+
             # Deterministic sorting of impacted nodes across file, symbol, and relation
             all_impacted_nodes.sort(key=lambda x: (x.get("file", ""), x.get("symbol", ""), x.get("relation", "")))
 
@@ -463,7 +607,20 @@ class CBMClient:
                 rel_path = os.path.relpath(rel_path, str(target_ws))
             rel_path = rel_path.lstrip("./").lstrip("/")
 
-            insp = await self.execute("inspect_file", {"path": file_path, "project": project_id, "workspace": target_ws})
+            use_sqlite = CBM_SQLITE_READ_ENABLED or kwargs.get("use_sqlite", False)
+            shadow_mode = (CBM_SQLITE_SHADOW_ENABLED or kwargs.get("shadow_mode", False)) and not use_sqlite
+
+            extra_kwargs = {}
+            if "use_sqlite" in kwargs:
+                extra_kwargs["use_sqlite"] = kwargs["use_sqlite"]
+            if "shadow_mode" in kwargs:
+                extra_kwargs["shadow_mode"] = kwargs["shadow_mode"]
+
+            insp = await self.execute(
+                "inspect_file",
+                {"path": file_path, "project": project_id, "workspace": target_ws},
+                **extra_kwargs,
+            )
             if insp.get("is_deleted"):
                 return {
                     "file": file_path,
