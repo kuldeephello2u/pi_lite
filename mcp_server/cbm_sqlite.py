@@ -17,6 +17,7 @@ Design Invariants:
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import fcntl
 import logging
 import os
 from pathlib import Path
@@ -69,6 +70,79 @@ class DatabaseCorruptError(CBMDatabaseError):
     pass
 
 
+def verify_wal_checkpoint_complete(conn: sqlite3.Connection, db_path: Union[str, Path]) -> dict:
+    """
+    Executes and validates the COMPLETE result of PRAGMA wal_checkpoint(TRUNCATE).
+    Enforces:
+    1. busy == 0 (checkpoint was not blocked by active readers or writers)
+    2. log_frames == checkpointed_frames (all frames in the WAL were transferred)
+    3. WAL file on disk is truncated to 0 bytes.
+    Never returns normally if checkpoint is incomplete or blocked.
+    """
+    p = Path(db_path).resolve()
+    row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE);").fetchone()
+    if not row:
+        raise DatabaseCorruptError(f"PRAGMA wal_checkpoint returned empty result for {p}")
+
+    busy, log_frames, checkpointed = row[0], row[1], row[2]
+    if busy != 0:
+        raise DatabaseBusyError(
+            f"WAL checkpoint blocked (busy={busy}) on {p}; log_frames={log_frames}, checkpointed={checkpointed}"
+        )
+    if log_frames != checkpointed:
+        raise CBMDatabaseError(
+            f"Incomplete WAL checkpoint on {p}: only {checkpointed}/{log_frames} frames transferred"
+        )
+
+    wal_file = Path(str(p) + "-wal")
+    if wal_file.exists() and wal_file.stat().st_size > 0:
+        raise CBMDatabaseError(
+            f"WAL file {wal_file} was not truncated to 0 bytes after TRUNCATE checkpoint (size={wal_file.stat().st_size})"
+        )
+
+    return {"busy": busy, "log_frames": log_frames, "checkpointed": checkpointed}
+
+
+def get_generation_lock_path(db_path: Union[str, Path]) -> Path:
+    """Returns the lockfile path for cross-process reader/retirement coordination."""
+    p = Path(db_path).resolve()
+    return p.with_name(f"{p.name}.lock")
+
+
+class GenerationReaderLease:
+    """
+    Acquires a cross-process shared read lease on a database generation.
+    Prevents retire_generation() from deleting this generation while active readers exist.
+    """
+    def __init__(self, db_path: Union[str, Path]):
+        self.lock_file = get_generation_lock_path(db_path)
+        self._fd: Optional[int] = None
+
+    def __enter__(self):
+        try:
+            self.lock_file.parent.mkdir(parents=True, exist_ok=True)
+            self._fd = os.open(str(self.lock_file), os.O_CREAT | os.O_RDWR)
+            fcntl.flock(self._fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except (OSError, BlockingIOError) as e:
+            if self._fd is not None:
+                try:
+                    os.close(self._fd)
+                except OSError:
+                    pass
+                self._fd = None
+            logger.debug("Could not acquire reader lease on %s: %s", self.lock_file, e)
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self._fd is not None:
+            try:
+                fcntl.flock(self._fd, fcntl.LOCK_UN)
+                os.close(self._fd)
+            except OSError:
+                pass
+            self._fd = None
+
+
 def prepare_generation_path(base_path: Union[str, Path], generation_id: str) -> Path:
     """
     Constructs a dedicated, generation-specific SQLite database path.
@@ -88,7 +162,7 @@ def switch_generation(
 
     Invariants:
     1. Pre-switch Verification: Validates that new_generation_db exists, is fully checkpointed,
-       and that PRAGMA wal_checkpoint(TRUNCATE) returned busy=0.
+       and that PRAGMA wal_checkpoint(TRUNCATE) returned busy=0 with 100% frames transferred.
     2. Atomic Symlink Swap: Atomically replaces canonical_pointer_path symlink pointing to new_generation_db
        via temporary symlink + os.replace.
     3. Reader Isolation: Active readers holding open connections to previous generations continue
@@ -102,15 +176,11 @@ def switch_generation(
     if not new_p.exists():
         raise FileNotFoundError(f"New generation database does not exist: {new_p}")
 
-    # 1. Ensure new generation is fully checkpointed and clean
+    # 1. Ensure new generation is fully checkpointed and clean (Complete Verification)
     try:
         conn = sqlite3.connect(str(new_p), timeout=5.0)
         try:
-            chk = conn.execute("PRAGMA wal_checkpoint(TRUNCATE);").fetchone()
-            if chk and chk[0] != 0:
-                raise DatabaseBusyError(
-                    f"Cannot switch generation: new database {new_p} checkpoint was blocked (busy={chk[0]})"
-                )
+            verify_wal_checkpoint_complete(conn, new_p)
         finally:
             conn.close()
     except sqlite3.OperationalError as e:
@@ -141,27 +211,60 @@ def switch_generation(
     return new_p
 
 
-def retire_generation(old_gen_path: Union[str, Path], remove_files: bool = True) -> None:
+def retire_generation(old_gen_path: Union[str, Path], remove_files: bool = True) -> bool:
     """
     Safely retires an obsolete database generation and its associated WAL sidecars.
-    Should be called after active readers of the old generation have completed.
+    Uses cross-process exclusive advisory locking to ensure no external reader process
+    is holding an active lease on the generation.
+
+    If readers are active, returns False and defers deletion (conservative retention).
+    Returns True when generation files are successfully cleaned up.
     """
     old_p = Path(old_gen_path).resolve()
     if not old_p.exists():
-        return
+        return True
 
-    sidecars = [
-        old_p,
-        Path(str(old_p) + "-wal"),
-        Path(str(old_p) + "-shm"),
-    ]
-    if remove_files:
-        for f in sidecars:
-            if f.exists():
+    lock_file = get_generation_lock_path(old_p)
+    fd = None
+    try:
+        lock_file.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(lock_file), os.O_CREAT | os.O_RDWR)
+        # Attempt non-blocking EXCLUSIVE lock: fails if any process holds LOCK_SH
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (OSError, BlockingIOError):
+        logger.info("Generation %s is currently in use by active readers; deletion safely deferred.", old_p)
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        return False
+
+    try:
+        if remove_files:
+            sidecars = [
+                old_p,
+                Path(str(old_p) + "-wal"),
+                Path(str(old_p) + "-shm"),
+            ]
+            for f in sidecars:
+                if f.exists():
+                    try:
+                        f.unlink()
+                    except OSError as e:
+                        logger.debug("Could not remove retired generation file %s: %s", f, e)
+        return True
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+            if lock_file.exists():
                 try:
-                    f.unlink()
-                except OSError as e:
-                    logger.debug("Could not remove retired generation file %s: %s", f, e)
+                    lock_file.unlink()
+                except OSError:
+                    pass
+        except OSError:
+            pass
 
 
 def safe_replace_database(
@@ -175,9 +278,9 @@ def safe_replace_database(
     with a newly generated database in-place, enforcing strict lifecycle coordination.
 
     Invariants:
-    1. Checkpoint Source: Executes PRAGMA wal_checkpoint(TRUNCATE) on source.
-       If checkpoint fails or returns busy=1, replacement is safely ABORTED.
-    2. Checkpoint Target: If target exists, executes PRAGMA wal_checkpoint(TRUNCATE) on target.
+    1. Complete Checkpoint Source: Executes PRAGMA wal_checkpoint(TRUNCATE) on source.
+       If checkpoint fails or returns busy=1 or uncheckpointed frames remain, safely ABORTED.
+    2. Complete Checkpoint Target: If target exists, executes PRAGMA wal_checkpoint(TRUNCATE) on target.
        If active connections block the checkpoint (busy=1), replacement is safely ABORTED.
     3. Adapter Coordination: If an adapter instance is supplied, waits for all active and pending
        jobs to drain before replacing.
@@ -191,15 +294,11 @@ def safe_replace_database(
     if not new_p.exists():
         raise FileNotFoundError(f"Source database file does not exist: {new_p}")
 
-    # 1. Verify and truncate source database WAL
+    # 1. Verify and truncate source database WAL (Complete Verification)
     try:
         conn = sqlite3.connect(str(new_p), timeout=timeout_sec)
         try:
-            chk = conn.execute("PRAGMA wal_checkpoint(TRUNCATE);").fetchone()
-            if chk and chk[0] != 0:
-                raise DatabaseBusyError(
-                    f"Cannot replace database: source database {new_p} checkpoint blocked or incomplete (busy={chk[0]})"
-                )
+            verify_wal_checkpoint_complete(conn, new_p)
         finally:
             conn.close()
     except sqlite3.OperationalError as e:
@@ -214,11 +313,7 @@ def safe_replace_database(
         try:
             conn_target = sqlite3.connect(str(target_p), timeout=timeout_sec)
             try:
-                chk_target = conn_target.execute("PRAGMA wal_checkpoint(TRUNCATE);").fetchone()
-                if chk_target and chk_target[0] != 0:
-                    raise DatabaseBusyError(
-                        f"Cannot replace database: active target connections blocked checkpoint (busy={chk_target[0]})"
-                    )
+                verify_wal_checkpoint_complete(conn_target, target_p)
             finally:
                 conn_target.close()
         except sqlite3.OperationalError as e:
@@ -277,6 +372,11 @@ class SQLiteReadAdapter:
         self._max_active_workers = 0
         self._latencies: list[dict[str, float]] = []
 
+        # Lifecycle Admission Gate
+        self._admission_gate = asyncio.Event()
+        self._admission_gate.set()  # Open by default: accepting requests
+        self._lifecycle_lock = asyncio.Lock()
+
     def close(self):
         """Shuts down the thread pool executor."""
         if not self._closed:
@@ -284,11 +384,61 @@ class SQLiteReadAdapter:
             self._schema_cache.clear()
             self._executor.shutdown(wait=False)
 
+    async def replace_in_place_atomic(
+        self,
+        new_db_path: Union[str, Path],
+        target_db_path: Union[str, Path],
+        timeout_sec: float = 5.0,
+    ) -> None:
+        """
+        Executes atomic in-place database replacement under an exclusive admission gate.
+
+        Lifecycle:
+        Acquire exclusive lifecycle lock
+            ↓
+        Close admission gate (stop accepting new requests)
+            ↓
+        Wait for pending jobs = 0
+            ↓
+        Wait for active workers = 0
+            ↓
+        Checkpoint and verify target
+            ↓
+        Replace database via safe_replace_database
+            ↓
+        Invalidate schema cache & validate new database
+            ↓
+        Reopen admission gate (resume accepting requests)
+            ↓
+        Release exclusive lifecycle lock
+        """
+        async with self._lifecycle_lock:
+            self._admission_gate.clear()  # Block new read admissions
+            try:
+                t0 = time.time()
+                while time.time() - t0 < timeout_sec:
+                    with self._metrics_lock:
+                        if self._active_workers == 0 and self._pending_jobs == 0:
+                            break
+                    await asyncio.sleep(0.005)
+                else:
+                    raise DatabaseBusyError(
+                        f"In-place replacement timed out waiting for active workers to drain (active={self._active_workers}, pending={self._pending_jobs})"
+                    )
+
+                self._schema_cache.clear()
+                safe_replace_database(new_db_path, target_db_path, adapter=None, timeout_sec=timeout_sec)
+            finally:
+                self._admission_gate.set()  # Resume accepting requests
+
     async def _run_in_executor_instrumented(self, func, *args) -> Any:
         """
         Dispatches synchronous SQLite call to the thread pool with full telemetry:
         distinguishing queue-wait latency, worker execution latency, and queue depth.
+        Enforces lifecycle admission gate: waits if in-place replacement is in progress.
         """
+        await self._admission_gate.wait()
+
         loop = asyncio.get_running_loop()
         t_enqueued = time.perf_counter()
         with self._metrics_lock:

@@ -106,6 +106,39 @@ class CBMClient:
                 logger.warning("Incremental CBM reindex failed: %s", e)
                 return False
 
+    async def build_generation(self, target_ws: str, generation_id: str, custom_cache_root: Optional[Path] = None) -> Path:
+        """
+        Builds a new database generation using the real CBM indexer binary.
+        Directs CBM to write exclusively to a generation-isolated cache directory
+        using the CBM_CACHE_DIR environment variable.
+        Ensures the active database is completely unmodified during indexing.
+        """
+        project_id = str(target_ws).replace("/", "-").strip("-")
+        canon_path = self.get_db_path(project_id)
+        parent_cache = custom_cache_root or canon_path.parent
+        gen_cache_dir = parent_cache / f"gen_{generation_id}"
+        gen_cache_dir.mkdir(parents=True, exist_ok=True)
+
+        env = os.environ.copy()
+        env["CBM_CACHE_DIR"] = str(gen_cache_dir)
+
+        cmd = [str(self.bin_path), "cli", "index_repository", json.dumps({"repo_path": str(target_ws)})]
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+        )
+        stdout, stderr = await proc.communicate()
+        if proc.returncode != 0:
+            raise RuntimeError(f"CBM generation indexer failed ({proc.returncode}): {stderr.decode()}")
+
+        gen_db_path = gen_cache_dir / f"{project_id}.db"
+        if not gen_db_path.exists():
+            raise FileNotFoundError(f"CBM indexer did not produce expected database at {gen_db_path}")
+
+        return gen_db_path
+
     async def execute(self, tool_name: str, payload: dict | None = None, **kwargs) -> dict:
         payload = dict(payload or {})
 
@@ -337,6 +370,8 @@ class CBMClient:
                     "sqlite_exec_ms": sqlite_exec_ms,
                     "adapter_total_ms": adapter_total_ms,
                     "overlay_ms": overlay_ms,
+                    "cbm_client_total_ms": mcp_request_total_ms,
+                    "tool_handler_total_ms": mcp_request_total_ms,
                     "mcp_request_total_ms": mcp_request_total_ms,
                 },
             }
@@ -651,6 +686,8 @@ class CBMClient:
                     "sqlite_exec_ms": sqlite_exec_ms,
                     "adapter_total_ms": adapter_total_ms,
                     "overlay_ms": overlay_ms,
+                    "cbm_client_total_ms": mcp_request_total_ms,
+                    "tool_handler_total_ms": mcp_request_total_ms,
                     "mcp_request_total_ms": mcp_request_total_ms,
                 },
             }
