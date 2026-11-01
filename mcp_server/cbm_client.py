@@ -172,6 +172,10 @@ class CBMClient:
 
         # 2. inspect_file Adapter (Queries CBM Cypher or direct SQLite for symbols in file, with AST fallback)
         if tool_name == "inspect_file":
+            t_mcp_start = time.perf_counter()
+            adapter_total_ms = 0.0
+            queue_wait_ms = 0.0
+            sqlite_exec_ms = 0.0
             raw_path = payload.get("path", "")
             clean_raw, clean_rel = normalize_and_sanitize_path(raw_path, target_ws)
             rel_path = clean_rel
@@ -187,16 +191,22 @@ class CBMClient:
 
             if use_sqlite:
                 db_path = self.get_db_path(project_id)
+                t_adapt_start = time.perf_counter()
                 try:
                     await self.sqlite_adapter.validate_schema(str(db_path), str(target_ws), project_id)
                     res_sqlite = await self.sqlite_adapter.inspect_file(
                         str(db_path), project_id, clean_rel, clean_raw, limit_calls=50
                     )
+                    adapter_total_ms = (time.perf_counter() - t_adapt_start) * 1000.0
                     symbols = res_sqlite.get("symbols", [])
                     symbols_data = res_sqlite.get("symbols_data", [])
                     outgoing_calls = res_sqlite.get("outgoing_calls", [])
                     sqlite_success = True
+                    snap = self.sqlite_adapter.get_telemetry_snapshot()
+                    queue_wait_ms = snap["queue_wait_ms"]["p50"]
+                    sqlite_exec_ms = snap["sqlite_exec_ms"]["p50"]
                 except Exception as e:
+                    adapter_total_ms = (time.perf_counter() - t_adapt_start) * 1000.0
                     logger.warning("Direct SQLite inspect_file fast path failed (%s), falling back to CBM CLI", e)
                     symbols = []
                     outgoing_calls = []
@@ -293,12 +303,15 @@ class CBMClient:
 
             # C. Working-Tree Symbol Graph Overlay (P2)
             # Evaluates working-tree, staged, and untracked changes, taking precedence over stale committed symbols
+            t_overlay_start = time.perf_counter()
             overlay = WorkingTreeOverlay(target_ws or os.getcwd())
             analysis = overlay.get_effective_file_analysis(
                 raw_path=raw_path,
                 cbm_symbols=symbols,
                 cbm_calls=outgoing_calls,
             )
+            overlay_ms = (time.perf_counter() - t_overlay_start) * 1000.0
+            mcp_request_total_ms = (time.perf_counter() - t_mcp_start) * 1000.0
 
             effective_symbols = [s["qualified_name"] for s in analysis.get("symbols", [])]
             effective_calls = analysis.get("outgoing_calls", outgoing_calls)
@@ -319,10 +332,21 @@ class CBMClient:
                 "is_deleted": analysis.get("is_deleted", False),
                 "parse_error": analysis.get("parse_error"),
                 "warnings": resp_warnings,
+                "_timings": {
+                    "queue_wait_ms": queue_wait_ms,
+                    "sqlite_exec_ms": sqlite_exec_ms,
+                    "adapter_total_ms": adapter_total_ms,
+                    "overlay_ms": overlay_ms,
+                    "mcp_request_total_ms": mcp_request_total_ms,
+                },
             }
 
         # 3. analyze_file_impact (Analyzes symbol impact across an entire file via fast batched Cypher)
         if tool_name in ("analyze_file_impact", "analyze_impact") and payload.get("file_path"):
+            t_mcp_start = time.perf_counter()
+            adapter_total_ms = 0.0
+            queue_wait_ms = 0.0
+            sqlite_exec_ms = 0.0
             file_path = payload["file_path"]
             clean_file, clean_rel = normalize_and_sanitize_path(file_path, target_ws)
             rel_path = clean_rel
@@ -347,6 +371,7 @@ class CBMClient:
 
             # If deleted on disk, report DELETED state with obsolete symbols removed
             if insp.get("is_deleted"):
+                mcp_request_total_ms = (time.perf_counter() - t_mcp_start) * 1000.0
                 return {
                     "file": file_path,
                     "file_key": file_path,
@@ -359,6 +384,13 @@ class CBMClient:
                     "warnings": [f"File {file_path} is deleted in working tree; obsolete symbols removed."],
                     "is_truncated": False,
                     "partial_failure": False,
+                    "_timings": {
+                        "queue_wait_ms": queue_wait_ms,
+                        "sqlite_exec_ms": sqlite_exec_ms,
+                        "adapter_total_ms": adapter_total_ms,
+                        "overlay_ms": 0.0,
+                        "mcp_request_total_ms": mcp_request_total_ms,
+                    },
                 }
 
             per_symbol_summary = {
@@ -386,12 +418,17 @@ class CBMClient:
 
             if use_sqlite:
                 db_path = self.get_db_path(project_id)
+                t_adapt_start = time.perf_counter()
                 try:
                     await self.sqlite_adapter.validate_schema(str(db_path), str(target_ws), project_id)
                     parsed_limit = int(limit) if limit is not None else None
                     rows_ext, rows_int, is_truncated_sql = await self.sqlite_adapter.get_dependencies(
                         str(db_path), project_id, clean_rel, clean_file, limit=parsed_limit
                     )
+                    adapter_total_ms = (time.perf_counter() - t_adapt_start) * 1000.0
+                    snap = self.sqlite_adapter.get_telemetry_snapshot()
+                    queue_wait_ms = snap["queue_wait_ms"]["p50"]
+                    sqlite_exec_ms = snap["sqlite_exec_ms"]["p50"]
                     is_truncated = is_truncated_sql
                     if limit and is_truncated:
                         query_warnings.append(f"Inbound callers analysis truncated at limit {limit}.")
@@ -594,6 +631,9 @@ class CBMClient:
             if partial_failure:
                 warnings.append("Partial analysis warning: one or more graph queries failed.")
 
+            mcp_request_total_ms = (time.perf_counter() - t_mcp_start) * 1000.0
+            overlay_ms = max(0.0, mcp_request_total_ms - adapter_total_ms)
+
             return {
                 "file": file_path,
                 "file_key": file_path,
@@ -606,6 +646,13 @@ class CBMClient:
                 "warnings": warnings,
                 "is_truncated": is_truncated,
                 "partial_failure": partial_failure,
+                "_timings": {
+                    "queue_wait_ms": queue_wait_ms,
+                    "sqlite_exec_ms": sqlite_exec_ms,
+                    "adapter_total_ms": adapter_total_ms,
+                    "overlay_ms": overlay_ms,
+                    "mcp_request_total_ms": mcp_request_total_ms,
+                },
             }
 
         # 4. trace_file_dependencies (Traces union dependencies across all symbols in a file via fast batched Cypher)

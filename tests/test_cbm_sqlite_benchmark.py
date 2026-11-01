@@ -94,8 +94,9 @@ async def test_head_to_head_cli_vs_sqlite_benchmark():
     print(f"  E2E Speedup : {speedup_imp:.2f}x faster (p50)")
     print("--------------------------------------------------------------------")
     print(f"Pure SQLite Database Execution (Off-Loop Thread Worker):")
-    print(f"  Exec Latency: p50={sql_telemetry['exec_ms']['p50']}ms, p95={sql_telemetry['exec_ms']['p95']}ms, p99={sql_telemetry['exec_ms']['p99']}ms")
-    print(f"  Queue Wait  : p50={sql_telemetry['queue_wait_ms']['p50']}ms, p95={sql_telemetry['queue_wait_ms']['p95']}ms, max={sql_telemetry['queue_wait_ms']['max']}ms")
+    print(f"  SQLite Exec (sqlite_exec_ms) : p50={sql_telemetry['sqlite_exec_ms']['p50']}ms, p95={sql_telemetry['sqlite_exec_ms']['p95']}ms, p99={sql_telemetry['sqlite_exec_ms']['p99']}ms")
+    print(f"  Queue Wait (queue_wait_ms)   : p50={sql_telemetry['queue_wait_ms']['p50']}ms, p95={sql_telemetry['queue_wait_ms']['p95']}ms, max={sql_telemetry['queue_wait_ms']['max']}ms")
+    print(f"  Adapter Total (adapter_total): p50={sql_telemetry['adapter_total_ms']['p50']}ms, p95={sql_telemetry['adapter_total_ms']['p95']}ms, max={sql_telemetry['adapter_total_ms']['max']}ms")
     print("====================================================================")
 
     assert speedup_insp >= 2.0

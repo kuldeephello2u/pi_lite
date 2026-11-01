@@ -69,16 +69,121 @@ class DatabaseCorruptError(CBMDatabaseError):
     pass
 
 
-def safe_replace_database(new_db_path: Union[str, Path], target_db_path: Union[str, Path]) -> None:
+def prepare_generation_path(base_path: Union[str, Path], generation_id: str) -> Path:
     """
-    Safely replaces an existing SQLite database (including WAL sidecars)
-    with a newly generated database.
+    Constructs a dedicated, generation-specific SQLite database path.
+    Example: ~/.cache/codebase-memory-mcp/proj.db -> ~/.cache/codebase-memory-mcp/proj.gen_12345.db
+    """
+    bp = Path(base_path).absolute()
+    return bp.with_name(f"{bp.stem}.gen_{generation_id}{bp.suffix}")
+
+
+def switch_generation(
+    canonical_pointer_path: Union[str, Path],
+    new_generation_db: Union[str, Path],
+    validate_schema_callback: Optional[Any] = None,
+) -> Path:
+    """
+    Preferred Architecture for Atomic Zero-Downtime Database Generation Replacement.
 
     Invariants:
-    1. If source database has uncheckpointed WAL frames, checkpoints and truncates it.
-    2. Atomically replaces main database file via os.replace.
-    3. Cleans up any existing stale -wal and -shm sidecars belonging to target_db
-       so SQLite cannot attach obsolete WAL frames from the previous generation.
+    1. Pre-switch Verification: Validates that new_generation_db exists, is fully checkpointed,
+       and that PRAGMA wal_checkpoint(TRUNCATE) returned busy=0.
+    2. Atomic Symlink Swap: Atomically replaces canonical_pointer_path symlink pointing to new_generation_db
+       via temporary symlink + os.replace.
+    3. Reader Isolation: Active readers holding open connections to previous generations continue
+       undisturbed without any risk of file-locking or sidecar crosstalk.
+    4. New Reader Attachment: Any new connection opened against canonical_pointer_path immediately
+       resolves to new_generation_db.
+    """
+    new_p = Path(new_generation_db).resolve()
+    canon_p = Path(canonical_pointer_path).absolute()
+
+    if not new_p.exists():
+        raise FileNotFoundError(f"New generation database does not exist: {new_p}")
+
+    # 1. Ensure new generation is fully checkpointed and clean
+    try:
+        conn = sqlite3.connect(str(new_p), timeout=5.0)
+        try:
+            chk = conn.execute("PRAGMA wal_checkpoint(TRUNCATE);").fetchone()
+            if chk and chk[0] != 0:
+                raise DatabaseBusyError(
+                    f"Cannot switch generation: new database {new_p} checkpoint was blocked (busy={chk[0]})"
+                )
+        finally:
+            conn.close()
+    except sqlite3.OperationalError as e:
+        if "busy" in str(e).lower() or "locked" in str(e).lower():
+            raise DatabaseBusyError(f"Cannot switch generation: new database is locked: {e}") from e
+        raise
+
+    # Optional schema validation callback
+    if validate_schema_callback:
+        validate_schema_callback(str(new_p))
+
+    # 2. Atomic Symlink Swap
+    parent_dir = canon_p.parent
+    parent_dir.mkdir(parents=True, exist_ok=True)
+    tmp_symlink = parent_dir / f".tmp_{canon_p.name}_{time.time_ns()}.sym"
+
+    try:
+        tmp_symlink.symlink_to(new_p)
+        os.replace(str(tmp_symlink), str(canon_p))
+    except Exception as e:
+        if tmp_symlink.exists():
+            try:
+                tmp_symlink.unlink()
+            except OSError:
+                pass
+        raise CBMDatabaseError(f"Failed to atomically switch generation symlink to {new_p}: {e}") from e
+
+    return new_p
+
+
+def retire_generation(old_gen_path: Union[str, Path], remove_files: bool = True) -> None:
+    """
+    Safely retires an obsolete database generation and its associated WAL sidecars.
+    Should be called after active readers of the old generation have completed.
+    """
+    old_p = Path(old_gen_path).resolve()
+    if not old_p.exists():
+        return
+
+    sidecars = [
+        old_p,
+        Path(str(old_p) + "-wal"),
+        Path(str(old_p) + "-shm"),
+    ]
+    if remove_files:
+        for f in sidecars:
+            if f.exists():
+                try:
+                    f.unlink()
+                except OSError as e:
+                    logger.debug("Could not remove retired generation file %s: %s", f, e)
+
+
+def safe_replace_database(
+    new_db_path: Union[str, Path],
+    target_db_path: Union[str, Path],
+    adapter: Optional["SQLiteReadAdapter"] = None,
+    timeout_sec: float = 5.0,
+) -> None:
+    """
+    Safely replaces an existing SQLite database (including WAL sidecars)
+    with a newly generated database in-place, enforcing strict lifecycle coordination.
+
+    Invariants:
+    1. Checkpoint Source: Executes PRAGMA wal_checkpoint(TRUNCATE) on source.
+       If checkpoint fails or returns busy=1, replacement is safely ABORTED.
+    2. Checkpoint Target: If target exists, executes PRAGMA wal_checkpoint(TRUNCATE) on target.
+       If active connections block the checkpoint (busy=1), replacement is safely ABORTED.
+    3. Adapter Coordination: If an adapter instance is supplied, waits for all active and pending
+       jobs to drain before replacing.
+    4. Atomic Main File Swap: Atomically replaces main database file via os.replace.
+    5. Clean Target Sidecars: Cleans up any existing target -wal and -shm files ONLY after
+       verified checkpointing, preventing stale frame contamination.
     """
     new_p = Path(new_db_path).resolve()
     target_p = Path(target_db_path).resolve()
@@ -86,24 +191,60 @@ def safe_replace_database(new_db_path: Union[str, Path], target_db_path: Union[s
     if not new_p.exists():
         raise FileNotFoundError(f"Source database file does not exist: {new_p}")
 
-    # 1. Ensure source database is fully checkpointed and self-contained
-    new_wal = Path(str(new_p) + "-wal")
-    if new_wal.exists() and new_wal.stat().st_size > 0:
+    # 1. Verify and truncate source database WAL
+    try:
+        conn = sqlite3.connect(str(new_p), timeout=timeout_sec)
         try:
-            conn = sqlite3.connect(str(new_p))
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            chk = conn.execute("PRAGMA wal_checkpoint(TRUNCATE);").fetchone()
+            if chk and chk[0] != 0:
+                raise DatabaseBusyError(
+                    f"Cannot replace database: source database {new_p} checkpoint blocked or incomplete (busy={chk[0]})"
+                )
+        finally:
             conn.close()
-        except Exception as e:
-            logger.warning("Checkpointing source database %s before replace encountered: %s", new_p, e)
+    except sqlite3.OperationalError as e:
+        if "busy" in str(e).lower() or "locked" in str(e).lower():
+            raise DatabaseBusyError(f"Cannot replace database: source database is locked: {e}") from e
+        raise
 
-    # 2. Identify target sidecars to clean up
+    # 2. Verify target database WAL checkpoint (fail-closed if active locks exist)
     target_wal = Path(str(target_p) + "-wal")
     target_shm = Path(str(target_p) + "-shm")
+    if target_p.exists():
+        try:
+            conn_target = sqlite3.connect(str(target_p), timeout=timeout_sec)
+            try:
+                chk_target = conn_target.execute("PRAGMA wal_checkpoint(TRUNCATE);").fetchone()
+                if chk_target and chk_target[0] != 0:
+                    raise DatabaseBusyError(
+                        f"Cannot replace database: active target connections blocked checkpoint (busy={chk_target[0]})"
+                    )
+            finally:
+                conn_target.close()
+        except sqlite3.OperationalError as e:
+            if "busy" in str(e).lower() or "locked" in str(e).lower():
+                raise DatabaseBusyError(f"Cannot replace database: target database is locked: {e}") from e
+            raise
 
-    # 3. Atomically replace main file
+    # 3. Coordinate with adapter if provided (wait for active jobs to drain)
+    if adapter is not None:
+        t_start = time.time()
+        while time.time() - t_start < timeout_sec:
+            with adapter._metrics_lock:
+                if adapter._active_workers == 0 and adapter._pending_jobs == 0:
+                    adapter._schema_cache.clear()
+                    break
+            time.sleep(0.01)
+        else:
+            raise DatabaseBusyError(
+                f"Cannot replace database: adapter jobs did not drain within {timeout_sec}s "
+                f"(active={adapter._active_workers}, pending={adapter._pending_jobs})"
+            )
+
+    # 4. Atomically replace main file
     os.replace(str(new_p), str(target_p))
 
-    # 4. Remove stale target sidecars if they exist
+    # 5. Remove stale target sidecars if they exist
     for sidecar in (target_wal, target_shm):
         if sidecar.exists():
             try:
@@ -172,14 +313,17 @@ class SQLiteReadAdapter:
                     self._active_workers -= 1
 
         res, q_wait_ms, exec_ms = await loop.run_in_executor(self._executor, _worker)
-        total_ms = (time.perf_counter() - t_enqueued) * 1000.0
+        adapter_total_ms = (time.perf_counter() - t_enqueued) * 1000.0
 
         with self._metrics_lock:
             self._total_requests += 1
             self._latencies.append({
                 "queue_wait_ms": q_wait_ms,
+                "sqlite_exec_ms": exec_ms,
+                "adapter_total_ms": adapter_total_ms,
+                # Backwards-compatible aliases
                 "exec_ms": exec_ms,
-                "total_ms": total_ms,
+                "total_ms": adapter_total_ms,
             })
             if len(self._latencies) > 5000:
                 self._latencies = self._latencies[-2500:]
@@ -192,9 +336,9 @@ class SQLiteReadAdapter:
         - active worker count
         - pending executor jobs
         - peak queue depth and worker saturation
-        - queue-wait latency percentiles
-        - pure SQLite execution latency percentiles
-        - total request latency percentiles
+        - queue_wait_ms percentiles
+        - sqlite_exec_ms percentiles
+        - adapter_total_ms percentiles
         """
         with self._metrics_lock:
             active = self._active_workers
@@ -204,6 +348,7 @@ class SQLiteReadAdapter:
             total_reqs = self._total_requests
 
             if not self._latencies:
+                empty_stat = {"p50": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0, "avg": 0.0}
                 return {
                     "active_workers": active,
                     "pending_jobs": pending,
@@ -211,14 +356,16 @@ class SQLiteReadAdapter:
                     "max_pending_jobs": max_pending,
                     "max_workers": self.max_workers,
                     "total_requests": total_reqs,
-                    "queue_wait_ms": {"p50": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0, "avg": 0.0},
-                    "exec_ms": {"p50": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0, "avg": 0.0},
-                    "total_ms": {"p50": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0, "avg": 0.0},
+                    "queue_wait_ms": empty_stat,
+                    "sqlite_exec_ms": empty_stat,
+                    "adapter_total_ms": empty_stat,
+                    "exec_ms": empty_stat,
+                    "total_ms": empty_stat,
                 }
 
             q_waits = sorted(m["queue_wait_ms"] for m in self._latencies)
-            execs = sorted(m["exec_ms"] for m in self._latencies)
-            totals = sorted(m["total_ms"] for m in self._latencies)
+            execs = sorted(m["sqlite_exec_ms"] for m in self._latencies)
+            totals = sorted(m["adapter_total_ms"] for m in self._latencies)
             n = len(q_waits)
 
             def calc_stats(arr: list[float]) -> dict[str, float]:
@@ -230,6 +377,10 @@ class SQLiteReadAdapter:
                     "avg": round(sum(arr) / n, 2),
                 }
 
+            q_stat = calc_stats(q_waits)
+            exec_stat = calc_stats(execs)
+            tot_stat = calc_stats(totals)
+
             return {
                 "active_workers": active,
                 "pending_jobs": pending,
@@ -237,9 +388,11 @@ class SQLiteReadAdapter:
                 "max_pending_jobs": max_pending,
                 "max_workers": self.max_workers,
                 "total_requests": total_reqs,
-                "queue_wait_ms": calc_stats(q_waits),
-                "exec_ms": calc_stats(execs),
-                "total_ms": calc_stats(totals),
+                "queue_wait_ms": q_stat,
+                "sqlite_exec_ms": exec_stat,
+                "adapter_total_ms": tot_stat,
+                "exec_ms": exec_stat,
+                "total_ms": tot_stat,
             }
 
     def reset_telemetry(self):
