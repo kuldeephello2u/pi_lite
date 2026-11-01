@@ -470,7 +470,13 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    host = "0.0.0.0"
-    port = 8765
+    import argparse
+    parser = argparse.ArgumentParser(description="Pi Lite Telemetry Dashboard Server")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PI_LITE_DASHBOARD_PORT") or os.environ.get("PORT") or 8766), help="Port to bind (default: 8766)")
+    parser.add_argument("--host", type=str, default=os.environ.get("PI_LITE_DASHBOARD_HOST", "127.0.0.1"), help="Host interface (default: 127.0.0.1)")
+    args = parser.parse_args()
+
+    host = args.host
+    port = args.port
     print(f"Pi Lite dashboard running at http://{host}:{port}")
     ThreadingHTTPServer((host, port), Handler).serve_forever()

@@ -26,6 +26,8 @@ from mcp_server.skill_sync_expert import SkillSyncExpert
 
 from mcp_server.cbm_client import CBMClient
 from mcp_server.intelligence.prediction import predict_guidance
+from mcp_server.telemetry_events import TestsRunEvent
+from mcp_server.working_tree_overlay import WorkingTreeOverlay
 
 cbm = CBMClient()
 
@@ -292,6 +294,28 @@ async def analyze_impact(
     file_path = detect_file_path(symbol, root)
     if file_path is not None:
         if not os.path.exists(file_path) or not os.path.isfile(file_path):
+            overlay = WorkingTreeOverlay(root)
+            status_map = overlay.get_git_status_map()
+            rel = os.path.relpath(file_path, root).replace("\\", "/")
+            if rel in status_map and status_map[rel].is_deleted:
+                return format_json(response_envelope(
+                    f"Notice: File deleted in working tree; obsolete symbols removed: {symbol}",
+                    {
+                        "input_type": "file",
+                        "normalized_path": file_path,
+                        "symbols_analyzed": [],
+                        "aggregate_risk_score": 0.0,
+                        "impacted_nodes": [],
+                        "per_symbol_summary": {},
+                        "status": "DELETED",
+                        "source_layer": "working_tree",
+                        "warnings": [f"File {symbol} is deleted in working tree; obsolete symbols removed."]
+                    },
+                    risk="low",
+                    confidence=1.0,
+                    scope="file",
+                    meta={"tool": "analyze_impact", "latency_ms": elapsed_ms(start)}
+                ))
             return format_json(response_envelope(
                 f"Error: File path not found: {symbol}",
                 {
@@ -346,8 +370,10 @@ async def analyze_impact(
             all_impacted_nodes = res.get("impacted_nodes", [])
 
             if not symbols_analyzed:
+                is_del = res.get("status") == "DELETED"
+                status_msg = "File deleted in working tree; obsolete symbols removed." if is_del else f"No symbols found in file: {symbol}"
                 return format_json(response_envelope(
-                    f"Warning: No symbols found in file: {symbol}",
+                    f"{'Notice' if is_del else 'Warning'}: {status_msg}",
                     {
                         "input_type": "file",
                         "normalized_path": translator.translate_object_paths(container_path),
@@ -355,7 +381,9 @@ async def analyze_impact(
                         "aggregate_risk_score": 0.0,
                         "impacted_nodes": [],
                         "per_symbol_summary": {},
-                        "warnings": [f"No symbols were indexed or found in {symbol}."]
+                        "status": res.get("status", "COMMITTED"),
+                        "source_layer": res.get("source_layer", "working_tree"),
+                        "warnings": res.get("warnings") or [f"No symbols were indexed or found in {symbol}."]
                     },
                     risk="low",
                     confidence=1.0,
@@ -378,6 +406,8 @@ async def analyze_impact(
                 "aggregate_risk_score": res.get("aggregate_risk_score", 0.0),
                 "impacted_nodes": all_impacted_nodes,
                 "per_symbol_summary": mapped_summary,
+                "status": res.get("status", "COMMITTED"),
+                "source_layer": res.get("source_layer", "working_tree"),
                 "warnings": res.get("warnings", []),
                 "affected_business_concepts": affected,
                 "blast_radius": br_context_native
@@ -572,6 +602,30 @@ async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigrav
     file_path = detect_file_path(symbol, root)
     if file_path is not None:
         if not os.path.exists(file_path) or not os.path.isfile(file_path):
+            overlay = WorkingTreeOverlay(root)
+            status_map = overlay.get_git_status_map()
+            rel = os.path.relpath(file_path, root).replace("\\", "/")
+            if rel in status_map and status_map[rel].is_deleted:
+                return format_json(response_envelope(
+                    f"Notice: File deleted in working tree; obsolete symbols removed: {symbol}",
+                    {
+                        "input_type": "file",
+                        "normalized_path": file_path,
+                        "file_level_dependency_summary": {
+                            "symbols_analyzed": [],
+                            "total_dependencies": 0
+                        },
+                        "per_symbol_dependency_traces": {},
+                        "union_dependencies": [],
+                        "status": "DELETED",
+                        "source_layer": "working_tree",
+                        "warnings": [f"File {symbol} is deleted in working tree; obsolete symbols removed."]
+                    },
+                    risk="low",
+                    confidence=1.0,
+                    scope="file",
+                    meta={"tool": "trace_dependencies", "latency_ms": elapsed_ms(start), "requested_depth": depth, "bounded_depth": bounded_depth}
+                ))
             return format_json(response_envelope(
                 f"Error: File path not found: {symbol}",
                 {
@@ -624,8 +678,10 @@ async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigrav
             union_deps = res.get("union_dependencies", [])
 
             if not symbols_analyzed:
+                is_del = res.get("status") == "DELETED"
+                status_msg = "File deleted in working tree; obsolete symbols removed." if is_del else f"No symbols found in file: {symbol}"
                 return format_json(response_envelope(
-                    f"Warning: No symbols found in file: {symbol}",
+                    f"{'Notice' if is_del else 'Warning'}: {status_msg}",
                     {
                         "input_type": "file",
                         "normalized_path": translator.translate_object_paths(container_path),
@@ -635,7 +691,9 @@ async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigrav
                         },
                         "per_symbol_dependency_traces": {},
                         "union_dependencies": [],
-                        "warnings": [f"No symbols were indexed or found in {symbol}."]
+                        "status": res.get("status", "COMMITTED"),
+                        "source_layer": res.get("source_layer", "working_tree"),
+                        "warnings": res.get("warnings") or [f"No symbols were indexed or found in {symbol}."]
                     },
                     risk="low",
                     confidence=1.0,
@@ -652,6 +710,8 @@ async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigrav
                 },
                 "per_symbol_dependency_traces": mapped_traces,
                 "union_dependencies": union_deps,
+                "status": res.get("status", "COMMITTED"),
+                "source_layer": res.get("source_layer", "working_tree"),
                 "warnings": res.get("warnings", [])
             }
 
@@ -900,7 +960,7 @@ async def trace_service_flow(service: str, agent: str = "antigravity", task_id: 
     return format_json(response_envelope(f"Service flow for {service}: {related} related topology objects found via Rust.", flow, risk="medium" if related >= 20 else "low", confidence=0.9, scope="service", actions=["Run scan_topology for repository-wide context."] if related == 0 else [], meta={"tool": "trace_service_flow", "latency_ms": elapsed_ms(start), "source": "rust_rpc", "topology_root": target_root(workspace)}))
 
 @mcp.tool()
-async def record_outcome(event: str, tool: str | None = None, success: bool = True, polling_check: dict[str, Any] | None = None, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None, files_changed: int | None = None, initial_plan: list[str] | None = None, final_plan: list[str] | None = None) -> str:
+async def record_outcome(event: str, tool: str | None = None, success: bool = True, polling_check: dict[str, Any] | None = None, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None, files_changed: int | None = None, initial_plan: list[str] | None = None, final_plan: list[str] | None = None, extra_telemetry: dict[str, Any] | None = None) -> str:
     """Record an agent outcome or task event for telemetry correlation."""
     start = perf_counter()
     root = target_root(workspace)
@@ -921,6 +981,10 @@ async def record_outcome(event: str, tool: str | None = None, success: bool = Tr
         params["initial_plan"] = initial_plan
     if final_plan is not None:
         params["final_plan"] = final_plan
+    if extra_telemetry:
+        for k, v in extra_telemetry.items():
+            if v is not None:
+                params[k] = v
         
     params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
     res = await rpc.call("record_outcome", params)
@@ -935,10 +999,12 @@ async def record_outcome(event: str, tool: str | None = None, success: bool = Tr
         meta={"tool": "record_outcome", "latency_ms": elapsed_ms(start)}
     ))
 
-async def _record_helper(event: str, success: bool, agent: str, task_id: str | None, session_id: str | None, workspace: str | None, intent: str | None, files_changed: int | None = None) -> str:
+async def _record_helper(event: str, success: bool, agent: str, task_id: str | None, session_id: str | None, workspace: str | None, intent: str | None, files_changed: int | None = None, extra_telemetry: dict[str, Any] | None = None) -> str:
     params = {"event": event, "success": success, "agent": agent, "task_id": task_id, "session_id": session_id, "workspace": workspace, "intent": intent}
     if files_changed is not None:
         params["files_changed"] = files_changed
+    if extra_telemetry:
+        params["extra_telemetry"] = extra_telemetry
     return await record_outcome(**params)
 
 @mcp.tool()
@@ -954,8 +1020,96 @@ async def edit_completed(files_changed: int = 1, agent: str = "antigravity", tas
     return await _record_helper("edit_completed", True, agent, task_id, session_id, workspace, intent, files_changed=files_changed)
 
 @mcp.tool()
-async def tests_run(success: bool = True, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
-    """Record that tests were run for an Antigravity task."""
+async def tests_run(
+    success: bool = True,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None,
+    framework: str | None = None,
+    command: str | None = None,
+    passed: int | None = None,
+    failed: int | None = None,
+    errors: int | None = None,
+    skipped: int | None = None,
+    duration_ms: float | None = None,
+    exit_code: int | None = None,
+    suites: list[str] | None = None,
+    coverage_pct: float | None = None,
+    schema_version: str = "2",
+) -> str:
+    """Record that tests were run for an Antigravity task with structured execution telemetry (v2)."""
+    start = perf_counter()
+    has_structured_fields = any(
+        x is not None for x in (
+            framework, command, passed, failed, errors, skipped,
+            duration_ms, exit_code, suites, coverage_pct
+        )
+    )
+
+    if has_structured_fields:
+        try:
+            event_obj = TestsRunEvent(
+                event="tests_run",
+                schema_version=schema_version,
+                framework=framework,
+                command=command,
+                passed=passed,
+                failed=failed,
+                errors=errors,
+                skipped=skipped,
+                duration_ms=duration_ms,
+                exit_code=exit_code,
+                suites=suites,
+                coverage_pct=coverage_pct,
+                test_success=success,
+                provenance="agent_reported",
+                agent=agent,
+                task_id=task_id,
+                session_id=session_id,
+                workspace=workspace,
+                intent=intent,
+            )
+            event_obj.validate()
+            actual_test_success = event_obj.determine_test_success(reported_success=success)
+            event_obj.test_success = actual_test_success
+        except ValueError as ve:
+            return format_json(response_envelope(
+                f"Error: Invalid tests_run metrics: {ve}",
+                {"error": str(ve), "status": "validation_error"},
+                risk="high",
+                confidence=1.0,
+                scope="runtime",
+                actions=["Provide non-negative test counts, valid duration_ms, and coverage between 0.0 and 100.0."],
+                meta={"tool": "tests_run", "latency_ms": elapsed_ms(start)}
+            ))
+
+        extra_fields: dict[str, Any] = {
+            "schema_version": event_obj.schema_version,
+            "test_success": actual_test_success,
+            "provenance": event_obj.provenance,
+        }
+        for k in (
+            "framework", "command", "passed", "failed", "errors",
+            "skipped", "duration_ms", "exit_code", "suites", "coverage_pct"
+        ):
+            v = getattr(event_obj, k)
+            if v is not None:
+                extra_fields[k] = v
+
+        return await _record_helper(
+            "tests_run",
+            actual_test_success,
+            agent,
+            task_id,
+            session_id,
+            workspace,
+            intent,
+            extra_telemetry=extra_fields
+        )
+
+    # Legacy v1 path (no structured metrics passed): preserve exact backward compatibility
     return await _record_helper("tests_run", success, agent, task_id, session_id, workspace, intent)
 
 

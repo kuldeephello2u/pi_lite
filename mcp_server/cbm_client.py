@@ -5,16 +5,41 @@ import os
 from pathlib import Path
 import time
 from typing import Any, Optional
+from mcp_server.working_tree_overlay import WorkingTreeOverlay
 
 logger = logging.getLogger("pi_lite.mcp_server.cbm_client")
 
+_DEFAULT_MAX_CONCURRENCY = 4
+_GLOBAL_PROCESS_SEMAPHORE = asyncio.Semaphore(_DEFAULT_MAX_CONCURRENCY)
+
+
+def normalize_and_sanitize_path(raw_path: str, target_ws: str | Path | None = None) -> tuple[str, str]:
+    """
+    Normalizes path to POSIX forward slashes, strips leading './' or '/',
+    computes workspace-relative path, and escapes quotes/backslashes for Cypher.
+    Returns (clean_raw_path, clean_rel_path).
+    """
+    norm_raw = str(raw_path).replace("\\", "/").strip()
+    norm_rel = norm_raw
+    if target_ws:
+        norm_ws = str(target_ws).replace("\\", "/").rstrip("/")
+        if norm_rel.startswith(norm_ws):
+            norm_rel = norm_rel[len(norm_ws):].lstrip("/")
+    norm_rel = norm_rel.lstrip("./").lstrip("/")
+    clean_raw = norm_raw.replace('"', '\\"')
+    clean_rel = norm_rel.replace('"', '\\"')
+    return clean_raw, clean_rel
+
 
 class CBMClient:
-    def __init__(self):
+    def __init__(self, semaphore: asyncio.Semaphore | None = None):
         home = Path(__file__).resolve().parents[1]
         self.bin_path = home / ".pi_lite" / "bin" / "codebase-memory-mcp"
         self._last_index_time = 0.0
         self._index_lock = asyncio.Lock()
+        self.max_concurrency = _DEFAULT_MAX_CONCURRENCY
+        self._process_semaphore = semaphore or _GLOBAL_PROCESS_SEMAPHORE
+        self.subprocess_timeout = 8.0
 
     async def call(self, tool_name: str, payload: dict | None = None, **kwargs) -> dict:
         """Alias for rpc.call compatibility."""
@@ -56,19 +81,26 @@ class CBMClient:
         # 1. Telemetry Logger
         if tool_name == "record_outcome":
             log_dir = Path(__file__).resolve().parents[1] / "logs"
-            log_dir.mkdir(exist_ok=True)
-            telemetry_log = log_dir / "telemetry.log"
             try:
+                log_dir.mkdir(exist_ok=True)
+                telemetry_log = log_dir / "telemetry.log"
                 with open(telemetry_log, "a") as f:
                     f.write(json.dumps(payload) + "\n")
+                return {
+                    "status": "recorded",
+                    "event": payload.get("event"),
+                    "success": payload.get("success", True),
+                    "data": payload,
+                }
             except Exception as e:
                 logger.error(f"Failed to write telemetry: {e}")
-            return {
-                "status": "recorded",
-                "event": payload.get("event"),
-                "success": payload.get("success", True),
-                "data": payload,
-            }
+                return {
+                    "status": "failed",
+                    "event": payload.get("event"),
+                    "success": False,
+                    "error": f"Failed to write telemetry: {e}",
+                    "data": payload,
+                }
 
         if not self.bin_path.exists():
             raise FileNotFoundError(f"CBM binary not found at {self.bin_path}. Ensure auto-download ran successfully.")
@@ -99,91 +131,162 @@ class CBMClient:
         # 2. inspect_file Adapter (Queries CBM Cypher for symbols in file, with AST fallback)
         if tool_name == "inspect_file":
             raw_path = payload.get("path", "")
-            rel_path = raw_path
-            if target_ws and rel_path.startswith(str(target_ws)):
-                rel_path = os.path.relpath(rel_path, str(target_ws))
-            rel_path = rel_path.lstrip("./").lstrip("/")
+            clean_raw, clean_rel = normalize_and_sanitize_path(raw_path, target_ws)
+            rel_path = clean_rel
 
             symbols: list[str] = []
             outgoing_calls: list[str] = []
 
-            # A. Query CBM graph for indexed symbols
-            try:
-                sym_query = (
-                    f'MATCH (n) WHERE n.file_path = "{rel_path}" or n.file_path ENDS WITH "{rel_path}" '
-                    'RETURN n.name as name, n.qualified_name as qualified_name, n.label as kind'
-                )
-                sym_res = await self.execute("query_graph", {"query": sym_query, "project": project_id})
-                rows = sym_res.get("rows", [])
+            # A & B. Query CBM graph for indexed symbols and outgoing calls concurrently
+            # Enforce exact match or directory-boundary suffix match to prevent substring collisions
+            sym_query = (
+                f'MATCH (n) WHERE (n.file_path = "{clean_rel}" OR n.file_path = "{clean_raw}" OR n.file_path ENDS WITH "/{clean_rel}") '
+                'RETURN n.name as name, n.qualified_name as qualified_name, n.label as kind'
+            )
+            call_query = (
+                f'MATCH (n)-[:CALLS]->(m) WHERE (n.file_path = "{clean_rel}" OR n.file_path = "{clean_raw}" OR n.file_path ENDS WITH "/{clean_rel}") '
+                'RETURN m.name as name, m.qualified_name as qualified_name LIMIT 50'
+            )
+
+            res_sym, res_calls = await asyncio.gather(
+                self.execute("query_graph", {"query": sym_query, "project": project_id}),
+                self.execute("query_graph", {"query": call_query, "project": project_id}),
+                return_exceptions=True,
+            )
+
+            if isinstance(res_sym, Exception):
+                logger.debug("Failed Cypher query for inspect_file symbols: %s", res_sym)
+            elif isinstance(res_sym, dict):
+                rows = res_sym.get("rows", [])
                 for r in rows:
                     if len(r) > 1 and r[1]:
                         symbols.append(str(r[1]))
-            except Exception as e:
-                logger.debug("Failed Cypher query for inspect_file symbols: %s", e)
 
-            # B. Query CBM graph for outgoing calls
-            try:
-                call_query = (
-                    f'MATCH (n)-[:CALLS]->(m) WHERE n.file_path = "{rel_path}" or n.file_path ENDS WITH "{rel_path}" '
-                    'RETURN m.name as name, m.qualified_name as qualified_name LIMIT 50'
-                )
-                call_res = await self.execute("query_graph", {"query": call_query, "project": project_id})
-                c_rows = call_res.get("rows", [])
+            if isinstance(res_calls, Exception):
+                logger.debug("Failed Cypher query for inspect_file outgoing calls: %s", res_calls)
+            elif isinstance(res_calls, dict):
+                c_rows = res_calls.get("rows", [])
                 for r in c_rows:
                     if len(r) > 1 and r[1]:
                         outgoing_calls.append(str(r[1]))
-            except Exception as e:
-                logger.debug("Failed Cypher query for inspect_file outgoing calls: %s", e)
 
-            # C. Fast AST Fallback for local files not yet indexed in CBM
-            abs_candidate = raw_path if os.path.isabs(raw_path) else os.path.join(str(target_ws), rel_path)
-            if not symbols and os.path.isfile(abs_candidate):
-                try:
-                    import ast
-                    with open(abs_candidate, "r", encoding="utf-8") as f:
-                        tree = ast.parse(f.read(), filename=abs_candidate)
-                    ast_syms = [
-                        node.name for node in ast.walk(tree)
-                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-                    ]
-                    symbols.extend(ast_syms)
-                except Exception:
-                    pass
+            # Deterministic sorting
+            symbols = sorted(list(dict.fromkeys(symbols)))
+            outgoing_calls = sorted(list(dict.fromkeys(outgoing_calls)))
+
+            # C. Working-Tree Symbol Graph Overlay (P2)
+            # Evaluates working-tree, staged, and untracked changes, taking precedence over stale committed symbols
+            overlay = WorkingTreeOverlay(target_ws or os.getcwd())
+            analysis = overlay.get_effective_file_analysis(
+                raw_path=raw_path,
+                cbm_symbols=symbols,
+                cbm_calls=outgoing_calls,
+            )
+
+            effective_symbols = [s["qualified_name"] for s in analysis.get("symbols", [])]
+            effective_calls = analysis.get("outgoing_calls", outgoing_calls)
+
+            resp_warnings = []
+            if analysis.get("parse_error"):
+                resp_warnings.append(f"Working-tree parser error: {analysis['parse_error']}")
 
             return {
                 "file": raw_path,
-                "symbols": symbols,
-                "outgoing_calls": outgoing_calls,
-                "total_symbols": len(symbols),
-                "total_calls": len(outgoing_calls),
+                "symbols": effective_symbols,
+                "symbols_data": analysis.get("symbols", []),
+                "outgoing_calls": effective_calls,
+                "total_symbols": len(effective_symbols),
+                "total_calls": len(effective_calls),
+                "status": analysis.get("status", "COMMITTED"),
+                "source_layer": analysis.get("source_layer", "committed"),
+                "is_deleted": analysis.get("is_deleted", False),
+                "parse_error": analysis.get("parse_error"),
+                "warnings": resp_warnings,
             }
 
         # 3. analyze_file_impact (Analyzes symbol impact across an entire file via fast batched Cypher)
         if tool_name in ("analyze_file_impact", "analyze_impact") and payload.get("file_path"):
             file_path = payload["file_path"]
-            insp = await self.execute("inspect_file", {"path": file_path, "project": project_id})
+            clean_file, clean_rel = normalize_and_sanitize_path(file_path, target_ws)
+            rel_path = clean_rel
+
+            insp = await self.execute("inspect_file", {"path": file_path, "project": project_id, "workspace": target_ws})
             symbols = insp.get("symbols", [])
-            per_symbol_summary = {sym: {"qualified_id": sym, "impacted_count": 0, "risk_score": 0.0} for sym in symbols}
+            symbols_data = insp.get("symbols_data", [])
+            sym_meta = {s["qualified_name"]: s for s in symbols_data}
+
+            # If deleted on disk, report DELETED state with obsolete symbols removed
+            if insp.get("is_deleted"):
+                return {
+                    "file": file_path,
+                    "file_key": file_path,
+                    "symbols": [],
+                    "per_symbol_summary": {},
+                    "impacted_nodes": [],
+                    "aggregate_risk_score": 0.0,
+                    "status": "DELETED",
+                    "source_layer": "working_tree",
+                    "warnings": [f"File {file_path} is deleted in working tree; obsolete symbols removed."],
+                    "is_truncated": False,
+                    "partial_failure": False,
+                }
+
+            per_symbol_summary = {
+                sym: {
+                    "qualified_id": sym,
+                    "impacted_count": 0,
+                    "risk_score": 0.0,
+                    "source_layer": sym_meta.get(sym, {}).get("source_layer", insp.get("source_layer", "working_tree")),
+                    "status": sym_meta.get(sym, {}).get("status", insp.get("status", "COMMITTED")),
+                }
+                for sym in symbols
+            }
             all_impacted_nodes = []
             seen_nodes = set()
+            query_warnings: list[str] = []
+            partial_failure = False
 
-            # Fast native Cypher queries:
-            # Query 1: External callers and tests depending on symbols in this file
+            limit = payload.get("limit")
+            limit_clause = f" LIMIT {int(limit)}" if limit else ""
+
+            # Optimization A: Filtered-node-first reversed Cypher traversal
+            # MATCH (n)<-[r]-(caller) anchors on the filtered node (n) first using idx_nodes_file
+            # Directory boundary "/{clean_rel}" prevents identical suffix collisions across packages
             ext_query = (
-                f'MATCH (caller)-[r]->(n) '
-                f'WHERE n.file_path = "{file_path}" AND caller.file_path <> "{file_path}" '
-                f'RETURN caller.name, caller.file_path, type(r), n.name LIMIT 300'
+                f'MATCH (n)<-[r]-(caller) '
+                f'WHERE (n.file_path = "{clean_rel}" OR n.file_path = "{clean_file}" OR n.file_path ENDS WITH "/{clean_rel}") '
+                f'AND caller.file_path <> "" AND caller.file_path <> "{clean_file}" AND caller.file_path <> "{clean_rel}" '
+                f'AND NOT caller.file_path ENDS WITH "/{clean_rel}" '
+                f'RETURN caller.name, caller.file_path, type(r), n.name{limit_clause}'
             )
             # Query 2: Internal definitions and calls within this file
             int_query = (
                 f'MATCH (n)-[r]->(m) '
-                f'WHERE n.file_path = "{file_path}" '
-                f'RETURN n.name, n.file_path, type(r), m.name LIMIT 300'
+                f'WHERE (n.file_path = "{clean_rel}" OR n.file_path = "{clean_file}" OR n.file_path ENDS WITH "/{clean_rel}") '
+                f'RETURN n.name, n.file_path, type(r), m.name'
             )
 
-            try:
-                res_ext = await self.execute("query_graph", {"query": ext_query, "project": project_id})
+            # Optimization B: Execute independent queries in parallel via asyncio.gather
+            res_ext, res_int = await asyncio.gather(
+                self.execute("query_graph", {"query": ext_query, "project": project_id}),
+                self.execute("query_graph", {"query": int_query, "project": project_id}),
+                return_exceptions=True,
+            )
+
+            is_truncated = False
+            if isinstance(res_ext, Exception):
+                err_msg = str(res_ext)
+                if "project not found or not indexed" in err_msg:
+                    logger.debug("Project %s not indexed in CBM, falling back to overlay", project_id)
+                else:
+                    logger.warning("Inbound callers query failed in analyze_file_impact: %s", res_ext)
+                    query_warnings.append(f"Inbound callers query failed: {res_ext}")
+                    partial_failure = True
+            elif isinstance(res_ext, dict):
                 rows_ext = res_ext.get("rows", [])
+                if limit and len(rows_ext) >= int(limit):
+                    is_truncated = True
+                    query_warnings.append(f"Inbound callers analysis truncated at limit {limit}.")
                 for row in rows_ext:
                     if len(row) >= 4:
                         caller_sym, caller_file, relation, target_sym = row[0], row[1], row[2], row[3]
@@ -193,6 +296,7 @@ class CBMClient:
                             all_impacted_nodes.append({
                                 "symbol": caller_sym,
                                 "file": caller_file,
+                                "file_path": caller_file,
                                 "relation": relation,
                                 "distance": 1,
                             })
@@ -202,7 +306,15 @@ class CBMClient:
                                 1.0, per_symbol_summary[target_sym]["impacted_count"] * 0.1
                             )
 
-                res_int = await self.execute("query_graph", {"query": int_query, "project": project_id})
+            if isinstance(res_int, Exception):
+                err_msg = str(res_int)
+                if "project not found or not indexed" in err_msg:
+                    logger.debug("Project %s not indexed in CBM (internal calls)", project_id)
+                else:
+                    logger.warning("Internal calls query failed in analyze_file_impact: %s", res_int)
+                    query_warnings.append(f"Internal calls query failed: {res_int}")
+                    partial_failure = True
+            elif isinstance(res_int, dict):
                 rows_int = res_int.get("rows", [])
                 for row in rows_int:
                     if len(row) >= 4:
@@ -213,11 +325,21 @@ class CBMClient:
                             all_impacted_nodes.append({
                                 "symbol": source_sym,
                                 "file": source_file,
+                                "file_path": source_file,
                                 "relation": relation,
                                 "distance": 1,
                             })
-            except Exception as e:
-                logger.warning(f"Batch Cypher query failed in analyze_file_impact: {e}")
+
+            # Deterministic sorting of impacted nodes across file, symbol, and relation
+            all_impacted_nodes.sort(key=lambda x: (x.get("file", ""), x.get("symbol", ""), x.get("relation", "")))
+
+            warnings = list(query_warnings)
+            if insp.get("parse_error"):
+                warnings.append(f"Working-tree parser error: {insp['parse_error']}")
+            if insp.get("warnings"):
+                warnings.extend(insp["warnings"])
+            if partial_failure:
+                warnings.append("Partial analysis warning: one or more graph queries failed.")
 
             return {
                 "file": file_path,
@@ -226,7 +348,11 @@ class CBMClient:
                 "per_symbol_summary": per_symbol_summary,
                 "impacted_nodes": all_impacted_nodes,
                 "aggregate_risk_score": min(1.0, len(all_impacted_nodes) * 0.05),
-                "warnings": [],
+                "status": insp.get("status", "COMMITTED"),
+                "source_layer": insp.get("source_layer", "working_tree"),
+                "warnings": warnings,
+                "is_truncated": is_truncated,
+                "partial_failure": partial_failure,
             }
 
         # 4. trace_file_dependencies (Traces union dependencies across all symbols in a file via fast batched Cypher)
@@ -234,7 +360,24 @@ class CBMClient:
             payload.get("file_path") or (payload.get("function_name") and ("/" in str(payload.get("function_name")) or str(payload.get("function_name")).endswith(".py")))
         ):
             file_path = payload.get("file_path") or payload.get("function_name")
-            insp = await self.execute("inspect_file", {"path": file_path, "project": project_id})
+            rel_path = file_path
+            if target_ws and rel_path.startswith(str(target_ws)):
+                rel_path = os.path.relpath(rel_path, str(target_ws))
+            rel_path = rel_path.lstrip("./").lstrip("/")
+
+            insp = await self.execute("inspect_file", {"path": file_path, "project": project_id, "workspace": target_ws})
+            if insp.get("is_deleted"):
+                return {
+                    "file": file_path,
+                    "file_key": file_path,
+                    "symbols_analyzed": [],
+                    "per_symbol_dependency_traces": {},
+                    "union_dependencies": [],
+                    "status": "DELETED",
+                    "source_layer": "working_tree",
+                    "warnings": [f"File {file_path} is deleted in working tree; obsolete symbols removed."],
+                }
+
             symbols = insp.get("symbols", [])
             per_symbol_traces = {sym: [] for sym in symbols}
             union_deps = set()
@@ -242,8 +385,8 @@ class CBMClient:
             # Fast native Cypher query in batch: direct calls and usages from symbols in this file
             dep_query = (
                 f'MATCH (n)-[r]->(m) '
-                f'WHERE n.file_path = "{file_path}" AND m.file_path <> "" '
-                f'RETURN n.name, m.qualified_name, m.file_path, m.name LIMIT 500'
+                f'WHERE (n.file_path = "{file_path}" OR n.file_path = "{rel_path}" OR n.file_path ENDS WITH "{rel_path}") AND m.file_path <> "" '
+                f'RETURN n.name, m.qualified_name, m.file_path, m.name'
             )
             try:
                 res_dep = await self.execute("query_graph", {"query": dep_query, "project": project_id})
@@ -271,7 +414,7 @@ class CBMClient:
                 "symbols_analyzed": symbols,
                 "per_symbol_dependency_traces": per_symbol_traces,
                 "union_dependencies": sorted(list(union_deps)),
-                "warnings": [],
+                "warnings": insp.get("warnings", []),
             }
 
         # 5. analyze_impact for a specific symbol
@@ -279,9 +422,9 @@ class CBMClient:
             sym = payload["symbol"]
             impacted_nodes = []
             try:
-                # Query inbound edges to see callers and tests that depend on this symbol
+                # Query inbound edges anchored on target node first
                 inbound_query = (
-                    f'MATCH (m)-[r]->(n) WHERE n.name = "{sym}" or n.qualified_name ENDS WITH "{sym}" '
+                    f'MATCH (n)<-[r]-(m) WHERE n.name = "{sym}" or n.qualified_name ENDS WITH "{sym}" '
                     'RETURN m.name as caller, m.file_path as file, type(r) as relation LIMIT 50'
                 )
                 res_in = await self.execute("query_graph", {"query": inbound_query, "project": project_id})
@@ -291,11 +434,15 @@ class CBMClient:
                         impacted_nodes.append({
                             "symbol": row[0],
                             "file": row[1],
+                            "file_path": row[1],
                             "relation": row[2],
                             "distance": 1,
                         })
             except Exception as e:
                 logger.debug("Cypher inbound impact query failed: %s", e)
+
+            # Deterministic sorting
+            impacted_nodes.sort(key=lambda x: (x.get("file", ""), x.get("symbol", ""), x.get("relation", "")))
 
             risk_score = min(1.0, len(impacted_nodes) * 0.05) if impacted_nodes else 0.1
             return {
@@ -383,27 +530,53 @@ class CBMClient:
 
     async def _exec_raw(self, actual_tool: str, payload: dict) -> dict:
         cmd = [str(self.bin_path), "cli", actual_tool, json.dumps(payload)]
-        try:
-            process = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
-            stdout, stderr = await process.communicate()
+        async with self._process_semaphore:
+            process = None
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE
+                )
+                stdout, stderr = await asyncio.wait_for(
+                    process.communicate(), timeout=self.subprocess_timeout
+                )
 
-            if process.returncode != 0:
-                error_msg = stderr.decode().strip()
-                logger.error(f"CBM tool {actual_tool} failed: {error_msg}")
-                raise RuntimeError(f"CBM error: {error_msg}")
+                if process.returncode != 0:
+                    error_msg = stderr.decode().strip()
+                    logger.error(f"CBM tool {actual_tool} failed (exit {process.returncode}): {error_msg}")
+                    raise RuntimeError(f"CBM error in {actual_tool}: {error_msg}")
 
-            out_str = stdout.decode().strip()
-            if not out_str:
-                return {}
-            return json.loads(out_str)
-
-        except Exception as e:
-            logger.error(f"Failed to execute CBM tool {actual_tool}: {e}")
-            raise
+                out_str = stdout.decode().strip()
+                if not out_str:
+                    return {}
+                return json.loads(out_str)
+            except asyncio.TimeoutError:
+                if process is not None:
+                    try:
+                        process.kill()
+                        await asyncio.wait_for(process.communicate(), timeout=1.0)
+                    except Exception:
+                        try:
+                            await process.wait()
+                        except Exception:
+                            pass
+                logger.error(f"CBM tool {actual_tool} timed out after {self.subprocess_timeout}s")
+                raise TimeoutError(f"CBM tool {actual_tool} timed out after {self.subprocess_timeout}s")
+            except asyncio.CancelledError:
+                if process is not None:
+                    try:
+                        process.kill()
+                        await asyncio.wait_for(process.communicate(), timeout=1.0)
+                    except Exception:
+                        try:
+                            await process.wait()
+                        except Exception:
+                            pass
+                raise
+            except Exception as e:
+                logger.error(f"Failed to execute CBM tool {actual_tool}: {e}")
+                raise
 
 
 cbm = CBMClient()
