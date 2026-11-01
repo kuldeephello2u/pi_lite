@@ -50,7 +50,8 @@ def test_api_summary_route_live_smoke():
     import urllib.request
     import urllib.error
     
-    url = "http://localhost:8765/api/summary"
+    port = os.environ.get("PI_LITE_DASHBOARD_PORT", "8766")
+    url = f"http://localhost:{port}/api/summary"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Pi-Lite-Test/1.0"})
         with urllib.request.urlopen(req, timeout=2) as response:

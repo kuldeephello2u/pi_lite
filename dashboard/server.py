@@ -381,7 +381,7 @@ class Handler(SimpleHTTPRequestHandler):
                     "logs_dir": str(logs_dir),
                     "current_bridge_log": str(current_log),
                     "substrate_socket": socket_path,
-                    "dashboard_port": 8765
+                    "dashboard_port": self.server.server_address[1]
                 })
                 return
 

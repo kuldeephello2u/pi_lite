@@ -86,8 +86,9 @@ check_health() {
     fi
 
     # 2. Check dashboard readiness API
+    local dashboard_port="${PI_LITE_DASHBOARD_PORT:-8766}"
     local readiness_json
-    if ! readiness_json=$(curl -fsS --max-time 3 http://127.0.0.1:8765/api/topology-readiness 2>/dev/null); then
+    if ! readiness_json=$(curl -fsS --max-time 3 "http://127.0.0.1:${dashboard_port}/api/topology-readiness" 2>/dev/null); then
         return 1
     fi
 
@@ -120,9 +121,10 @@ check_health() {
 echo "🔍 Checking Pi Lite health for root: $ROOT..."
 if check_health; then
     echo "✅ Pi Lite is already running and healthy for this root!"
+    local dashboard_port="${PI_LITE_DASHBOARD_PORT:-8766}"
     echo "========================================="
     echo "PI_LITE_READY=1"
-    echo "DASHBOARD=http://localhost:8765"
+    echo "DASHBOARD=http://localhost:${dashboard_port}"
     echo "ROOT=$ROOT"
     echo "========================================="
     exit 0
@@ -160,9 +162,10 @@ while [[ $(date +%s) -lt $END_TIME ]]; do
 done
 
 if [[ "$IS_READY" -eq 1 ]]; then
+    local dashboard_port="${PI_LITE_DASHBOARD_PORT:-8766}"
     echo "========================================="
     echo "PI_LITE_READY=1"
-    echo "DASHBOARD=http://localhost:8765"
+    echo "DASHBOARD=http://localhost:${dashboard_port}"
     echo "ROOT=$ROOT"
     echo "========================================="
     exit 0

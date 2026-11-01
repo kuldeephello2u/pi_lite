@@ -68,13 +68,14 @@ except Exception as e:
     arch_md = f"Error running architecture check: {e}"
 
 # C. Try fetching dashboard summary details
-dashboard_api = "http://127.0.0.1:8765/api/summary"
+pi_port = os.environ.get("PI_LITE_DASHBOARD_PORT", "8766")
+dashboard_api = f"http://127.0.0.1:{pi_port}/api/summary"
 dashboard_status = "Offline"
 warnings_list = []
 try:
     with urllib.request.urlopen(dashboard_api, timeout=1.5) as resp:
         summary_data = json.loads(resp.read().decode("utf-8"))
-        dashboard_status = "Running (http://localhost:8765)"
+        dashboard_status = f"Running (http://localhost:{pi_port})"
         # Extract general dashboard warnings
         if isinstance(summary_data, dict):
             warnings_list = summary_data.get("warnings", [])

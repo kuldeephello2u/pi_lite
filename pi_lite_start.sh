@@ -140,11 +140,12 @@ if [[ "$PRIME_TOPOLOGY" == "1" ]]; then
     fi
 fi
 
-echo "📊 Starting Telemetry Dashboard..."
-PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" python3 "$PI_LITE_HOME/dashboard/server.py" > "$LOG_DIR/dashboard.log" 2>&1 &
+DASHBOARD_PORT="${PI_LITE_DASHBOARD_PORT:-8766}"
+echo "📊 Starting Telemetry Dashboard on port $DASHBOARD_PORT..."
+PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" python3 "$PI_LITE_HOME/dashboard/server.py" --port "$DASHBOARD_PORT" > "$LOG_DIR/dashboard.log" 2>&1 &
 DASHBOARD_PID=$!
 echo "$DASHBOARD_PID" > "$PROJECT_ROOT/.pi_lite/dashboard.pid"
-echo "✅ Dashboard active at http://localhost:8765"
+echo "✅ Dashboard active at http://localhost:$DASHBOARD_PORT"
 
 echo ""
 echo "🚀 Pi Lite is operational."
@@ -152,7 +153,7 @@ echo "   Pi Lite home: $PI_LITE_HOME"
 echo "   Target root:  $PROJECT_ROOT"
 echo "   Substrate:    PID $SUBSTRATE_PID (Unix Socket: $SOCKET_PATH)"
 echo "   MCP Bridge:   http://localhost:8000/sse | PID $MCP_PID"
-echo "   Dashboard:    http://localhost:8765 | PID $DASHBOARD_PID"
+echo "   Dashboard:    http://localhost:$DASHBOARD_PORT | PID $DASHBOARD_PID"
 echo "   Lock file:    $LOCK_PATH"
 echo ""
 echo "Press Ctrl+C to terminate services started by this script."

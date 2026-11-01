@@ -1883,7 +1883,7 @@ def build_topology_summary() -> dict:
         "age_seconds": age_seconds,
         "cache_hit": True
       },
-      "dashboard": "http://localhost:8765"
+      "dashboard": f"http://localhost:{os.environ.get('PI_LITE_DASHBOARD_PORT', '8766')}"
     }
 
 
