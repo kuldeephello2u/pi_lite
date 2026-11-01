@@ -16,6 +16,7 @@ Design Invariants:
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 import fcntl
 import logging
@@ -24,7 +25,7 @@ from pathlib import Path
 import sqlite3
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Generator, List, Optional, Tuple, Union
 
 logger = logging.getLogger("pi_lite.mcp_server.cbm_sqlite")
 
@@ -113,34 +114,185 @@ class GenerationReaderLease:
     """
     Acquires a cross-process shared read lease on a database generation.
     Prevents retire_generation() from deleting this generation while active readers exist.
+    Guarantees lock-file inode stability by verifying file identity across fstat/stat.
     """
     def __init__(self, db_path: Union[str, Path]):
-        self.lock_file = get_generation_lock_path(db_path)
+        self.db_path = Path(db_path).resolve()
+        self.lock_file = get_generation_lock_path(self.db_path)
         self._fd: Optional[int] = None
 
-    def __enter__(self):
+    def acquire(self) -> bool:
+        """
+        Acquires shared lock with inode stability verification.
+        Validates that the file descriptor opened matches the path stat on disk
+        and has not been unlinked (st_nlink > 0).
+        """
         try:
             self.lock_file.parent.mkdir(parents=True, exist_ok=True)
             self._fd = os.open(str(self.lock_file), os.O_CREAT | os.O_RDWR)
             fcntl.flock(self._fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except (OSError, BlockingIOError) as e:
-            if self._fd is not None:
-                try:
-                    os.close(self._fd)
-                except OSError:
-                    pass
-                self._fd = None
-            logger.debug("Could not acquire reader lease on %s: %s", self.lock_file, e)
-        return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
+            # Inode stability verification:
+            # Confirm that the opened fd matches the current disk entry and was not unlinked
+            st_fd = os.fstat(self._fd)
+            try:
+                st_path = os.stat(str(self.lock_file))
+                if st_fd.st_ino != st_path.st_ino or st_fd.st_nlink == 0:
+                    self.release()
+                    return False
+            except OSError:
+                self.release()
+                return False
+
+            return True
+        except (OSError, BlockingIOError) as e:
+            self.release()
+            logger.debug("Could not acquire reader lease on %s: %s", self.lock_file, e)
+            return False
+
+    def release(self):
+        """Releases the shared lock and closes the lockfile descriptor."""
         if self._fd is not None:
             try:
                 fcntl.flock(self._fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
                 os.close(self._fd)
             except OSError:
                 pass
             self._fd = None
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.release()
+
+
+@contextmanager
+def open_generation_read_session(
+    canonical_pointer_path: Union[str, Path],
+    max_retries: int = 10,
+    retry_delay_sec: float = 0.01,
+    busy_timeout_ms: int = 5000,
+    pause_hook: Optional[Callable[[Path], None]] = None,
+) -> Generator[Tuple[sqlite3.Connection, Path], None, None]:
+    """
+    Executes a read session against a canonical database generation pointer
+    using the verified double-checked lease acquisition protocol.
+
+    Protocol Flow:
+    Resolve canonical pointer
+            ↓
+    Acquire shared lease on that generation
+            ↓
+    Recheck canonical pointer
+            ↓
+    Does it still point to the same generation?
+          /   \
+        Yes    No
+         ↓      ↓
+    Open DB   Release lease
+         ↓      Retry
+    Execute
+         ↓
+    Close connection
+         ↓
+    Release lease
+    """
+    canon_p = Path(canonical_pointer_path).absolute()
+
+    if not canon_p.exists() and not canon_p.is_symlink():
+        raise DatabaseNotFoundError(f"CBM database not found at {canon_p}")
+
+    last_err: Optional[Exception] = None
+
+    for attempt in range(max_retries):
+        # 1. Resolve canonical pointer
+        try:
+            resolved_gen = canon_p.resolve()
+        except OSError as e:
+            last_err = e
+            time.sleep(retry_delay_sec)
+            continue
+
+        if not resolved_gen.exists():
+            if attempt == max_retries - 1:
+                raise DatabaseNotFoundError(f"CBM database generation not found at {resolved_gen}")
+            time.sleep(retry_delay_sec)
+            continue
+
+        # 2. Concurrency testing pause hook (deliberate pause point)
+        if pause_hook is not None:
+            pause_hook(resolved_gen)
+
+        # 3. Acquire shared lease on that generation
+        lease = GenerationReaderLease(resolved_gen)
+        if not lease.acquire():
+            time.sleep(retry_delay_sec)
+            continue
+
+        try:
+            # 4. Recheck canonical pointer
+            try:
+                rechecked_gen = canon_p.resolve()
+            except OSError:
+                rechecked_gen = None
+
+            # Does it still point to the same generation AND does the database still exist?
+            if rechecked_gen != resolved_gen or not resolved_gen.exists():
+                logger.info(
+                    "Generation switch/retirement detected during lease acquisition on attempt %d: "
+                    "resolved=%s, rechecked=%s. Retrying on active generation.",
+                    attempt + 1, resolved_gen, rechecked_gen
+                )
+                continue  # finally: block will release lease and loop will retry
+
+            # 5. Open DB connection
+            try:
+                conn = sqlite3.connect(
+                    f"file:{os.path.abspath(resolved_gen)}?mode=ro",
+                    uri=True,
+                    timeout=busy_timeout_ms / 1000.0,
+                    isolation_level=None,
+                    check_same_thread=False,
+                )
+                conn.execute("PRAGMA query_only = ON;")
+                conn.execute(f"PRAGMA busy_timeout = {busy_timeout_ms};")
+            except sqlite3.OperationalError as e:
+                err_msg = str(e).lower()
+                if "busy" in err_msg or "locked" in err_msg:
+                    raise DatabaseBusyError(f"Database busy at {resolved_gen}: {e}") from e
+                if "unable to open" in err_msg or "no such file" in err_msg:
+                    raise DatabaseNotFoundError(f"Cannot open database at {resolved_gen}: {e}") from e
+                raise CBMDatabaseError(f"SQLite operational error connecting to {resolved_gen}: {e}") from e
+            except sqlite3.DatabaseError as e:
+                err_msg = str(e).lower()
+                if "corrupt" in err_msg or "not a database" in err_msg:
+                    raise DatabaseCorruptError(f"Database corrupted at {resolved_gen}: {e}") from e
+                raise CBMDatabaseError(f"SQLite database error at {resolved_gen}: {e}") from e
+
+            try:
+                # 6. Execute (yield connection and resolved generation path to caller)
+                yield conn, resolved_gen
+                return
+            finally:
+                # 7. Close connection BEFORE releasing lease
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        finally:
+            # 8. Release lease
+            lease.release()
+
+        time.sleep(retry_delay_sec)
+
+    raise CBMDatabaseError(
+        f"Failed to acquire stable generation read lease on {canon_p} after {max_retries} attempts. Last error: {last_err}"
+    )
 
 
 def prepare_generation_path(base_path: Union[str, Path], generation_id: str) -> Path:
@@ -258,11 +410,9 @@ def retire_generation(old_gen_path: Union[str, Path], remove_files: bool = True)
         try:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
-            if lock_file.exists():
-                try:
-                    lock_file.unlink()
-                except OSError:
-                    pass
+            # Inode stability invariant: Do NOT unlink lock_file.
+            # Leaving the 0-byte lock file ensures that concurrent or future readers
+            # do not experience split-brain inode allocation for the same generation.
         except OSError:
             pass
 
@@ -353,9 +503,15 @@ class SQLiteReadAdapter:
     Dedicated, read-only direct SQLite adapter for Codebase Memory graph queries.
     """
 
-    def __init__(self, max_workers: int = 4, busy_timeout_ms: int = 5000):
+    def __init__(
+        self,
+        max_workers: int = 4,
+        busy_timeout_ms: int = 5000,
+        pause_hook: Optional[Callable[[Path], None]] = None,
+    ):
         self.max_workers = max(1, int(max_workers))
         self.busy_timeout_ms = max(500, int(busy_timeout_ms))
+        self.pause_hook = pause_hook
         self._executor = ThreadPoolExecutor(
             max_workers=self.max_workers,
             thread_name_prefix="cbm_sqlite_worker",
@@ -587,8 +743,11 @@ class SQLiteReadAdapter:
 
     def _validate_schema_sync(self, db_path: str, expected_workspace: str, expected_project: str) -> Dict[str, Any]:
         """Synchronous implementation of database and schema validation."""
-        conn = self._open_connection(db_path)
-        try:
+        with open_generation_read_session(
+            db_path,
+            busy_timeout_ms=self.busy_timeout_ms,
+            pause_hook=self.pause_hook,
+        ) as (conn, active_path):
             cursor = conn.cursor()
 
             # 1. Query PRAGMA schema_version directly on SQLite connection (detects uncheckpointed WAL DDL)
@@ -601,13 +760,13 @@ class SQLiteReadAdapter:
             cached = self._schema_cache.get(cache_key)
             if cached and cached.schema_version == curr_schema_ver:
                 try:
-                    st = os.stat(db_path)
+                    st = os.stat(str(active_path))
                     if cached.inode == st.st_ino:
                         return {
                             "valid": True,
                             "project": cached.project,
                             "root_path": cached.root_path,
-                            "db_path": cached.db_path,
+                            "db_path": str(active_path),
                             "schema_version": curr_schema_ver,
                             "cached": True,
                         }
@@ -661,11 +820,9 @@ class SQLiteReadAdapter:
                 "valid": True,
                 "project": db_proj_name,
                 "root_path": db_root_path,
-                "db_path": db_path,
+                "db_path": str(active_path),
                 "schema_version": curr_schema_ver,
             }
-        finally:
-            conn.close()
 
     async def validate_schema(self, db_path: str, expected_workspace: str, expected_project: str) -> Dict[str, Any]:
         """
@@ -709,8 +866,11 @@ class SQLiteReadAdapter:
         Synchronously executes symbol inspection and outgoing calls for a file.
         Matches exact repository-relative path and clean_raw.
         """
-        conn = self._open_connection(db_path)
-        try:
+        with open_generation_read_session(
+            db_path,
+            busy_timeout_ms=self.busy_timeout_ms,
+            pause_hook=self.pause_hook,
+        ) as (conn, active_path):
             cursor = conn.cursor()
             cursor.execute("BEGIN DEFERRED;")
             try:
@@ -780,8 +940,6 @@ class SQLiteReadAdapter:
                 }
             finally:
                 cursor.execute("COMMIT;")
-        finally:
-            conn.close()
 
     async def inspect_file(
         self,
@@ -813,8 +971,11 @@ class SQLiteReadAdapter:
         Synchronously fetches inbound external callers and internal definitions/calls
         within a single consistent snapshot.
         """
-        conn = self._open_connection(db_path)
-        try:
+        with open_generation_read_session(
+            db_path,
+            busy_timeout_ms=self.busy_timeout_ms,
+            pause_hook=self.pause_hook,
+        ) as (conn, active_path):
             cursor = conn.cursor()
             cursor.execute("BEGIN DEFERRED;")
             try:
@@ -865,8 +1026,6 @@ class SQLiteReadAdapter:
                 return ext_rows, int_rows, is_truncated
             finally:
                 cursor.execute("COMMIT;")
-        finally:
-            conn.close()
 
     async def get_dependencies(
         self,

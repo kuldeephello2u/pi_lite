@@ -29,6 +29,8 @@ from mcp_server.cbm_sqlite import (
     DatabaseBusyError,
     CBMDatabaseError,
     GenerationReaderLease,
+    get_generation_lock_path,
+    open_generation_read_session,
     verify_wal_checkpoint_complete,
     prepare_generation_path,
     switch_generation,
@@ -214,6 +216,171 @@ def test_cross_process_generation_retirement(tmp_path):
     finally:
         if proc.poll() is None:
             proc.kill()
+
+
+# ==============================================================================
+# Gate 2.B: Reader Lease Acquisition Race During Generation Switching (Multi-Process)
+# ==============================================================================
+
+def test_reader_lease_acquisition_race_during_generation_switch(tmp_path):
+    """
+    CRITICAL CONCURRENCY INVARIANT (Final Gate):
+    Tests the reader lease acquisition race during generation switching.
+
+    Scenario:
+    1. Reader resolves canonical pointer to Gen 1.
+    2. Reader is deliberately paused before acquiring its shared lease.
+    3. Concurrently, main process switches canonical pointer to Gen 2 and retires Gen 1.
+    4. Gen 1 database is unlinked from disk, while its lockfile inode remains stable.
+    5. Reader unpauses: attempts lease acquisition, rechecks canonical pointer,
+       detects generation switch/retirement, safely releases lease, and retries.
+    6. Reader successfully resolves and reads Gen 2 without failing or reading retired Gen 1.
+    7. Verifies lock-file inode remained stable throughout.
+    """
+    base_dir = tmp_path / "race_test"
+    base_dir.mkdir()
+    canon_ptr = base_dir / "canonical.db"
+
+    gen1_db = prepare_generation_path(canon_ptr, "1")
+    gen2_db = prepare_generation_path(canon_ptr, "2")
+    _init_test_db(gen1_db, "race-proj", "Gen1Symbol")
+    _init_test_db(gen2_db, "race-proj", "Gen2Symbol")
+    switch_generation(canon_ptr, gen1_db)
+    assert canon_ptr.resolve() == gen1_db.resolve()
+
+    # Pre-create Gen 1 lock file and capture its inode
+    gen1_lock = get_generation_lock_path(gen1_db)
+    gen1_lock.touch()
+    gen1_lock_ino = gen1_lock.stat().st_ino
+
+    # Spawn child OS process that runs open_generation_read_session with deliberate pause hook
+    child_script = (
+        "import sys, json\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, '/home/kuldeep/Desktop/code/pi_lite')\n"
+        "from mcp_server.cbm_sqlite import open_generation_read_session\n"
+        "\n"
+        "paused_once = False\n"
+        "def pause_hook(resolved_path):\n"
+        "    global paused_once\n"
+        "    if not paused_once:\n"
+        "        paused_once = True\n"
+        "        sys.stdout.write(f'RESOLVED:{resolved_path}\\n')\n"
+        "        sys.stdout.flush()\n"
+        "        # Wait for main process to switch and retire Gen 1\n"
+        "        line = sys.stdin.readline()\n"
+        "        if 'RESUME' not in line:\n"
+        "            sys.exit(1)\n"
+        "\n"
+        "try:\n"
+        f"    with open_generation_read_session('{canon_ptr}', pause_hook=pause_hook) as (conn, active_path):\n"
+        "        cursor = conn.cursor()\n"
+        "        cursor.execute(\"SELECT name FROM nodes WHERE project = 'race-proj' LIMIT 1\")\n"
+        "        row = cursor.fetchone()\n"
+        "        val = row[0] if row else 'NONE'\n"
+        "        sys.stdout.write(f'SUCCESS:{val}:{active_path}\\n')\n"
+        "        sys.stdout.flush()\n"
+        "except Exception as e:\n"
+        "    sys.stderr.write(f'ERROR:{e}\\n')\n"
+        "    sys.stderr.flush()\n"
+        "    sys.exit(2)\n"
+    )
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", child_script],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    try:
+        # Step 1: Wait for child process to resolve pointer to Gen 1 and pause BEFORE acquiring lease
+        line = proc.stdout.readline()
+        assert "RESOLVED:" in line
+        assert str(gen1_db) in line
+
+        # Step 2: Main process switches canonical pointer to Gen 2
+        switch_generation(canon_ptr, gen2_db)
+        assert canon_ptr.resolve() == gen2_db.resolve()
+
+        # Step 3: Main process retires Gen 1 while child is paused before lease acquisition
+        retired = retire_generation(gen1_db)
+        # Because child has not acquired lease on Gen 1 yet, retirement succeeds immediately
+        assert retired is True
+        assert not gen1_db.exists(), "Gen 1 DB must be deleted"
+
+        # Step 4: Verify Gen 1 lock-file inode remains stable and was NOT unlinked
+        assert gen1_lock.exists(), "Gen 1 lock file must NOT be unlinked to preserve inode stability"
+        assert gen1_lock.stat().st_ino == gen1_lock_ino, "Lock file inode must remain identical"
+
+        # Step 5: Resume child process
+        proc.stdin.write("RESUME\n")
+        proc.stdin.flush()
+
+        # Step 6: Child unpauses, rechecks canonical pointer, retries, and successfully reads Gen 2
+        result_line = proc.stdout.readline()
+        assert "SUCCESS:Gen2Symbol" in result_line
+        assert str(gen2_db) in result_line
+
+        proc.wait(timeout=5.0)
+        assert proc.returncode == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
+@pytest.mark.asyncio
+async def test_adapter_reader_lease_race_during_generation_switch(tmp_path):
+    """
+    Verifies that SQLiteReadAdapter automatically detects generation switches
+    and retries transparently via open_generation_read_session.
+    """
+    base_dir = tmp_path / "adapter_race"
+    base_dir.mkdir()
+    canon_ptr = base_dir / "canonical.db"
+
+    gen1_db = prepare_generation_path(canon_ptr, "1")
+    gen2_db = prepare_generation_path(canon_ptr, "2")
+    _init_test_db(gen1_db, "adapt-race", "Gen1Symbol")
+    _init_test_db(gen2_db, "adapt-race", "Gen2Symbol")
+    switch_generation(canon_ptr, gen1_db)
+
+    paused_event = threading.Event()
+    resume_event = threading.Event()
+    pause_called = [0]
+
+    def pause_hook(resolved_path):
+        if pause_called[0] == 0:
+            pause_called[0] += 1
+            paused_event.set()
+            resume_event.wait(timeout=5.0)
+
+    adapter = SQLiteReadAdapter(max_workers=2, pause_hook=pause_hook)
+
+    async def read_worker():
+        return await adapter.inspect_file(str(canon_ptr), "adapt-race", "main.py", "main.py")
+
+    read_task = asyncio.create_task(read_worker())
+
+    # Wait for read worker to resolve Gen 1 and trigger pause hook
+    await asyncio.to_thread(paused_event.wait, 5.0)
+    assert paused_event.is_set()
+
+    # Switch generation and retire Gen 1
+    switch_generation(canon_ptr, gen2_db)
+    retired = retire_generation(gen1_db)
+    assert retired is True
+    assert not gen1_db.exists()
+
+    # Resume reader
+    resume_event.set()
+
+    # Reader must succeed and return Gen 2 symbol
+    res = await read_task
+    adapter.close()
+
+    assert any("Gen2Symbol" in s for s in res["symbols"])
 
 
 # ==============================================================================

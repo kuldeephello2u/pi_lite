@@ -227,7 +227,7 @@ async def test_soak_20_indexing_cycles_and_100_concurrent_reads(tmp_path):
         w_conn = sqlite3.connect(str(db_file), timeout=5.0)
         w_conn.execute("PRAGMA journal_mode=WAL;")
         idx = 100
-        while not stop_writer.is_set() and writer_cycles[0] < 20:
+        while not stop_writer.is_set():
             idx += 1
             w_conn.execute("BEGIN IMMEDIATE;")
             w_conn.execute("INSERT INTO nodes VALUES (?, 'soak-proj', 'Function', ?, ?, 'module.py');",
@@ -247,7 +247,7 @@ async def test_soak_20_indexing_cycles_and_100_concurrent_reads(tmp_path):
 
     try:
         results = []
-        while writer_cycles[0] < 20 and len(results) < 150:
+        while len(results) < 100 or writer_cycles[0] < 20:
             batch = [adapter.inspect_file(str(db_file), "soak-proj", "module.py", "module.py", limit_calls=50) for _ in range(10)]
             batch_res = await asyncio.gather(*batch)
             results.extend(batch_res)
