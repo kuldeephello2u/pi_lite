@@ -21,7 +21,9 @@ import logging
 import os
 from pathlib import Path
 import sqlite3
-from typing import Any, Dict, List, Optional, Tuple
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 logger = logging.getLogger("pi_lite.mcp_server.cbm_sqlite")
 
@@ -67,6 +69,49 @@ class DatabaseCorruptError(CBMDatabaseError):
     pass
 
 
+def safe_replace_database(new_db_path: Union[str, Path], target_db_path: Union[str, Path]) -> None:
+    """
+    Safely replaces an existing SQLite database (including WAL sidecars)
+    with a newly generated database.
+
+    Invariants:
+    1. If source database has uncheckpointed WAL frames, checkpoints and truncates it.
+    2. Atomically replaces main database file via os.replace.
+    3. Cleans up any existing stale -wal and -shm sidecars belonging to target_db
+       so SQLite cannot attach obsolete WAL frames from the previous generation.
+    """
+    new_p = Path(new_db_path).resolve()
+    target_p = Path(target_db_path).resolve()
+
+    if not new_p.exists():
+        raise FileNotFoundError(f"Source database file does not exist: {new_p}")
+
+    # 1. Ensure source database is fully checkpointed and self-contained
+    new_wal = Path(str(new_p) + "-wal")
+    if new_wal.exists() and new_wal.stat().st_size > 0:
+        try:
+            conn = sqlite3.connect(str(new_p))
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            conn.close()
+        except Exception as e:
+            logger.warning("Checkpointing source database %s before replace encountered: %s", new_p, e)
+
+    # 2. Identify target sidecars to clean up
+    target_wal = Path(str(target_p) + "-wal")
+    target_shm = Path(str(target_p) + "-shm")
+
+    # 3. Atomically replace main file
+    os.replace(str(new_p), str(target_p))
+
+    # 4. Remove stale target sidecars if they exist
+    for sidecar in (target_wal, target_shm):
+        if sidecar.exists():
+            try:
+                sidecar.unlink()
+            except OSError as e:
+                logger.warning("Could not unlink stale WAL sidecar %s: %s", sidecar, e)
+
+
 class SQLiteReadAdapter:
     """
     Dedicated, read-only direct SQLite adapter for Codebase Memory graph queries.
@@ -82,12 +127,128 @@ class SQLiteReadAdapter:
         self._closed = False
         self._schema_cache: dict[tuple[str, str, str], _SchemaCacheEntry] = {}
 
+        # Concurrency & Queueing Observability Telemetry
+        self._active_workers = 0
+        self._pending_jobs = 0
+        self._metrics_lock = threading.Lock()
+        self._total_requests = 0
+        self._max_pending_jobs = 0
+        self._max_active_workers = 0
+        self._latencies: list[dict[str, float]] = []
+
     def close(self):
         """Shuts down the thread pool executor."""
         if not self._closed:
             self._closed = True
             self._schema_cache.clear()
             self._executor.shutdown(wait=False)
+
+    async def _run_in_executor_instrumented(self, func, *args) -> Any:
+        """
+        Dispatches synchronous SQLite call to the thread pool with full telemetry:
+        distinguishing queue-wait latency, worker execution latency, and queue depth.
+        """
+        loop = asyncio.get_running_loop()
+        t_enqueued = time.perf_counter()
+        with self._metrics_lock:
+            self._pending_jobs += 1
+            if self._pending_jobs > self._max_pending_jobs:
+                self._max_pending_jobs = self._pending_jobs
+
+        def _worker():
+            t_start_exec = time.perf_counter()
+            q_wait = (t_start_exec - t_enqueued) * 1000.0
+            with self._metrics_lock:
+                self._pending_jobs -= 1
+                self._active_workers += 1
+                if self._active_workers > self._max_active_workers:
+                    self._max_active_workers = self._active_workers
+            try:
+                result = func(*args)
+                exec_time = (time.perf_counter() - t_start_exec) * 1000.0
+                return result, q_wait, exec_time
+            finally:
+                with self._metrics_lock:
+                    self._active_workers -= 1
+
+        res, q_wait_ms, exec_ms = await loop.run_in_executor(self._executor, _worker)
+        total_ms = (time.perf_counter() - t_enqueued) * 1000.0
+
+        with self._metrics_lock:
+            self._total_requests += 1
+            self._latencies.append({
+                "queue_wait_ms": q_wait_ms,
+                "exec_ms": exec_ms,
+                "total_ms": total_ms,
+            })
+            if len(self._latencies) > 5000:
+                self._latencies = self._latencies[-2500:]
+
+        return res
+
+    def get_telemetry_snapshot(self) -> Dict[str, Any]:
+        """
+        Returns structured telemetry snapshot distinguishing:
+        - active worker count
+        - pending executor jobs
+        - peak queue depth and worker saturation
+        - queue-wait latency percentiles
+        - pure SQLite execution latency percentiles
+        - total request latency percentiles
+        """
+        with self._metrics_lock:
+            active = self._active_workers
+            pending = self._pending_jobs
+            max_pending = self._max_pending_jobs
+            max_active = self._max_active_workers
+            total_reqs = self._total_requests
+
+            if not self._latencies:
+                return {
+                    "active_workers": active,
+                    "pending_jobs": pending,
+                    "max_active_workers": max_active,
+                    "max_pending_jobs": max_pending,
+                    "max_workers": self.max_workers,
+                    "total_requests": total_reqs,
+                    "queue_wait_ms": {"p50": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0, "avg": 0.0},
+                    "exec_ms": {"p50": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0, "avg": 0.0},
+                    "total_ms": {"p50": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0, "avg": 0.0},
+                }
+
+            q_waits = sorted(m["queue_wait_ms"] for m in self._latencies)
+            execs = sorted(m["exec_ms"] for m in self._latencies)
+            totals = sorted(m["total_ms"] for m in self._latencies)
+            n = len(q_waits)
+
+            def calc_stats(arr: list[float]) -> dict[str, float]:
+                return {
+                    "p50": round(arr[int(n * 0.50)], 2),
+                    "p95": round(arr[int(n * 0.95)], 2),
+                    "p99": round(arr[int(n * 0.99)], 2),
+                    "max": round(arr[-1], 2),
+                    "avg": round(sum(arr) / n, 2),
+                }
+
+            return {
+                "active_workers": active,
+                "pending_jobs": pending,
+                "max_active_workers": max_active,
+                "max_pending_jobs": max_pending,
+                "max_workers": self.max_workers,
+                "total_requests": total_reqs,
+                "queue_wait_ms": calc_stats(q_waits),
+                "exec_ms": calc_stats(execs),
+                "total_ms": calc_stats(totals),
+            }
+
+    def reset_telemetry(self):
+        """Resets telemetry latency records and high-water marks."""
+        with self._metrics_lock:
+            self._max_pending_jobs = 0
+            self._max_active_workers = 0
+            self._total_requests = 0
+            self._latencies.clear()
 
     def _open_connection(self, db_path: str) -> sqlite3.Connection:
         """
@@ -209,9 +370,7 @@ class SQLiteReadAdapter:
         Invalidates cached contract if database file identity (inode, mtime, size)
         or SQLite connection schema_version changes.
         """
-        loop = asyncio.get_running_loop()
-        res = await loop.run_in_executor(
-            self._executor,
+        res = await self._run_in_executor_instrumented(
             self._validate_schema_sync,
             db_path,
             expected_workspace,
@@ -330,9 +489,7 @@ class SQLiteReadAdapter:
         limit_calls: int = 50,
     ) -> Dict[str, Any]:
         """Inspects file symbols and outgoing calls via direct read-only SQLite."""
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            self._executor,
+        return await self._run_in_executor_instrumented(
             self._inspect_file_sync,
             db_path,
             project,
@@ -417,9 +574,7 @@ class SQLiteReadAdapter:
         limit: Optional[int] = None,
     ) -> Tuple[List[Tuple[str, str, str, str]], List[Tuple[str, str, str, str]], bool]:
         """Fetches both inbound and internal dependencies off the asyncio event loop."""
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            self._executor,
+        return await self._run_in_executor_instrumented(
             self._get_dependencies_sync,
             db_path,
             project,
