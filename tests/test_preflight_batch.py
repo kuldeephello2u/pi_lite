@@ -204,3 +204,28 @@ async def test_tool_registry_exposes_preflight_batch():
     tools = await mcp.list_tools()
     tool_names = [t.name for t in tools]
     assert "preflight_batch" in tool_names
+
+@pytest.mark.asyncio
+async def test_preflight_batch_with_file_paths_alias():
+    with patch("mcp_server.server.os.path.exists", return_value=True), \
+         patch("mcp_server.server.os.path.isfile", return_value=True), \
+         patch("mcp_server.server.analyze_impact", new_callable=AsyncMock) as mock_impact, \
+         patch("mcp_server.server.trace_dependencies", new_callable=AsyncMock) as mock_deps, \
+         patch("mcp_server.verification_plan.generate_verification_plan", new_callable=AsyncMock) as mock_vplan:
+
+        mock_impact.return_value = json.dumps({"data": {"file": "mod.py", "aggregate_risk_score": 0.05, "impacted_nodes": [], "per_symbol_summary": {}}})
+        mock_deps.return_value = json.dumps({"data": {"file": "mod.py", "symbols_analyzed": [], "per_symbol_dependency_traces": {}, "union_dependencies": []}})
+        mock_vplan.return_value = {"automated_checks": [], "manual_checks": [], "detected_categories": []}
+
+        res_str = await preflight_batch(
+            objective="test file_paths alias",
+            file_paths=["mod.py"],
+            workspace="/app",
+            include_verification_plan=True
+        )
+
+        res = json.loads(res_str)
+        assert res["summary"] == "Preflight batch completed for 1 targets."
+        data = res["data"]
+        assert len(data["targets"]) == 1
+        assert data["targets"][0]["path"] == "mod.py"

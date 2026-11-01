@@ -365,6 +365,26 @@ class Handler(SimpleHTTPRequestHandler):
                 send_json(self, payload)
                 return
 
+            if parsed.path == "/api/diagnostics":
+                active_repo = get_active_repo_root()
+                data_dir = ROOT / ".pi_lite"
+                reports_dir = data_dir / "reports"
+                logs_dir = data_dir / "logs"
+                current_log = logs_dir / "current" / "mcp_bridge.log"
+                socket_path = "/tmp/pi_lite_xray.sock"
+                
+                send_json(self, {
+                    "workspace_root": str(active_repo),
+                    "pi_lite_root": str(ROOT),
+                    "data_dir": str(data_dir),
+                    "reports_dir": str(reports_dir),
+                    "logs_dir": str(logs_dir),
+                    "current_bridge_log": str(current_log),
+                    "substrate_socket": socket_path,
+                    "dashboard_port": self.server.server_address[1]
+                })
+                return
+
             if parsed.path == "/":
                 self.path = "/index.html"
 
@@ -450,7 +470,13 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    host = "127.0.0.1"
-    port = 8765
+    import argparse
+    parser = argparse.ArgumentParser(description="Pi Lite Telemetry Dashboard Server")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PI_LITE_DASHBOARD_PORT") or os.environ.get("PORT") or 8766), help="Port to bind (default: 8766)")
+    parser.add_argument("--host", type=str, default=os.environ.get("PI_LITE_DASHBOARD_HOST", "127.0.0.1"), help="Host interface (default: 127.0.0.1)")
+    args = parser.parse_args()
+
+    host = args.host
+    port = args.port
     print(f"Pi Lite dashboard running at http://{host}:{port}")
     ThreadingHTTPServer((host, port), Handler).serve_forever()

@@ -29,10 +29,12 @@ echo "Rebooting Pi Lite Python bridge/dashboard only."
 echo "Pi Lite home: $PI_LITE_HOME"
 echo "Target root:  $PROJECT_ROOT"
 
+DASHBOARD_PORT="${PI_LITE_DASHBOARD_PORT:-8766}"
+
 pkill -f "mcp_server.server" 2>/dev/null || true
 pkill -f "mcp_server/server.py" 2>/dev/null || true
 pkill -f "dashboard/server.py" 2>/dev/null || true
-fuser -k 8000/tcp 8765/tcp 2>/dev/null || true
+fuser -k 8000/tcp "${DASHBOARD_PORT}/tcp" 2>/dev/null || true
 sleep 1
 
 if command -v setsid >/dev/null 2>&1; then
@@ -40,7 +42,7 @@ if command -v setsid >/dev/null 2>&1; then
   MCP_PID=$!
   disown $MCP_PID || true
 
-  setsid env PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" python3 "$PI_LITE_HOME/dashboard/server.py" > "$LOG_DIR/dashboard.log" 2>&1 &
+  setsid env PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" python3 "$PI_LITE_HOME/dashboard/server.py" --port "$DASHBOARD_PORT" > "$LOG_DIR/dashboard.log" 2>&1 &
   DASHBOARD_PID=$!
   disown $DASHBOARD_PID || true
 else
@@ -48,13 +50,13 @@ else
   MCP_PID=$!
   disown $MCP_PID || true
 
-  nohup env PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" python3 "$PI_LITE_HOME/dashboard/server.py" > "$LOG_DIR/dashboard.log" 2>&1 &
+  nohup env PI_LITE_ROOT="$PROJECT_ROOT" PYTHONPATH="$PI_LITE_HOME" python3 "$PI_LITE_HOME/dashboard/server.py" --port "$DASHBOARD_PORT" > "$LOG_DIR/dashboard.log" 2>&1 &
   DASHBOARD_PID=$!
   disown $DASHBOARD_PID || true
 fi
 
 echo "MCP Bridge restarted on port 8000 (PID: $MCP_PID)"
-echo "Dashboard restarted at http://127.0.0.1:8765 (PID: $DASHBOARD_PID)"
+echo "Dashboard restarted at http://127.0.0.1:${DASHBOARD_PORT} (PID: $DASHBOARD_PID)"
 echo "Rust substrate was not stopped."
 
 

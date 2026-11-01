@@ -169,19 +169,19 @@ The following concerns remain outside the core product path:
 
 ```text
 Target codebase
-  -> Rust parsers/indexers/topology scanner
-  -> Rust graph and topology caches
-  -> Unix socket RPC
-  -> Python MCP bridge
+  -> Codebase Memory MCP (CBM) indexer (C-compiled binary)
+  -> openCypher graph database
+  -> CLI Execution / Subprocess Wrapper
+  -> Python MCP bridge (Prediction & Governance Engine)
   -> Structured advisory envelopes
   -> Antigravity IDE
 ```
 
-### `rust_core/`
-High-performance graph engine and deterministic query substrate. Owns parsing, indexing, snapshots, graph traversal, impact analysis, topology extraction, schema extraction, client/server route linking, topology cache stats, trace lookup, and DirectSocket RPC.
+### `codebase-memory-mcp` (External Binary)
+High-performance C-compiled graph engine based on Tree-Sitter. Auto-downloaded on startup. Owns parsing, indexing, and executing openCypher queries over the codebase graph.
 
 ### `mcp_server/`
-Thin Python edge layer. Exposes MCP tools, formats responses, forwards calls to Rust, and offers bridge recovery helpers. It must not own production topology analysis.
+Python orchestration layer. Executes queries against the CBM binary, evaluates predictive governance (FPS regressions, blast radius checks), and exposes the final structured MCP tools to the AI agent.
 
 ### `vscode_extension/`
 Advisory IDE integration surface for diagnostics, dashboards, and live X-ray signals. Antigravity remains the intended reasoning/editing agent.

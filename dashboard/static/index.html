@@ -353,6 +353,7 @@
       </select>
       <button class="btn warn" onclick="rebootBridge()">REBOOT BRIDGE</button>
       <a href="/api/export" class="btn primary">EXPORT BUNDLE</a>
+      <button class="btn primary" onclick="showDiagnostics()" style="background: var(--muted); color: var(--bg); border: none;">DIAGNOSTICS</button>
       <div id="updated">Syncing...</div>
     </div>
   </header>
@@ -727,6 +728,20 @@
       $('updated').textContent = 'Reboot requested...';
       try { const res = await fetch('/api/reboot', { method: 'POST' }); const payload = await res.json().catch(() => ({})); if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`); $('updated').textContent = 'Bridge reboot requested'; setTimeout(load, 5000); }
       catch (e) { $('warnings').innerHTML = `<div class="warning">Bridge reboot failed: ${e.message}</div>`; }
+    }
+
+    async function showDiagnostics() {
+      try {
+        const res = await fetch('/api/diagnostics');
+        const payload = await res.json();
+        let msg = "Pi Lite Diagnostics Paths:\n\n";
+        for (const [k, v] of Object.entries(payload)) {
+          msg += `${k}: ${v}\n`;
+        }
+        alert(msg);
+      } catch (e) {
+        alert('Failed to load diagnostics: ' + e.message);
+      }
     }
 
     function normalize(data) { return { status: data.reports?.status || {}, benchmark: data.reports?.benchmark || {}, verification: data.reports?.verification || {}, tools: data.filtered_tool_usage?.tools || data.tool_usage?.tools || [], recent: data.filtered_recent || data.recent || [], warnings: data.warnings || [] }; }

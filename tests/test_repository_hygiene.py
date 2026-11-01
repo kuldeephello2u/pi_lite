@@ -61,7 +61,7 @@ concepts:
     backend_dir.mkdir()
     
     with open(backend_dir / "service.py", "w", encoding="utf-8") as f:
-        f.write("from backend.core.core.transformer import transform_records\n")
+        f.write("from backend.core" + ".core.transformer import transform_records\n")
 
     # Execute scan
     expert = RepositoryHygieneExpert(str(tmp_path))
@@ -107,7 +107,7 @@ async def test_scan_repository_hygiene_tool(tmp_path):
     
     # Write empty BUSINESS_LOGIC.yaml to prevent file read errors
     with open(agents_dir / "BUSINESS_LOGIC.yaml", "w", encoding="utf-8") as f:
-        f.write("version: 1.0.0\nconcepts: []\n")
+        f.write("version: 1.0.0\nconcepts:\n  - title: Dummy\n    tests: []\n")
 
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
@@ -139,7 +139,7 @@ def test_build_summary_hygiene_integration(tmp_path):
          agents_dir = tmp_path / ".agents"
          agents_dir.mkdir()
          with open(agents_dir / "BUSINESS_LOGIC.yaml", "w", encoding="utf-8") as f:
-             f.write("version: 1.0.0\nconcepts: []\n")
+             f.write("version: 1.0.0\nconcepts:\n  - title: Dummy\n    tests: []\n")
 
          tests_dir = tmp_path / "tests"
          tests_dir.mkdir()

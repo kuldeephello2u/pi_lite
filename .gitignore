@@ -88,3 +88,4 @@ probe_results.txt
 bug_report.txt
 pi_lite_data/
 rust_core/pi_lite_data/
+dummy_ws/

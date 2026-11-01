@@ -39,7 +39,8 @@ def test_endpoint(url: str, is_json: bool = False) -> tuple[bool, str, any]:
 def main():
     print(f"{BOLD}=== Pi-Lite Dashboard Smoke Test & Verification ==={RESET}\n")
 
-    base_url = "http://localhost:8765"
+    port = os.environ.get("PI_LITE_DASHBOARD_PORT", "8766")
+    base_url = f"http://localhost:{port}"
     print(f"Target Server: {base_url}\n")
 
     # 1. Verify Connectivity

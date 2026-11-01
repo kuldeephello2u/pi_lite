@@ -21,8 +21,48 @@ from mcp_server.rpc_client import RpcClient
 from mcp_server.path_translator import PathTranslator
 from mcp_server.polling_verifier import PollingVerifier
 from mcp_server.open_api_checker import compare_openapi_schemas, get_generated_openapi, get_online_openapi
-from mcp_server.rule_expert import RuleExpert, DEFAULT_RULES
+
 from mcp_server.skill_sync_expert import SkillSyncExpert
+
+from mcp_server.cbm_client import CBMClient
+from mcp_server.intelligence.prediction import predict_guidance
+from mcp_server.telemetry_events import TestsRunEvent
+from mcp_server.working_tree_overlay import WorkingTreeOverlay
+
+cbm = CBMClient()
+
+def get_affected_business_concepts(root: str, file_paths: list[str]) -> list[dict]:
+    """Uses the Rust pi_rust_tools binary to find which business concepts map to the given files."""
+    import subprocess
+    import json
+    if not file_paths: return []
+    scanner_bin = Path(__file__).resolve().parents[1] / "pi_rust_tools" / "target" / "release" / "pi_rust_tools"
+    if not scanner_bin.exists(): return []
+    try:
+        res = subprocess.run([str(scanner_bin), "scan-business-logic", "--target", root], capture_output=True, text=True)
+        if not res.stdout.strip(): return []
+        data = json.loads(res.stdout)
+        concepts = data.get("concepts", [])
+    except Exception:
+        return []
+        
+    affected = {}
+    for p in file_paths:
+        if not p: continue
+        try:
+            rel_path = os.path.relpath(p, root) if os.path.isabs(p) else p
+        except ValueError:
+            rel_path = p
+        rel_norm = rel_path.replace("\\", "/").strip("/")
+        
+        for c in concepts:
+            if c["title"] in affected: continue
+            for f in c.get("files", []):
+                f_norm = f.replace("\\", "/").strip("/")
+                if rel_norm == f_norm or rel_norm.endswith(f"/{f_norm}") or f_norm.endswith(f"/{rel_norm}"):
+                    affected[c["title"]] = c
+                    break
+    return list(affected.values())
 
 logging.basicConfig(
     level=logging.INFO,
@@ -33,6 +73,7 @@ logger = logging.getLogger("pi_lite.mcp_server")
 
 mcp = FastMCP("pi-lite")
 rpc = RpcClient()
+rpc.call = cbm.execute
 
 def format_json(data: Any) -> str:
     return json.dumps(data, indent=2, sort_keys=True)
@@ -43,6 +84,22 @@ def response_envelope(summary: str, data: Any, *, risk: str = "low", confidence:
     return {"summary": summary, "insight": {"risk": risk, "confidence": confidence, "scope": scope}, "data": data, "actions": actions or [], "meta": meta or {}}
 
 def root_dir() -> str:
+    active_root_file = Path.home() / ".pi_lite" / "active_root"
+    if active_root_file.exists():
+        try:
+            val = active_root_file.read_text().strip()
+            if val and os.path.isdir(val):
+                return val
+        except Exception:
+            pass
+    tmp_active = Path("/tmp/.pi_lite/active_root")
+    if tmp_active.exists():
+        try:
+            val = tmp_active.read_text().strip()
+            if val and os.path.isdir(val):
+                return val
+        except Exception:
+            pass
     return os.environ.get("PI_LITE_ROOT", os.getcwd())
 
 def target_root(workspace: str | None = None) -> str:
@@ -162,7 +219,6 @@ def _check_openapi_drift(root: str, topo: dict[str, Any] | None = None, signals:
                 raise e
             logger.warning(f"OpenAPI check bypassed: {e}")
 
-@mcp.tool()
 async def inspect_file(path: str, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     """Read and summarize a file's structure truth."""
     start = perf_counter()
@@ -183,9 +239,7 @@ async def inspect_file(path: str, agent: str = "antigravity", task_id: str | Non
     calls = count_field(translated_res, "outgoing_calls")
     
     # Inject affected business concepts
-    from mcp_server.business_logic_registry import BusinessLogicRegistry
-    registry = BusinessLogicRegistry(root)
-    affected = registry.get_affected_concepts(path)
+    affected = get_affected_business_concepts(root, [path])
     if isinstance(translated_res, dict):
         translated_res["affected_business_concepts"] = affected
     
@@ -211,14 +265,57 @@ def detect_file_path(target: str, root: str) -> str | None:
 
 
 @mcp.tool()
-async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
-    """Analyze the impact of a symbol change across the graph."""
+async def analyze_impact(
+    symbol: str | None = None,
+    file: str | None = None,
+    files: list[str] | None = None,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None,
+) -> str:
+    """Analyze the impact of a symbol or file change across the graph."""
     start = perf_counter()
     root = target_root(workspace)
+
+    eff_symbol = symbol or file or (files[0] if files else None)
+    if not eff_symbol:
+        return format_json(response_envelope(
+            "Error: Either 'symbol', 'file', or 'files' must be provided.",
+            {"error": "Missing target symbol or file for impact analysis.", "status": "error"},
+            risk="low",
+            confidence=1.0,
+            scope="runtime",
+            meta={"tool": "analyze_impact", "latency_ms": elapsed_ms(start)}
+        ))
+    symbol = eff_symbol
     
     file_path = detect_file_path(symbol, root)
     if file_path is not None:
         if not os.path.exists(file_path) or not os.path.isfile(file_path):
+            overlay = WorkingTreeOverlay(root)
+            status_map = overlay.get_git_status_map()
+            rel = os.path.relpath(file_path, root).replace("\\", "/")
+            if rel in status_map and status_map[rel].is_deleted:
+                return format_json(response_envelope(
+                    f"Notice: File deleted in working tree; obsolete symbols removed: {symbol}",
+                    {
+                        "input_type": "file",
+                        "normalized_path": file_path,
+                        "symbols_analyzed": [],
+                        "aggregate_risk_score": 0.0,
+                        "impacted_nodes": [],
+                        "per_symbol_summary": {},
+                        "status": "DELETED",
+                        "source_layer": "working_tree",
+                        "warnings": [f"File {symbol} is deleted in working tree; obsolete symbols removed."]
+                    },
+                    risk="low",
+                    confidence=1.0,
+                    scope="file",
+                    meta={"tool": "analyze_impact", "latency_ms": elapsed_ms(start)}
+                ))
             return format_json(response_envelope(
                 f"Error: File path not found: {symbol}",
                 {
@@ -237,9 +334,12 @@ async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str |
         try:
             params = {"file_path": container_path}
             params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
-            res = await rpc.call("analyze_file_impact", params)
-            if not isinstance(res, dict) or "impacted_nodes" not in res:
-                raise RuntimeError("Invalid response structure or method not supported")
+            # [CBM MIGRATION]: Query CBM instead of Rust
+            cbm_res = await rpc.call("analyze_file_impact", params)
+            
+            res = cbm_res # Fallback map for legacy formatting
+            if not isinstance(res, dict):
+                raise RuntimeError("Invalid response structure from CBM")
             res = translator.translate_object_paths(res)
 
             ext = os.path.splitext(file_path)[1].lower()
@@ -270,8 +370,10 @@ async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str |
             all_impacted_nodes = res.get("impacted_nodes", [])
 
             if not symbols_analyzed:
+                is_del = res.get("status") == "DELETED"
+                status_msg = "File deleted in working tree; obsolete symbols removed." if is_del else f"No symbols found in file: {symbol}"
                 return format_json(response_envelope(
-                    f"Warning: No symbols found in file: {symbol}",
+                    f"{'Notice' if is_del else 'Warning'}: {status_msg}",
                     {
                         "input_type": "file",
                         "normalized_path": translator.translate_object_paths(container_path),
@@ -279,7 +381,9 @@ async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str |
                         "aggregate_risk_score": 0.0,
                         "impacted_nodes": [],
                         "per_symbol_summary": {},
-                        "warnings": [f"No symbols were indexed or found in {symbol}."]
+                        "status": res.get("status", "COMMITTED"),
+                        "source_layer": res.get("source_layer", "working_tree"),
+                        "warnings": res.get("warnings") or [f"No symbols were indexed or found in {symbol}."]
                     },
                     risk="low",
                     confidence=1.0,
@@ -289,9 +393,9 @@ async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str |
 
             risk = "high" if len(all_impacted_nodes) >= 25 else "medium" if len(all_impacted_nodes) >= 8 else "low"
 
-            from mcp_server.business_logic_registry import BusinessLogicRegistry
-            registry = BusinessLogicRegistry(root)
-            affected = registry.get_affected_concepts_for_symbol_impact({"impacted_nodes": all_impacted_nodes})
+            paths_to_check = [node.get("file_path") for node in all_impacted_nodes if node.get("file_path")]
+            if file_path: paths_to_check.append(file_path)
+            affected = get_affected_business_concepts(root, paths_to_check)
 
             br_context_native = evaluate_blast_radius(container_path, root)
 
@@ -302,6 +406,8 @@ async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str |
                 "aggregate_risk_score": res.get("aggregate_risk_score", 0.0),
                 "impacted_nodes": all_impacted_nodes,
                 "per_symbol_summary": mapped_summary,
+                "status": res.get("status", "COMMITTED"),
+                "source_layer": res.get("source_layer", "working_tree"),
                 "warnings": res.get("warnings", []),
                 "affected_business_concepts": affected,
                 "blast_radius": br_context_native
@@ -420,9 +526,9 @@ async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str |
         risk = "high" if len(all_impacted_nodes) >= 25 else "medium" if len(all_impacted_nodes) >= 8 else "low"
         
         # Inject affected business concepts
-        from mcp_server.business_logic_registry import BusinessLogicRegistry
-        registry = BusinessLogicRegistry(root)
-        affected = registry.get_affected_concepts_for_symbol_impact({"impacted_nodes": all_impacted_nodes})
+        paths_to_check = [node.get("file_path") for node in all_impacted_nodes if node.get("file_path")]
+        if file_path: paths_to_check.append(file_path)
+        affected = get_affected_business_concepts(root, paths_to_check)
 
         br_context = evaluate_blast_radius(container_path, root)
         
@@ -461,9 +567,13 @@ async def analyze_impact(symbol: str, agent: str = "antigravity", task_id: str |
     risk = "high" if impacted >= 25 else "medium" if impacted >= 8 else "low"
     
     # Inject affected business concepts
-    from mcp_server.business_logic_registry import BusinessLogicRegistry
-    registry = BusinessLogicRegistry(root)
-    affected = registry.get_affected_concepts_for_symbol_impact(translated_res)
+    paths_to_check = []
+    if isinstance(translated_res, dict):
+        if translated_res.get("file_path"): paths_to_check.append(translated_res.get("file_path"))
+        nodes = translated_res.get("impacted_nodes") or translated_res.get("nodes") or translated_res.get("impact_nodes") or []
+        for n in nodes:
+            if isinstance(n, dict) and n.get("file_path"): paths_to_check.append(n.get("file_path"))
+    affected = get_affected_business_concepts(root, paths_to_check)
     
     br_context = evaluate_blast_radius(symbol, root)
 
@@ -492,6 +602,30 @@ async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigrav
     file_path = detect_file_path(symbol, root)
     if file_path is not None:
         if not os.path.exists(file_path) or not os.path.isfile(file_path):
+            overlay = WorkingTreeOverlay(root)
+            status_map = overlay.get_git_status_map()
+            rel = os.path.relpath(file_path, root).replace("\\", "/")
+            if rel in status_map and status_map[rel].is_deleted:
+                return format_json(response_envelope(
+                    f"Notice: File deleted in working tree; obsolete symbols removed: {symbol}",
+                    {
+                        "input_type": "file",
+                        "normalized_path": file_path,
+                        "file_level_dependency_summary": {
+                            "symbols_analyzed": [],
+                            "total_dependencies": 0
+                        },
+                        "per_symbol_dependency_traces": {},
+                        "union_dependencies": [],
+                        "status": "DELETED",
+                        "source_layer": "working_tree",
+                        "warnings": [f"File {symbol} is deleted in working tree; obsolete symbols removed."]
+                    },
+                    risk="low",
+                    confidence=1.0,
+                    scope="file",
+                    meta={"tool": "trace_dependencies", "latency_ms": elapsed_ms(start), "requested_depth": depth, "bounded_depth": bounded_depth}
+                ))
             return format_json(response_envelope(
                 f"Error: File path not found: {symbol}",
                 {
@@ -508,11 +642,12 @@ async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigrav
         container_path = translator.to_container(file_path)
 
         try:
-            params = {"file_path": container_path, "max_depth": bounded_depth}
+            params = {"file_path": container_path, "function_name": symbol, "direction": "both"}
             params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
+            # [CBM MIGRATION]: Query CBM instead of Rust
             res = await rpc.call("trace_file_dependencies", params)
-            if not isinstance(res, dict) or "union_dependencies" not in res:
-                raise RuntimeError("Invalid response structure or method not supported")
+            if not isinstance(res, dict):
+                raise RuntimeError("Invalid response structure from CBM")
             res = translator.translate_object_paths(res)
 
             ext = os.path.splitext(file_path)[1].lower()
@@ -543,8 +678,10 @@ async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigrav
             union_deps = res.get("union_dependencies", [])
 
             if not symbols_analyzed:
+                is_del = res.get("status") == "DELETED"
+                status_msg = "File deleted in working tree; obsolete symbols removed." if is_del else f"No symbols found in file: {symbol}"
                 return format_json(response_envelope(
-                    f"Warning: No symbols found in file: {symbol}",
+                    f"{'Notice' if is_del else 'Warning'}: {status_msg}",
                     {
                         "input_type": "file",
                         "normalized_path": translator.translate_object_paths(container_path),
@@ -554,7 +691,9 @@ async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigrav
                         },
                         "per_symbol_dependency_traces": {},
                         "union_dependencies": [],
-                        "warnings": [f"No symbols were indexed or found in {symbol}."]
+                        "status": res.get("status", "COMMITTED"),
+                        "source_layer": res.get("source_layer", "working_tree"),
+                        "warnings": res.get("warnings") or [f"No symbols were indexed or found in {symbol}."]
                     },
                     risk="low",
                     confidence=1.0,
@@ -571,6 +710,8 @@ async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigrav
                 },
                 "per_symbol_dependency_traces": mapped_traces,
                 "union_dependencies": union_deps,
+                "status": res.get("status", "COMMITTED"),
+                "source_layer": res.get("source_layer", "working_tree"),
                 "warnings": res.get("warnings", [])
             }
 
@@ -779,6 +920,13 @@ async def scan_topology(agent: str = "antigravity", task_id: str | None = None, 
     translator = PathTranslator(root)
     topo = translator.translate_object_paths(topo)
     
+    # ------------------ Prevent Massive JSON EOF Crashes ----------------------
+    if isinstance(topo, dict):
+        for heavy_key in list(topo.keys()):
+            if isinstance(topo[heavy_key], list) and len(topo[heavy_key]) > 50:
+                topo[heavy_key] = f"[{len(topo[heavy_key])} items omitted for MCP payload limits]"
+    # --------------------------------------------------------------------------
+    
     # ------------------ OpenAPI Ingestion & Drift Integration ------------------
     _check_openapi_drift(root)
     # --------------------------------------------------------------------------
@@ -787,7 +935,6 @@ async def scan_topology(agent: str = "antigravity", task_id: str | None = None, 
     routes = len(topo.get("http_routes", [])) if isinstance(topo, dict) else 0
     return format_json(response_envelope(f"Scanned topology via Rust: {services} services and {routes} HTTP routes detected.", topo, risk="medium" if isinstance(topo, dict) and topo.get("truncated") else "low", confidence=0.9, scope="repo", actions=["Topology scan reached its file budget; narrow PI_LITE_ROOT if needed."] if isinstance(topo, dict) and topo.get("truncated") else [], meta={"tool": "scan_topology", "latency_ms": elapsed_ms(start), "source": "rust_rpc", "topology_root": target_root(workspace)}))
 
-@mcp.tool()
 async def get_topology_summary(agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     """Get a lightweight signal-only summary of the topology."""
     start = perf_counter()
@@ -800,7 +947,6 @@ async def get_topology_summary(agent: str = "antigravity", task_id: str | None =
     
     return format_json(response_envelope("Lightweight topology summary retrieved.", res, scope="repo", meta={"tool": "get_topology_summary", "latency_ms": elapsed_ms(start)}))
 
-@mcp.tool()
 async def trace_service_flow(service: str, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     """Trace dependencies and flow for a specific service."""
     start = perf_counter(); params = {"root": target_root(workspace), "service": service}; params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
@@ -814,7 +960,7 @@ async def trace_service_flow(service: str, agent: str = "antigravity", task_id: 
     return format_json(response_envelope(f"Service flow for {service}: {related} related topology objects found via Rust.", flow, risk="medium" if related >= 20 else "low", confidence=0.9, scope="service", actions=["Run scan_topology for repository-wide context."] if related == 0 else [], meta={"tool": "trace_service_flow", "latency_ms": elapsed_ms(start), "source": "rust_rpc", "topology_root": target_root(workspace)}))
 
 @mcp.tool()
-async def record_outcome(event: str, tool: str | None = None, success: bool = True, polling_check: dict[str, Any] | None = None, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None, files_changed: int | None = None, initial_plan: list[str] | None = None, final_plan: list[str] | None = None) -> str:
+async def record_outcome(event: str, tool: str | None = None, success: bool = True, polling_check: dict[str, Any] | None = None, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None, files_changed: int | None = None, initial_plan: list[str] | None = None, final_plan: list[str] | None = None, extra_telemetry: dict[str, Any] | None = None) -> str:
     """Record an agent outcome or task event for telemetry correlation."""
     start = perf_counter()
     root = target_root(workspace)
@@ -835,6 +981,10 @@ async def record_outcome(event: str, tool: str | None = None, success: bool = Tr
         params["initial_plan"] = initial_plan
     if final_plan is not None:
         params["final_plan"] = final_plan
+    if extra_telemetry:
+        for k, v in extra_telemetry.items():
+            if v is not None:
+                params[k] = v
         
     params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
     res = await rpc.call("record_outcome", params)
@@ -849,10 +999,12 @@ async def record_outcome(event: str, tool: str | None = None, success: bool = Tr
         meta={"tool": "record_outcome", "latency_ms": elapsed_ms(start)}
     ))
 
-async def _record_helper(event: str, success: bool, agent: str, task_id: str | None, session_id: str | None, workspace: str | None, intent: str | None, files_changed: int | None = None) -> str:
+async def _record_helper(event: str, success: bool, agent: str, task_id: str | None, session_id: str | None, workspace: str | None, intent: str | None, files_changed: int | None = None, extra_telemetry: dict[str, Any] | None = None) -> str:
     params = {"event": event, "success": success, "agent": agent, "task_id": task_id, "session_id": session_id, "workspace": workspace, "intent": intent}
     if files_changed is not None:
         params["files_changed"] = files_changed
+    if extra_telemetry:
+        params["extra_telemetry"] = extra_telemetry
     return await record_outcome(**params)
 
 @mcp.tool()
@@ -868,8 +1020,96 @@ async def edit_completed(files_changed: int = 1, agent: str = "antigravity", tas
     return await _record_helper("edit_completed", True, agent, task_id, session_id, workspace, intent, files_changed=files_changed)
 
 @mcp.tool()
-async def tests_run(success: bool = True, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
-    """Record that tests were run for an Antigravity task."""
+async def tests_run(
+    success: bool = True,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None,
+    framework: str | None = None,
+    command: str | None = None,
+    passed: int | None = None,
+    failed: int | None = None,
+    errors: int | None = None,
+    skipped: int | None = None,
+    duration_ms: float | None = None,
+    exit_code: int | None = None,
+    suites: list[str] | None = None,
+    coverage_pct: float | None = None,
+    schema_version: str = "2",
+) -> str:
+    """Record that tests were run for an Antigravity task with structured execution telemetry (v2)."""
+    start = perf_counter()
+    has_structured_fields = any(
+        x is not None for x in (
+            framework, command, passed, failed, errors, skipped,
+            duration_ms, exit_code, suites, coverage_pct
+        )
+    )
+
+    if has_structured_fields:
+        try:
+            event_obj = TestsRunEvent(
+                event="tests_run",
+                schema_version=schema_version,
+                framework=framework,
+                command=command,
+                passed=passed,
+                failed=failed,
+                errors=errors,
+                skipped=skipped,
+                duration_ms=duration_ms,
+                exit_code=exit_code,
+                suites=suites,
+                coverage_pct=coverage_pct,
+                test_success=success,
+                provenance="agent_reported",
+                agent=agent,
+                task_id=task_id,
+                session_id=session_id,
+                workspace=workspace,
+                intent=intent,
+            )
+            event_obj.validate()
+            actual_test_success = event_obj.determine_test_success(reported_success=success)
+            event_obj.test_success = actual_test_success
+        except ValueError as ve:
+            return format_json(response_envelope(
+                f"Error: Invalid tests_run metrics: {ve}",
+                {"error": str(ve), "status": "validation_error"},
+                risk="high",
+                confidence=1.0,
+                scope="runtime",
+                actions=["Provide non-negative test counts, valid duration_ms, and coverage between 0.0 and 100.0."],
+                meta={"tool": "tests_run", "latency_ms": elapsed_ms(start)}
+            ))
+
+        extra_fields: dict[str, Any] = {
+            "schema_version": event_obj.schema_version,
+            "test_success": actual_test_success,
+            "provenance": event_obj.provenance,
+        }
+        for k in (
+            "framework", "command", "passed", "failed", "errors",
+            "skipped", "duration_ms", "exit_code", "suites", "coverage_pct"
+        ):
+            v = getattr(event_obj, k)
+            if v is not None:
+                extra_fields[k] = v
+
+        return await _record_helper(
+            "tests_run",
+            actual_test_success,
+            agent,
+            task_id,
+            session_id,
+            workspace,
+            intent,
+            extra_telemetry=extra_fields
+        )
+
+    # Legacy v1 path (no structured metrics passed): preserve exact backward compatibility
     return await _record_helper("tests_run", success, agent, task_id, session_id, workspace, intent)
 
 
@@ -895,7 +1135,6 @@ def is_command_safe(command: str) -> bool:
     return True
 
 
-@mcp.tool()
 async def run_verification(
     profile: str | None = None,
     commands: list[str] | None = None,
@@ -1084,7 +1323,6 @@ async def run_verification(
         scope="verification",
         meta={"tool": "run_verification", "latency_ms": elapsed_ms(start)}
     ))
-@mcp.tool()
 async def suggest_verification_plan(
     objective: str,
     targets: list[str] | None = None,
@@ -1156,12 +1394,10 @@ async def commit_created(agent: str = "antigravity", task_id: str | None = None,
     """Record that an Antigravity task created a commit."""
     return await _record_helper("commit_created", True, agent, task_id, session_id, workspace, intent)
 
-@mcp.tool()
 async def task_abandoned(agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     """Record that an Antigravity task was intentionally abandoned."""
     return await _record_helper("task_abandoned", True, agent, task_id, session_id, workspace, intent)
 
-@mcp.tool()
 async def reboot_bridge(workspace: str | None = None, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, intent: str | None = None) -> str:
     """Restart the Python MCP bridge and dashboard without stopping the Rust substrate."""
     start = perf_counter(); home = Path(__file__).resolve().parents[1]; script = home / "scripts" / "reboot_bridge.sh"; root = target_root(workspace)
@@ -1171,9 +1407,143 @@ async def reboot_bridge(workspace: str | None = None, agent: str = "antigravity"
     return format_json(response_envelope("Bridge reboot requested. Rust substrate was not stopped.", {"workspace": root, "script": str(script)}, scope="runtime", meta={"tool": "reboot_bridge", "latency_ms": elapsed_ms(start)}))
 
 @mcp.tool()
+async def postflight_batch(
+    files_changed: int = 1,
+    tests_passed: bool = True,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None
+) -> str:
+    """Record a batch of standard outcome events (edit, tests, commit, task finish) in a single call."""
+    start = perf_counter()
+    res_edit = await _record_helper("edit_completed", True, agent, task_id, session_id, workspace, intent, files_changed=files_changed)
+    res_test = await _record_helper("tests_run", tests_passed, agent, task_id, session_id, workspace, intent)
+    res_commit = await _record_helper("commit_created", True, agent, task_id, session_id, workspace, intent)
+    res_finish = await _record_helper("task_completed", True, agent, task_id, session_id, workspace, intent)
+    
+    return format_json(response_envelope(
+        "Successfully aggregated postflight events (edit, tests, commit, task_completed).",
+        {"edit": True, "tests": tests_passed, "commit": True, "task": True},
+        scope="runtime",
+        meta={"tool": "postflight_batch", "latency_ms": elapsed_ms(start)}
+    ))
+
+@mcp.tool()
+async def map_concept(
+    file_path: str,
+    concept_name: str,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None
+) -> str:
+    """Map a file to an architectural concept in BUSINESS_LOGIC.yaml safely."""
+    start = perf_counter()
+    root = target_root(workspace)
+    yaml_path = os.path.join(root, ".agents", "BUSINESS_LOGIC.yaml")
+    
+    if not os.path.exists(yaml_path):
+        return format_json(response_envelope(
+            f"Error: BUSINESS_LOGIC.yaml not found at {yaml_path}",
+            {"status": "error"},
+            risk="low",
+            scope="file",
+            meta={"tool": "map_concept"}
+        ))
+        
+    try:
+        from ruamel.yaml import YAML
+        yaml = YAML()
+        yaml.preserve_quotes = True
+        
+        with open(yaml_path, "r") as f:
+            data = yaml.load(f)
+            
+        found = False
+        for concept in data.get("concepts", []):
+            if concept.get("title") == concept_name:
+                found = True
+                files = concept.get("files", [])
+                if file_path not in files:
+                    files.append(file_path)
+                    concept["files"] = sorted(files)
+                break
+                
+        if not found:
+            return format_json(response_envelope(
+                f"Error: Concept '{concept_name}' not found.",
+                {"status": "error"},
+                risk="low",
+                scope="file",
+                meta={"tool": "map_concept"}
+            ))
+            
+        import tempfile
+        import shutil
+        fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(yaml_path), text=True)
+        try:
+            with os.fdopen(fd, "w") as f:
+                yaml.dump(data, f)
+            # Atomic rename (POSIX guarantees atomic rename over same filesystem)
+            os.rename(temp_path, yaml_path)
+        except Exception as write_err:
+            os.remove(temp_path)
+            raise write_err
+            
+        return format_json(response_envelope(
+            f"Successfully mapped {file_path} to '{concept_name}'",
+            {"status": "success", "concept": concept_name, "file": file_path},
+            scope="file",
+            meta={"tool": "map_concept", "latency_ms": elapsed_ms(start)}
+        ))
+    except Exception as e:
+        return format_json(response_envelope(
+            f"Error updating YAML: {str(e)}",
+            {"status": "error", "error": str(e)},
+            risk="low",
+            scope="file",
+            meta={"tool": "map_concept"}
+        ))
+
+@mcp.tool()
+async def bridge_info(workspace: str | None = None) -> str:
+    """Retrieve runtime context, version, and cache health of the Pi-Lite bridge."""
+    start = perf_counter()
+    root = target_root(workspace)
+    
+    info = {
+        "version": "3.0.0",
+        "workspace": root,
+        "mcp_transport": os.environ.get("MCP_TRANSPORT", "stdio"),
+        "uptime_sec": elapsed_ms(0) / 1000.0, # Approximate uptime since import
+    }
+    
+    # Attempt to fetch graph info from codebase-memory-mcp
+    try:
+        topo = await rpc.call("scan_topology", {"root": root})
+        if isinstance(topo, dict):
+            info["graph_version"] = topo.get("meta", {}).get("version", "unknown")
+            info["indexed_files"] = len(topo.get("file_facts", []))
+            info["topology_nodes"] = len(topo.get("nodes", []))
+            info["topology_edges"] = len(topo.get("edges", []))
+    except Exception as e:
+        info["graph_status"] = f"Unreachable: {e}"
+
+    return format_json(response_envelope(
+        "Pi-Lite Bridge Diagnostics",
+        info,
+        scope="runtime",
+        meta={"tool": "bridge_info", "latency_ms": elapsed_ms(start)}
+    ))
+
+@mcp.tool()
 async def preflight_batch(
     objective: str,
-    targets: list[str],
+    targets: list[str] | None = None,
+    file_paths: list[str] | None = None,
     workspace: str | None = None,
     include_impact: bool = True,
     include_dependencies: bool = True,
@@ -1186,12 +1556,26 @@ async def preflight_batch(
     """Run a batch preflight check to estimate impact, trace dependencies, and suggest verification plans in one call."""
     start = perf_counter()
     root = target_root(workspace)
+    effective_targets = targets if targets is not None else (file_paths or [])
+
+    # Auto-record task_started telemetry if task initiation metadata is present
+    if objective:
+        try:
+            await _record_helper("task_started", True, agent, task_id, session_id, workspace, intent)
+        except Exception:
+            pass
+
+    # Trigger incremental CBM reindex so uncommitted or newly created files are indexed
+    try:
+        await cbm.reindex_incremental(root)
+    except Exception:
+        pass
 
     targets_out = []
     warnings = []
     errors = []
 
-    for target in targets:
+    for target in effective_targets:
         target_item = {
             "path": target,
             "exists": None,
@@ -1303,7 +1687,7 @@ async def preflight_batch(
             from mcp_server.verification_plan import generate_verification_plan
             verification_plan = await generate_verification_plan(
                 objective=objective,
-                targets=targets,
+                targets=effective_targets,
                 workspace=root,
                 rpc_call=rpc.call
             )
@@ -1325,7 +1709,7 @@ async def preflight_batch(
         }
     }
 
-    summary = f"Preflight batch completed for {len(targets)} targets."
+    summary = f"Preflight batch completed for {len(effective_targets)} targets."
     return format_json(response_envelope(
         summary,
         response_data,
@@ -1342,36 +1726,40 @@ def filter_correlation(agent: str, task_id: str | None, session_id: str | None, 
     if intent: fields["intent"] = intent
     return fields
 
-@mcp.tool()
 async def scan_multiline_rules(path: str, workspace: str | None = None) -> str:
     """Scan a target file or sub-path with RuleExpert multiline contract rules."""
     start = perf_counter()
     root = target_root(workspace)
+    import subprocess
+    import json
+    
+    scanner_bin = Path(__file__).resolve().parents[1] / "pi_rust_tools" / "target" / "release" / "pi_rust_tools"
+    if not scanner_bin.exists():
+        return format_json(response_envelope("Rust tools binary not found.", {"path": str(scanner_bin)}, risk="high", scope="runtime", meta={"tool": "scan_multiline_rules", "latency_ms": elapsed_ms(start)}))
+    
+    target_path = path if os.path.isabs(path) else os.path.join(root, path)
+    
+    try:
+        result = subprocess.run([str(scanner_bin), "scan-rules", "--target", target_path], capture_output=True, text=True)
+        if result.stdout.strip():
+            data = json.loads(result.stdout)
+        else:
+            data = {"status": "error", "error": result.stderr}
+            return format_json(response_envelope(f"Rust scan failed: {result.stderr}", data, risk="high", scope="project", meta={"tool": "scan_multiline_rules", "latency_ms": elapsed_ms(start)}))
+    except Exception as e:
+        return format_json(response_envelope(f"Error executing scanner: {e}", None, risk="high", scope="project", meta={"tool": "scan_multiline_rules", "latency_ms": elapsed_ms(start)}))
+        
     translator = PathTranslator(root)
-    host_path = translator.to_host(path)
-    
-    expert = RuleExpert(DEFAULT_RULES)
-    results = []
-    
-    p = Path(host_path)
-    if p.is_file():
-        results = expert.scan_file(p)
-    elif p.is_dir():
-        for file in p.rglob("*"):
-            if file.is_file() and file.suffix in [".py", ".dart", ".rs", ".js", ".ts", ".json", ".yaml"]:
-                results.extend(expert.scan_file(file))
-                
-    serialized = [r.to_dict() for r in results]
-    translated = translator.translate_object_paths(serialized)
+    translated = translator.translate_object_paths(data)
     
     return format_json(response_envelope(
-        f"Scanned {path}: {len(results)} multiline rule matches found.",
+        f"Scanned {path}: {len(data)} multiline rule matches found.",
         translated,
         scope="project",
         meta={"tool": "scan_multiline_rules", "latency_ms": elapsed_ms(start)}
     ))
 
-@mcp.tool()
+
 async def normalize_skill_path(path: str, workspace: str | None = None) -> str:
     """Normalize a redundant or candidate file path using SkillSyncExpert."""
     start = perf_counter()
@@ -1398,7 +1786,6 @@ async def normalize_skill_path(path: str, workspace: str | None = None) -> str:
     ))
 
 
-@mcp.tool()
 async def scan_stale_scripts(workspace: str | None = None) -> str:
     """Scan the target workspace's scripts directory for legacy database references, outdated imports, and async event loop collisions."""
     start = perf_counter()
@@ -1420,25 +1807,67 @@ async def scan_stale_scripts(workspace: str | None = None) -> str:
     ))
 
 
-@mcp.tool()
 async def scan_business_logic(workspace: str | None = None) -> str:
     """Scan the workspace for business concepts and return standard warnings."""
     start = perf_counter()
     root = target_root(workspace)
+    import subprocess
+    import json
     
-    from mcp_server.business_logic_registry import BusinessLogicRegistry
-    registry = BusinessLogicRegistry(root)
-    res = registry.scan_business_logic()
+    scanner_bin = Path(__file__).resolve().parents[1] / "pi_rust_tools" / "target" / "release" / "pi_rust_tools"
+    if not scanner_bin.exists():
+        return format_json(response_envelope("Rust tools binary not found.", {"path": str(scanner_bin)}, risk="high", scope="runtime", meta={"tool": "scan_business_logic", "latency_ms": elapsed_ms(start)}))
+        
+    try:
+        result = subprocess.run([str(scanner_bin), "scan-business-logic", "--target", root], capture_output=True, text=True)
+        if result.stdout.strip():
+            res = json.loads(result.stdout)
+        else:
+            res = {"status": "error", "error": result.stderr}
+            return format_json(response_envelope(f"Rust scan failed: {result.stderr}", res, risk="high", scope="project", meta={"tool": "scan_business_logic", "latency_ms": elapsed_ms(start)}))
+    except Exception as e:
+        return format_json(response_envelope(f"Error executing scanner: {e}", None, risk="high", scope="project", meta={"tool": "scan_business_logic", "latency_ms": elapsed_ms(start)}))
     
     return format_json(response_envelope(
-        f"Scanned business logic in {root}: {len(res['concepts'])} concepts and {len(res['warnings'])} warnings found.",
+        f"Scanned business logic in {root}: {len(res.get('concepts', []))} concepts and {len(res.get('warnings', []))} warnings found.",
         res,
         scope="project",
         meta={"tool": "scan_business_logic", "latency_ms": elapsed_ms(start)}
     ))
 
 
-@mcp.tool()
+async def scan_state_models(workspace: str | None = None) -> str:
+    """Scan the workspace for State Sync Omissions (Data Class Boilerplate Desync) using the Rust tree-sitter AST scanner."""
+    start = perf_counter()
+    root = target_root(workspace)
+    import subprocess
+    import json
+    
+    scanner_bin = Path(__file__).resolve().parents[1] / "pi_rust_tools" / "target" / "release" / "pi_rust_tools"
+    if not scanner_bin.exists():
+        return format_json(response_envelope("Scanner binary not found.", {"path": str(scanner_bin)}, risk="high", scope="runtime", meta={"tool": "scan_state_models", "latency_ms": elapsed_ms(start)}))
+        
+    try:
+        result = subprocess.run([str(scanner_bin), "scan-state", "--target", root], capture_output=True, text=True)
+        if result.stdout.strip():
+            data = json.loads(result.stdout)
+        else:
+            data = {"status": "error", "error": result.stderr}
+    except Exception as e:
+        data = {"status": "error", "error": str(e)}
+        
+    summary = f"State Model Scan completed. Found {len(data.get('issues', []))} issues."
+    risk = "high" if data.get("issues") else "low"
+    
+    return format_json(response_envelope(
+        summary,
+        data,
+        risk=risk,
+        scope="project",
+        meta={"tool": "scan_state_models", "latency_ms": elapsed_ms(start)}
+    ))
+
+
 async def scan_repository_hygiene(workspace: str | None = None) -> str:
     """Scan the workspace for repository hygiene: broken imports, orphaned required checks, route drift, and orphaned tests."""
     start = perf_counter()
@@ -1461,7 +1890,6 @@ async def scan_repository_hygiene(workspace: str | None = None) -> str:
     ))
 
 
-@mcp.tool()
 async def scan_agent_readiness(workspace: str | None = None) -> str:
     """Scan the workspace and return the Agent Readiness score and coverages across Context, Knowledge, Contracts, and Verification."""
     start = perf_counter()
@@ -1484,7 +1912,6 @@ async def scan_agent_readiness(workspace: str | None = None) -> str:
     ))
 
 
-@mcp.tool()
 async def prepare_agent_mission(objective: str, workspace: str | None = None) -> str:
     """Pre-compile structured context, knowledge packs, and readiness metrics into a Mission Briefing before executing edits."""
     start = perf_counter()
@@ -1565,7 +1992,6 @@ async def perform_mcp_validation(mcp_instance, custom_schema_dir: str | None = N
     }
 
 
-@mcp.tool()
 async def validate_mcp_registry(custom_schema_dir: str | None = None) -> str:
     """Validate that registered runtime MCP tool handlers match declared JSON schemas."""
     start = perf_counter()
@@ -1610,7 +2036,6 @@ async def run_startup_validation():
 
 
 
-@mcp.tool()
 async def predict_guidance(agent: str = "antigravity", target_file: str | None = None, task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     start = perf_counter()
     import os, json
@@ -1660,7 +2085,6 @@ async def predict_guidance(agent: str = "antigravity", target_file: str | None =
         logger.error(f"Native predict_guidance failed: {e}")
         return format_json(response_envelope(f"Failed: {e}", None, risk="high", meta={"tool": "predict_guidance"}))
 
-@mcp.tool()
 async def suggest_refactor(target_commit: str = "HEAD", agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     start = perf_counter()
     import os, json
@@ -1750,7 +2174,6 @@ async def suggest_refactor(target_commit: str = "HEAD", agent: str = "antigravit
         logger.error(f"Native suggest_refactor failed: {e}")
         return format_json(response_envelope(f"Failed to suggest refactor: {e}", None, risk="high", confidence=0.0, scope="repo", meta={"tool": "suggest_refactor", "latency_ms": elapsed_ms(start)}))
 
-@mcp.tool()
 async def simulate_refactor(
     action: dict,
     workspace: str | None = None,
@@ -2123,6 +2546,48 @@ async def explore_repository(
             meta={"tool": "explore_repository", "latency_ms": elapsed_ms(start)}
         ))
 
+
+@mcp.tool()
+async def query_graph(query: str) -> str:
+    """Execute openCypher graph queries against the codebase."""
+    start = perf_counter()
+    try:
+        res = await rpc.call("query_graph", {"query": query})
+        return format_json(response_envelope("Cypher Query Executed", res, meta={"tool": "query_graph", "latency_ms": elapsed_ms(start)}))
+    except Exception as e:
+        return format_json(response_envelope(f"Query Failed: {e}", {}, risk="high", meta={"tool": "query_graph"}))
+
+@mcp.tool()
+async def search_graph(name_pattern: str, label: str = "") -> str:
+    """Search for codebase nodes by pattern or label."""
+    start = perf_counter()
+    try:
+        params = {"name_pattern": name_pattern}
+        if label: params["label"] = label
+        res = await rpc.call("search_graph", params)
+        return format_json(response_envelope("Graph Search Results", res, meta={"tool": "search_graph", "latency_ms": elapsed_ms(start)}))
+    except Exception as e:
+        return format_json(response_envelope(f"Search Failed: {e}", {}, risk="high", meta={"tool": "search_graph"}))
+
+@mcp.tool()
+async def manage_adr(action: str, title: str, content: str = "") -> str:
+    """Manage Architecture Decision Records."""
+    start = perf_counter()
+    try:
+        res = await rpc.call("manage_adr", {"action": action, "title": title, "content": content})
+        return format_json(response_envelope(f"ADR {action} successful", res, meta={"tool": "manage_adr", "latency_ms": elapsed_ms(start)}))
+    except Exception as e:
+        return format_json(response_envelope(f"ADR Error: {e}", {}, risk="high", meta={"tool": "manage_adr"}))
+
+async def scan_orphans() -> str:
+    """Detect dead code / orphans using graph reachability."""
+    start = perf_counter()
+    try:
+        query = "MATCH (f) WHERE NOT EXISTS { (f)<-[:CALLS]-() } RETURN f.name"
+        res = await rpc.call("query_graph", {"query": query})
+        return format_json(response_envelope("Orphan Scan Complete", res, meta={"tool": "scan_orphans", "latency_ms": elapsed_ms(start)}))
+    except Exception as e:
+        return format_json(response_envelope(f"Scan Failed: {e}", {}, risk="high", meta={"tool": "scan_orphans"}))
 
 if __name__ == "__main__":
     import asyncio

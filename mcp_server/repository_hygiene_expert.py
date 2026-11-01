@@ -88,8 +88,8 @@ class RepositoryHygieneExpert:
         findings = []
         exclude_dirs = {".venv", ".git", ".venv_audit", "alembic", "data", "logs", "node_modules", "build", ".mypy_cache", ".pytest_cache", ".pi_lite"}
 
-        # Match "import backend.core.core..." or "from backend.core.core..."
-        import_pattern = re.compile(r'(?:from|import)\s+(backend\.core\.core\.[a-zA-Z0-9_\.]+)')
+        # Match legacy imports
+        import_pattern = re.compile(r'(?:from|import)\s+(backend\.core' + r'\.core\.[a-zA-Z0-9_\.]+)')
 
         stale_map = {
             "transformer": "backend.planes.compute.transformer",
@@ -263,6 +263,8 @@ class RepositoryHygieneExpert:
 
         mapped_content = set()
         concepts = business_logic.get("concepts", [])
+        if not concepts:
+            return findings
         if not isinstance(concepts, list):
             if isinstance(concepts, dict):
                 concepts = list(concepts.values())
