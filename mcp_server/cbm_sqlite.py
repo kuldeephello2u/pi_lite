@@ -127,7 +127,30 @@ class SQLiteReadAdapter:
         try:
             cursor = conn.cursor()
 
-            # 1. Validate projects table & identity
+            # 1. Query PRAGMA schema_version directly on SQLite connection (detects uncheckpointed WAL DDL)
+            cursor.execute("PRAGMA schema_version;")
+            sv_row = cursor.fetchone()
+            curr_schema_ver = sv_row[0] if sv_row else 0
+
+            # 2. Check cached validation contract against live connection schema_version and file inode
+            cache_key = (str(db_path), str(expected_workspace), str(expected_project))
+            cached = self._schema_cache.get(cache_key)
+            if cached and cached.schema_version == curr_schema_ver:
+                try:
+                    st = os.stat(db_path)
+                    if cached.inode == st.st_ino:
+                        return {
+                            "valid": True,
+                            "project": cached.project,
+                            "root_path": cached.root_path,
+                            "db_path": cached.db_path,
+                            "schema_version": curr_schema_ver,
+                            "cached": True,
+                        }
+                except OSError:
+                    pass
+
+            # 3. Validate projects table & identity
             cursor.execute("SELECT name, root_path FROM projects WHERE name = ?", (expected_project,))
             proj_row = cursor.fetchone()
             if not proj_row:
@@ -146,7 +169,7 @@ class SQLiteReadAdapter:
                     f"Root path mismatch: expected '{norm_expected_ws}', database has '{norm_db_root}'"
                 )
 
-            # 2. Validate required tables
+            # 4. Validate required tables
             cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
             tables = {row[0] for row in cursor.fetchall()}
             required_tables = {"projects", "nodes", "edges"}
@@ -154,7 +177,7 @@ class SQLiteReadAdapter:
             if missing_tables:
                 raise SchemaIncompatibleError(f"Missing required tables in CBM schema: {missing_tables}")
 
-            # 3. Validate columns in nodes
+            # 5. Validate columns in nodes
             cursor.execute("PRAGMA table_info('nodes')")
             node_cols = {row[1] for row in cursor.fetchall()}
             required_node_cols = {"id", "project", "label", "name", "qualified_name", "file_path"}
@@ -162,7 +185,7 @@ class SQLiteReadAdapter:
             if missing_node_cols:
                 raise SchemaIncompatibleError(f"Missing required columns in nodes table: {missing_node_cols}")
 
-            # 4. Validate columns in edges
+            # 6. Validate columns in edges
             cursor.execute("PRAGMA table_info('edges')")
             edge_cols = {row[1] for row in cursor.fetchall()}
             required_edge_cols = {"id", "project", "source_id", "target_id", "type"}
@@ -170,17 +193,12 @@ class SQLiteReadAdapter:
             if missing_edge_cols:
                 raise SchemaIncompatibleError(f"Missing required columns in edges table: {missing_edge_cols}")
 
-            # 5. Query schema_version
-            cursor.execute("PRAGMA schema_version;")
-            sv_row = cursor.fetchone()
-            schema_ver = sv_row[0] if sv_row else 0
-
             return {
                 "valid": True,
                 "project": db_proj_name,
                 "root_path": db_root_path,
                 "db_path": db_path,
-                "schema_version": schema_ver,
+                "schema_version": curr_schema_ver,
             }
         finally:
             conn.close()
@@ -189,29 +207,8 @@ class SQLiteReadAdapter:
         """
         Validates CBM database identity and schema contract off the asyncio event loop.
         Invalidates cached contract if database file identity (inode, mtime, size)
-        or SQLite schema_version changes.
+        or SQLite connection schema_version changes.
         """
-        cache_key = (str(db_path), str(expected_workspace), str(expected_project))
-        try:
-            st = os.stat(db_path)
-            cached = self._schema_cache.get(cache_key)
-            if (
-                cached
-                and cached.inode == st.st_ino
-                and cached.mtime_ns == st.st_mtime_ns
-                and cached.size == st.st_size
-            ):
-                return {
-                    "valid": True,
-                    "project": cached.project,
-                    "root_path": cached.root_path,
-                    "db_path": cached.db_path,
-                    "schema_version": cached.schema_version,
-                    "cached": True,
-                }
-        except OSError:
-            pass
-
         loop = asyncio.get_running_loop()
         res = await loop.run_in_executor(
             self._executor,
@@ -221,6 +218,7 @@ class SQLiteReadAdapter:
             expected_project,
         )
 
+        cache_key = (str(db_path), str(expected_workspace), str(expected_project))
         try:
             st = os.stat(db_path)
             self._schema_cache[cache_key] = _SchemaCacheEntry(

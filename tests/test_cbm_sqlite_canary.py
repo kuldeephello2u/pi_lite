@@ -274,6 +274,51 @@ async def test_schema_cache_invalidation_on_db_replacement(tmp_path):
         adapter.close()
 
 
+@pytest.mark.asyncio
+async def test_wal_uncheckpointed_schema_change_invalidates_cache(tmp_path):
+    """
+    CRITICAL WAL VERIFICATION:
+    Verifies that a schema change committed into the WAL (without checkpointing)
+    is immediately detected via live connection PRAGMA schema_version, invalidating
+    the cached contract even if the main database file metadata remains unchanged.
+    """
+    db_file = tmp_path / "wal_canary.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("CREATE TABLE projects (name TEXT, indexed_at TEXT, root_path TEXT);")
+    conn.execute("CREATE TABLE nodes (id INTEGER PRIMARY KEY, project TEXT, label TEXT, name TEXT, qualified_name TEXT, file_path TEXT);")
+    conn.execute("CREATE TABLE edges (id INTEGER PRIMARY KEY, project TEXT, source_id INTEGER, target_id INTEGER, type TEXT);")
+    conn.execute("INSERT INTO projects VALUES ('wal-proj', '2026-11-01', '/wal-ws');")
+    conn.commit()
+    conn.close()
+
+    adapter = SQLiteReadAdapter(max_workers=2)
+    try:
+        # Step 1: Initial validation -> uncached
+        res1 = await adapter.validate_schema(str(db_file), "/wal-ws", "wal-proj")
+        assert res1.get("cached", False) is False
+
+        # Step 2: Second validation -> cached
+        res2 = await adapter.validate_schema(str(db_file), "/wal-ws", "wal-proj")
+        assert res2.get("cached", False) is True
+
+        # Step 3: Apply schema change in WAL mode WITHOUT checkpointing
+        writer = sqlite3.connect(str(db_file))
+        writer.execute("CREATE TABLE schema_alteration (id INT);")
+        writer.commit()
+        writer.close()
+
+        # Step 4: Validate again -> PRAGMA schema_version increment MUST invalidate cache
+        res3 = await adapter.validate_schema(str(db_file), "/wal-ws", "wal-proj")
+        assert res3.get("cached", False) is False
+
+        # Step 5: Subsequent check is cached with the new schema_version
+        res4 = await adapter.validate_schema(str(db_file), "/wal-ws", "wal-proj")
+        assert res4.get("cached", False) is True
+    finally:
+        adapter.close()
+
+
 # ==============================================================================
 # Gate 6: Latency Profiling & Performance Benchmarking (p50 / p95 / p99)
 # ==============================================================================
