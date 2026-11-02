@@ -6,7 +6,9 @@ between authoritative CBM CLI executions and shadow SQLiteReadAdapter executions
 """
 
 from dataclasses import dataclass, field
+import json
 import logging
+from pathlib import Path
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -249,6 +251,16 @@ class ShadowAuditLedger:
         self._records.append(result)
         if len(self._records) > self._max_records:
             self._records.pop(0)
+
+        # Persistent JSONL audit logging on disk (survives process restarts across stdio and SSE)
+        try:
+            log_dir = Path(__file__).resolve().parents[1] / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log_path = log_dir / "cbm_shadow.jsonl"
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(result.to_dict()) + "\n")
+        except Exception as e:
+            logger.warning("Failed to write shadow comparison to disk: %s", e)
 
     def get_records(self) -> List[ShadowComparisonResult]:
         return list(self._records)
