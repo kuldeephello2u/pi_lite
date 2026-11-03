@@ -1,5 +1,10 @@
+# ==============================================================================
+# Pi Lite .gitignore
+# ==============================================================================
+
 # Rust
 target/
+**/target/
 **/*.rs.bk
 Cargo.lock
 
@@ -7,39 +12,51 @@ Cargo.lock
 __pycache__/
 *.py[cod]
 *$py.class
+*.so
 venv/
 .venv/
+env/
 .env
+.env.*
+!.env.example
+*.egg-info/
+*.egg
 
-# IDEs
+# Testing & Quality
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+.hypothesis/
+.mypy_cache/
+.ruff_cache/
+
+# IDEs & OS Metadata
 .vscode/
 .idea/
 *.swp
 *.swo
+*~
+.DS_Store
+Thumbs.db
 
-# PI Lite specific
+# Logs & Runtime Artifacts
+logs/
+*.log
+*.jsonl
+*.wal
+*.lease
+*.lock
+*.sock
+*.pid
+nohup.out
 mcp_debug.log
 server.log
 test_out.log
 bench_log.txt
 benchmark_output.log
-temp_scan/
-poc_state_evolution.py
-test_causal.py
-test_live_indexing.py
-test_logic.py
-test_repo_test.py
-test_v6_upgrades.py
-
-# PI Lite Substrate Artifacts
-*.log
-*.jsonl
-*.db
-*.shadow
-tx_wal.jsonl
-indexer.wal
-mutations.json
-forensics_raw.jsonl
 soak_results.log
 soak_pid.txt
 snapshot_pid.txt
@@ -51,18 +68,45 @@ attack_report*.json
 audit_openalgo*.json
 strace_*.log
 forensics*.jsonl
+forensics_raw.jsonl
+tx_wal.jsonl
+indexer.wal
+mutations.json
 chaos_temp_*.rs
 build_errors*.txt
 check_errors*.txt
 compile_errors*.txt
+tail.txt
+tail_debug.txt
+probe_results.txt
+bug_report.txt
+
+# PI Lite Databases & Caches
+*.db
+*.db-shm
+*.db-wal
+*.shadow
+*.sqlite
+*.sqlite3
+.pi_lite/
+pi_lite_data/
+rust_core/pi_lite_data/
+temp_scan/
+dummy_ws/
+
+# PI Lite Specific Ad-Hoc Scripts
+poc_state_evolution.py
+test_causal.py
+test_live_indexing.py
+test_logic.py
+test_repo_test.py
+test_v6_upgrades.py
 
 # Workspace Metadata
 .gemini/
 
 # Compiled Binaries & Build Artifacts
-**/target/
 **/*.exe
-**/*.so
 **/*.dll
 **/*.dylib
 **/*.o
@@ -70,22 +114,9 @@ compile_errors*.txt
 pi_server
 pi_lite_core
 
-# VS Code & Node
+# VS Code Extension & Node
 node_modules/
 out/
 dist/
+build/
 *.vsix
-
-# Pi Lite runtime/cache artifacts
-.pi_lite/
-*.wal
-*.lease
-*.lock
-nohup.out
-tail.txt
-tail_debug.txt
-probe_results.txt
-bug_report.txt
-pi_lite_data/
-rust_core/pi_lite_data/
-dummy_ws/
