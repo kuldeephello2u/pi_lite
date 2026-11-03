@@ -121,7 +121,7 @@ check_health() {
 echo "🔍 Checking Pi Lite health for root: $ROOT..."
 if check_health; then
     echo "✅ Pi Lite is already running and healthy for this root!"
-    local dashboard_port="${PI_LITE_DASHBOARD_PORT:-8766}"
+    dashboard_port="${PI_LITE_DASHBOARD_PORT:-8766}"
     echo "========================================="
     echo "PI_LITE_READY=1"
     echo "DASHBOARD=http://localhost:${dashboard_port}"
@@ -162,7 +162,7 @@ while [[ $(date +%s) -lt $END_TIME ]]; do
 done
 
 if [[ "$IS_READY" -eq 1 ]]; then
-    local dashboard_port="${PI_LITE_DASHBOARD_PORT:-8766}"
+    dashboard_port="${PI_LITE_DASHBOARD_PORT:-8766}"
     echo "========================================="
     echo "PI_LITE_READY=1"
     echo "DASHBOARD=http://localhost:${dashboard_port}"
