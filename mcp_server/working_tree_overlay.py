@@ -1,5 +1,5 @@
 """
-Working-Tree Symbol Graph Overlay for Pi Lite (P2)
+Working-Tree Symbol Graph Overlay for Pi Lite (P2 / Phase 9A)
 
 Maintains three distinguishable source layers:
 1. Git HEAD baseline (committed)
@@ -8,12 +8,18 @@ Maintains three distinguishable source layers:
 
 Produces an effective development graph where the active working-tree source
 takes precedence over stale committed index data.
+
+Phase 9A: Provides non-blocking, asynchronous Git status execution via
+`asyncio.create_subprocess_exec` with bounded concurrency, explicit timeouts,
+and zero event-loop blockage, while strictly preserving overlay semantics.
 """
 
 import ast
+import asyncio
 import logging
 import os
 import subprocess
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -35,6 +41,9 @@ STANDARD_EXCLUDED_DIRS = {
     "build",
     ".eggs",
 }
+
+_DEFAULT_GIT_CONCURRENCY = 4
+_GLOBAL_GIT_SEMAPHORE = asyncio.Semaphore(_DEFAULT_GIT_CONCURRENCY)
 
 
 @dataclass
@@ -68,9 +77,14 @@ class WorkingTreeOverlay:
     Ensures modified, untracked, and deleted files are properly reflected in impact analysis.
     """
 
-    def __init__(self, repo_root: Path | str):
+    def __init__(
+        self,
+        repo_root: Path | str,
+        git_semaphore: Optional[asyncio.Semaphore] = None,
+    ):
         self.repo_root = Path(repo_root).resolve()
         self._piignore_patterns: list[str] = self._load_piignore()
+        self.git_semaphore = git_semaphore or _GLOBAL_GIT_SEMAPHORE
 
     def _load_piignore(self) -> list[str]:
         piignore_file = self.repo_root / ".piignore"
@@ -97,7 +111,7 @@ class WorkingTreeOverlay:
             target = Path(path)
             if not target.is_absolute():
                 target = (self.repo_root / target)
-            
+
             # Check symlink target safety
             resolved = target.resolve()
             try:
@@ -122,96 +136,145 @@ class WorkingTreeOverlay:
         except Exception as e:
             return False, f"Path validation error: {e}"
 
-    def get_git_status_map(self) -> dict[str, WorkingTreeFileState]:
+    def _parse_git_status_output(self, stdout: str) -> dict[str, WorkingTreeFileState]:
         """
-        Runs machine-readable 'git status --porcelain=v1 -uall' to capture
-        working tree, staged, and untracked file states without mutating git state.
+        Pure parser mapping machine-readable 'git status --porcelain=v1 -uall'
+        lines to WorkingTreeFileState records.
         """
         status_map: dict[str, WorkingTreeFileState] = {}
+        for line in stdout.splitlines():
+            if len(line) < 3:
+                continue
+            index_code = line[0]
+            worktree_code = line[1]
+            path_part = line[3:].strip()
+
+            orig_path = None
+            if " -> " in path_part:
+                parts = path_part.split(" -> ")
+                orig_path = parts[0].strip().strip('"')
+                path_part = parts[1].strip().strip('"')
+            else:
+                path_part = path_part.strip('"')
+
+            rel_norm = path_part.replace("\\", "/")
+            abs_path = str(self.repo_root / rel_norm)
+            is_py = rel_norm.endswith(".py")
+
+            # Classify status & source layer
+            is_del = False
+            if index_code == "D" or worktree_code == "D" or not os.path.exists(abs_path):
+                status = "DELETED"
+                source_layer = "working_tree"
+                is_del = True
+            elif index_code == "?" and worktree_code == "?":
+                status = "UNTRACKED"
+                source_layer = "working_tree"
+            elif index_code in ("M", "A", "R") and worktree_code == "M":
+                status = "STAGED_AND_MODIFIED"
+                source_layer = "working_tree"
+            elif index_code in ("M", "A", "R") and worktree_code == " ":
+                status = "STAGED"
+                source_layer = "staged"
+            elif index_code == " " and worktree_code == "M":
+                status = "MODIFIED"
+                source_layer = "working_tree"
+            elif orig_path:
+                status = "RENAMED"
+                source_layer = "working_tree"
+            else:
+                status = "MODIFIED"
+                source_layer = "working_tree"
+
+            status_map[rel_norm] = WorkingTreeFileState(
+                rel_path=rel_norm,
+                abs_path=abs_path,
+                index_code=index_code,
+                worktree_code=worktree_code,
+                orig_path=orig_path,
+                status=status,
+                source_layer=source_layer,
+                is_deleted=is_del,
+                is_python=is_py,
+            )
+        return status_map
+
+    def get_git_status_map(self, timeout: float = 10.0) -> dict[str, WorkingTreeFileState]:
+        """
+        Synchronously runs 'git status --porcelain=v1 -uall'.
+        Retained for backward compatibility and synchronous callers.
+        """
         try:
             res = subprocess.run(
                 ["git", "status", "--porcelain=v1", "-uall"],
                 cwd=str(self.repo_root),
                 capture_output=True,
                 text=True,
-                timeout=10,
+                timeout=timeout,
                 check=False,
             )
             if res.returncode != 0:
                 logger.warning(f"git status exited with code {res.returncode}: {res.stderr}")
-                return status_map
-
-            for line in res.stdout.splitlines():
-                if len(line) < 3:
-                    continue
-                index_code = line[0]
-                worktree_code = line[1]
-                path_part = line[3:].strip()
-
-                orig_path = None
-                if " -> " in path_part:
-                    parts = path_part.split(" -> ")
-                    orig_path = parts[0].strip().strip('"')
-                    path_part = parts[1].strip().strip('"')
-                else:
-                    path_part = path_part.strip('"')
-
-                rel_norm = path_part.replace("\\", "/")
-                abs_path = str(self.repo_root / rel_norm)
-                is_py = rel_norm.endswith(".py")
-
-                # Classify status & source layer
-                is_del = False
-                if index_code == "D" or worktree_code == "D" or not os.path.exists(abs_path):
-                    status = "DELETED"
-                    source_layer = "working_tree"
-                    is_del = True
-                elif index_code == "?" and worktree_code == "?":
-                    status = "UNTRACKED"
-                    source_layer = "working_tree"
-                elif index_code in ("M", "A", "R") and worktree_code == "M":
-                    status = "STAGED_AND_MODIFIED"
-                    source_layer = "working_tree"
-                elif index_code in ("M", "A", "R") and worktree_code == " ":
-                    status = "STAGED"
-                    source_layer = "staged"
-                elif index_code == " " and worktree_code == "M":
-                    status = "MODIFIED"
-                    source_layer = "working_tree"
-                elif orig_path:
-                    status = "RENAMED"
-                    source_layer = "working_tree"
-                else:
-                    status = "MODIFIED"
-                    source_layer = "working_tree"
-
-                status_map[rel_norm] = WorkingTreeFileState(
-                    rel_path=rel_norm,
-                    abs_path=abs_path,
-                    index_code=index_code,
-                    worktree_code=worktree_code,
-                    orig_path=orig_path,
-                    status=status,
-                    source_layer=source_layer,
-                    is_deleted=is_del,
-                    is_python=is_py,
-                )
+                return {}
+            return self._parse_git_status_output(res.stdout)
         except Exception as e:
             logger.warning(f"Error collecting git status in {self.repo_root}: {e}")
+            return {}
 
-        return status_map
+    async def get_git_status_map_async(
+        self,
+        timeout: float = 10.0,
+        semaphore: Optional[asyncio.Semaphore] = None,
+    ) -> dict[str, WorkingTreeFileState]:
+        """
+        Asynchronously runs 'git status --porcelain=v1 -uall' without blocking the asyncio event loop.
+        Uses a dedicated semaphore for bounded concurrency and enforces strict timeout handling.
+        """
+        sem = semaphore or self.git_semaphore
+        async with sem:
+            proc = None
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    "git",
+                    "status",
+                    "--porcelain=v1",
+                    "-uall",
+                    cwd=str(self.repo_root),
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                if proc.returncode != 0:
+                    err_msg = stderr.decode("utf-8", errors="replace").strip()
+                    logger.warning(f"git status exited with code {proc.returncode}: {err_msg}")
+                    return {}
+                return self._parse_git_status_output(stdout.decode("utf-8", errors="replace"))
+            except asyncio.TimeoutError:
+                if proc is not None:
+                    try:
+                        proc.kill()
+                        await asyncio.wait_for(proc.communicate(), timeout=1.0)
+                    except Exception:
+                        pass
+                logger.warning(f"git status timed out after {timeout}s in {self.repo_root}")
+                return {}
+            except Exception as e:
+                logger.warning(f"Error running async git status in {self.repo_root}: {e}")
+                return {}
 
     def parse_python_file(self, abs_path: str, rel_path: str, status: str, layer: str) -> dict[str, Any]:
         """
         Parses an active Python file from disk to extract symbols and outgoing calls.
         Fails closed with parse_error details if syntax is invalid.
         """
+        t_ast_start = time.perf_counter()
         if not os.path.isfile(abs_path):
             return {
                 "symbols": [],
                 "outgoing_calls": [],
                 "parse_error": f"File not found on disk: {abs_path}",
                 "is_valid": False,
+                "_ast_ms": (time.perf_counter() - t_ast_start) * 1000.0,
             }
 
         try:
@@ -225,6 +288,7 @@ class WorkingTreeOverlay:
                 "outgoing_calls": [],
                 "parse_error": f"SyntaxError at line {se.lineno}: {se.msg}",
                 "is_valid": False,
+                "_ast_ms": (time.perf_counter() - t_ast_start) * 1000.0,
             }
         except Exception as e:
             logger.warning(f"Error reading/parsing {abs_path}: {e}")
@@ -233,6 +297,7 @@ class WorkingTreeOverlay:
                 "outgoing_calls": [],
                 "parse_error": str(e),
                 "is_valid": False,
+                "_ast_ms": (time.perf_counter() - t_ast_start) * 1000.0,
             }
 
         # Module qualified prefix (e.g. catalog/domain_lite/drift.py -> catalog.domain_lite.drift)
@@ -292,62 +357,50 @@ class WorkingTreeOverlay:
                 if call_name and call_name not in outgoing_calls:
                     outgoing_calls.append(call_name)
 
+        ast_ms = (time.perf_counter() - t_ast_start) * 1000.0
         return {
             "symbols": discovered_symbols,
             "outgoing_calls": outgoing_calls,
             "parse_error": None,
             "is_valid": True,
+            "_ast_ms": ast_ms,
         }
 
-    def get_effective_file_analysis(
-        self,
-        raw_path: str,
-        cbm_symbols: Optional[list[str]] = None,
-        cbm_calls: Optional[list[str]] = None,
-    ) -> dict[str, Any]:
+    def _normalize_and_validate_path(self, raw_path: str) -> tuple[bool, str, str, str]:
         """
-        Combines committed CBM symbols with the working-tree overlay.
-        Active working-tree changes take precedence over stale committed symbols.
+        Validates path safety and returns (is_safe, rel_path, abs_path, error_reason).
         """
-        # Normalize relative path to repo root
         rel_path = raw_path
         if os.path.isabs(rel_path):
             try:
                 rel_path = str(Path(rel_path).resolve().relative_to(self.repo_root))
             except ValueError:
-                # Path is outside repo root
-                return {
-                    "rel_path": raw_path,
-                    "symbols": [],
-                    "outgoing_calls": [],
-                    "status": "EXCLUDED",
-                    "source_layer": "none",
-                    "error": f"Path '{raw_path}' is outside repository root '{self.repo_root}'",
-                    "is_deleted": False,
-                }
+                return False, raw_path, "", f"Path '{raw_path}' is outside repository root '{self.repo_root}'"
         rel_path = rel_path.replace("\\", "/").lstrip("./")
         abs_path = str(self.repo_root / rel_path)
 
-        # Check path eligibility (exclusions, symlinks)
         safe, reason = self.is_path_safe_and_eligible(abs_path)
         if not safe:
-            return {
-                "rel_path": rel_path,
-                "symbols": [],
-                "outgoing_calls": [],
-                "status": "IGNORED",
-                "source_layer": "none",
-                "error": reason,
-                "is_deleted": False,
-            }
+            return False, rel_path, abs_path, reason
 
-        # Check git status for working tree state
-        status_map = self.get_git_status_map()
+        return True, rel_path, abs_path, ""
+
+    def _build_effective_analysis(
+        self,
+        rel_path: str,
+        abs_path: str,
+        status_map: dict[str, WorkingTreeFileState],
+        cbm_symbols: Optional[list[str]] = None,
+        cbm_calls: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        """
+        Core synthesis logic combining committed baseline symbols with working-tree status.
+        Guarantees that active working-tree files always take precedence over stale index data.
+        """
         file_state = status_map.get(rel_path)
 
         # Check if deleted on disk or in git status
         if (file_state and file_state.is_deleted) or (not os.path.exists(abs_path)):
-            # Deleted file: remove obsolete symbols from effective graph
             return {
                 "rel_path": rel_path,
                 "symbols": [],
@@ -356,11 +409,12 @@ class WorkingTreeOverlay:
                 "source_layer": "working_tree",
                 "is_deleted": True,
                 "error": None,
+                "parse_error": None,
+                "_ast_ms": 0.0,
             }
 
         # If file is untracked, modified, or staged, parse active disk AST
         if file_state is not None:
-            # Working tree takes precedence
             parsed = self.parse_python_file(
                 abs_path=abs_path,
                 rel_path=rel_path,
@@ -374,7 +428,9 @@ class WorkingTreeOverlay:
                 "status": file_state.status,
                 "source_layer": file_state.source_layer,
                 "is_deleted": False,
+                "error": None,
                 "parse_error": parsed["parse_error"],
+                "_ast_ms": parsed.get("_ast_ms", 0.0),
             }
 
         # Clean committed file: use CBM symbols if present, else fallback to AST
@@ -399,6 +455,8 @@ class WorkingTreeOverlay:
                 "source_layer": "committed",
                 "is_deleted": False,
                 "error": None,
+                "parse_error": None,
+                "_ast_ms": 0.0,
             }
 
         # Clean committed file with no CBM symbols (e.g. unindexed repo): parse disk
@@ -415,6 +473,104 @@ class WorkingTreeOverlay:
             "status": "COMMITTED",
             "source_layer": "committed",
             "is_deleted": False,
+            "error": None,
             "parse_error": parsed["parse_error"],
+            "_ast_ms": parsed.get("_ast_ms", 0.0),
         }
 
+    def get_effective_file_analysis(
+        self,
+        raw_path: str,
+        cbm_symbols: Optional[list[str]] = None,
+        cbm_calls: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        """
+        Synchronous effective file analysis.
+        Retained for backward compatibility.
+        """
+        t0 = time.perf_counter()
+        is_safe, rel_path, abs_path, reason = self._normalize_and_validate_path(raw_path)
+        if not is_safe:
+            status = "EXCLUDED" if "outside repository" in reason else "IGNORED"
+            return {
+                "rel_path": rel_path,
+                "symbols": [],
+                "outgoing_calls": [],
+                "status": status,
+                "source_layer": "none",
+                "error": reason,
+                "parse_error": None,
+                "is_deleted": False,
+                "_timings": {
+                    "git_status_ms": 0.0,
+                    "ast_ms": 0.0,
+                    "overlay_ms": (time.perf_counter() - t0) * 1000.0,
+                },
+            }
+
+        t_git = time.perf_counter()
+        status_map = self.get_git_status_map()
+        git_status_ms = (time.perf_counter() - t_git) * 1000.0
+
+        res = self._build_effective_analysis(
+            rel_path=rel_path,
+            abs_path=abs_path,
+            status_map=status_map,
+            cbm_symbols=cbm_symbols,
+            cbm_calls=cbm_calls,
+        )
+        res["_timings"] = {
+            "git_status_ms": git_status_ms,
+            "ast_ms": res.pop("_ast_ms", 0.0),
+            "overlay_ms": (time.perf_counter() - t0) * 1000.0,
+        }
+        return res
+
+    async def get_effective_file_analysis_async(
+        self,
+        raw_path: str,
+        cbm_symbols: Optional[list[str]] = None,
+        cbm_calls: Optional[list[str]] = None,
+        timeout: float = 10.0,
+    ) -> dict[str, Any]:
+        """
+        Asynchronous effective file analysis.
+        Executes Git status via non-blocking subprocess without stalling the asyncio loop.
+        """
+        t0 = time.perf_counter()
+        is_safe, rel_path, abs_path, reason = self._normalize_and_validate_path(raw_path)
+        if not is_safe:
+            status = "EXCLUDED" if "outside repository" in reason else "IGNORED"
+            return {
+                "rel_path": rel_path,
+                "symbols": [],
+                "outgoing_calls": [],
+                "status": status,
+                "source_layer": "none",
+                "error": reason,
+                "parse_error": None,
+                "is_deleted": False,
+                "_timings": {
+                    "git_status_ms": 0.0,
+                    "ast_ms": 0.0,
+                    "overlay_ms": (time.perf_counter() - t0) * 1000.0,
+                },
+            }
+
+        t_git = time.perf_counter()
+        status_map = await self.get_git_status_map_async(timeout=timeout)
+        git_status_ms = (time.perf_counter() - t_git) * 1000.0
+
+        res = self._build_effective_analysis(
+            rel_path=rel_path,
+            abs_path=abs_path,
+            status_map=status_map,
+            cbm_symbols=cbm_symbols,
+            cbm_calls=cbm_calls,
+        )
+        res["_timings"] = {
+            "git_status_ms": git_status_ms,
+            "ast_ms": res.pop("_ast_ms", 0.0),
+            "overlay_ms": (time.perf_counter() - t0) * 1000.0,
+        }
+        return res

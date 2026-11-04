@@ -338,7 +338,7 @@ class CBMClient:
             # Evaluates working-tree, staged, and untracked changes, taking precedence over stale committed symbols
             t_overlay_start = time.perf_counter()
             overlay = WorkingTreeOverlay(target_ws or os.getcwd())
-            analysis = overlay.get_effective_file_analysis(
+            analysis = await overlay.get_effective_file_analysis_async(
                 raw_path=raw_path,
                 cbm_symbols=symbols,
                 cbm_calls=outgoing_calls,
@@ -353,6 +353,7 @@ class CBMClient:
             if analysis.get("parse_error"):
                 resp_warnings.append(f"Working-tree parser error: {analysis['parse_error']}")
 
+            overlay_timings = analysis.get("_timings", {})
             return {
                 "file": raw_path,
                 "symbols": effective_symbols,
@@ -369,6 +370,8 @@ class CBMClient:
                     "queue_wait_ms": queue_wait_ms,
                     "sqlite_exec_ms": sqlite_exec_ms,
                     "adapter_total_ms": adapter_total_ms,
+                    "git_status_ms": overlay_timings.get("git_status_ms", 0.0),
+                    "ast_ms": overlay_timings.get("ast_ms", 0.0),
                     "overlay_ms": overlay_ms,
                     "cbm_client_total_ms": mcp_request_total_ms,
                     "tool_handler_total_ms": mcp_request_total_ms,
