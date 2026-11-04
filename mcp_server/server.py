@@ -295,7 +295,7 @@ async def analyze_impact(
     if file_path is not None:
         if not os.path.exists(file_path) or not os.path.isfile(file_path):
             overlay = WorkingTreeOverlay(root)
-            status_map = overlay.get_git_status_map()
+            status_map = await overlay.get_git_status_map_async()
             rel = os.path.relpath(file_path, root).replace("\\", "/")
             if rel in status_map and status_map[rel].is_deleted:
                 return format_json(response_envelope(
@@ -603,7 +603,7 @@ async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigrav
     if file_path is not None:
         if not os.path.exists(file_path) or not os.path.isfile(file_path):
             overlay = WorkingTreeOverlay(root)
-            status_map = overlay.get_git_status_map()
+            status_map = await overlay.get_git_status_map_async()
             rel = os.path.relpath(file_path, root).replace("\\", "/")
             if rel in status_map and status_map[rel].is_deleted:
                 return format_json(response_envelope(
