@@ -349,7 +349,7 @@ class CBMClient:
             effective_symbols = [s["qualified_name"] for s in analysis.get("symbols", [])]
             effective_calls = analysis.get("outgoing_calls", outgoing_calls)
 
-            resp_warnings = []
+            resp_warnings = list(analysis.get("warnings", []))
             if analysis.get("parse_error"):
                 resp_warnings.append(f"Working-tree parser error: {analysis['parse_error']}")
 
@@ -364,6 +364,8 @@ class CBMClient:
                 "status": analysis.get("status", "COMMITTED"),
                 "source_layer": analysis.get("source_layer", "committed"),
                 "is_deleted": analysis.get("is_deleted", False),
+                "overlay_available": analysis.get("overlay_available", True),
+                "is_partial": analysis.get("is_partial", False),
                 "parse_error": analysis.get("parse_error"),
                 "warnings": resp_warnings,
                 "_timings": {
@@ -683,7 +685,9 @@ class CBMClient:
                 "source_layer": insp.get("source_layer", "working_tree"),
                 "warnings": warnings,
                 "is_truncated": is_truncated,
-                "partial_failure": partial_failure,
+                "partial_failure": partial_failure or insp.get("is_partial", False),
+                "overlay_available": insp.get("overlay_available", True),
+                "is_partial": is_truncated or partial_failure or insp.get("is_partial", False),
                 "_timings": {
                     "queue_wait_ms": queue_wait_ms,
                     "sqlite_exec_ms": sqlite_exec_ms,
