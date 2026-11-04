@@ -3,6 +3,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import time
 from typing import Any, Optional
 from mcp_server.working_tree_overlay import WorkingTreeOverlay
@@ -872,6 +873,49 @@ class CBMClient:
                 res.setdefault("deployments", [])
             return res
 
+        # 8. search_graph Adapter (Qualified-name matching for dotted patterns)
+        if tool_name == "search_graph":
+            name_pattern = payload.get("name_pattern") or ""
+            label = payload.get("label") or ""
+            target_limit = int(payload.get("limit", 50))
+
+            # Case A: If dotted pattern is supplied, query qualified_name via Cypher first
+            if "." in name_pattern:
+                q_regex = self._build_qualified_regex(name_pattern).replace('"', '\\"')
+                clean_label = label.replace('"', '\\"') if label else ""
+                label_clause = f' AND n.label = "{clean_label}"' if clean_label else ""
+                cypher = (
+                    f'MATCH (n) WHERE n.qualified_name =~ "{q_regex}"{label_clause} '
+                    f'RETURN n.name as name, n.qualified_name as qualified_name, n.label as label, '
+                    f'n.file_path as file_path, n.start_line as start_line, n.end_line as end_line '
+                    f'ORDER BY n.file_path, n.name, n.qualified_name LIMIT {target_limit + 1}'
+                )
+                cypher_res = await self._exec_raw("query_graph", {"query": cypher, "project": project_id})
+                if isinstance(cypher_res, dict):
+                    rows = cypher_res.get("rows", [])
+                    if rows:
+                        has_more = len(rows) > target_limit
+                        rows = rows[:target_limit]
+                        results = [
+                            {
+                                "name": r[0] if len(r) > 0 and r[0] is not None else "",
+                                "qualified_name": r[1] if len(r) > 1 and r[1] is not None else "",
+                                "label": r[2] if len(r) > 2 and r[2] is not None else "",
+                                "file_path": r[3] if len(r) > 3 and r[3] is not None else "",
+                                "start_line": int(r[4]) if len(r) > 4 and r[4] is not None and str(r[4]).isdigit() else 0,
+                                "end_line": int(r[5]) if len(r) > 5 and r[5] is not None and str(r[5]).isdigit() else 0,
+                            }
+                            for r in rows
+                        ]
+                        return {
+                            "total": len(results),
+                            "results": results,
+                            "has_more": has_more,
+                        }
+
+            # Case B: Standard name_pattern execution via CBM CLI (also serves as fallback if qualified regex had 0 rows)
+            return await self._exec_raw("search_graph", payload)
+
         # Standard tool execution
         tool_map = {
             "analyze_impact": "detect_changes",
@@ -934,6 +978,19 @@ class CBMClient:
             except Exception as e:
                 logger.error(f"Failed to execute CBM tool {actual_tool}: {e}")
                 raise
+
+    @staticmethod
+    def _build_qualified_regex(pattern: str) -> str:
+        clean = pattern.strip()
+        if clean.endswith(".*"):
+            prefix = clean[:-2]
+            parts = prefix.split(".")
+            joined = "\\.".join(re.escape(p) for p in parts if p)
+            return f".*(\\.|^){joined}(\\..*|$)"
+        else:
+            parts = clean.split(".")
+            joined = "\\.".join(re.escape(p) for p in parts if p)
+            return f".*(\\.|^){joined}$"
 
 
 cbm = CBMClient()

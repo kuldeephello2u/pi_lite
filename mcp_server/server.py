@@ -1007,12 +1007,44 @@ async def _record_helper(event: str, success: bool, agent: str, task_id: str | N
         params["extra_telemetry"] = extra_telemetry
     return await record_outcome(**params)
 
+SUPPORTED_MODES = {"DEV", "LISTING", "REVIEW"}
+
 @mcp.tool()
-async def task_started(objective: str | None = None, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
+async def task_started(
+    objective: str | None = None,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None,
+    mode: str | None = None,
+    category: str | None = None,
+) -> str:
     """Record that an Antigravity task started."""
+    if mode is not None:
+        norm_mode = mode.strip().upper()
+        if norm_mode not in SUPPORTED_MODES:
+            raise ValueError(f"Invalid mode '{mode}'. Supported modes are: {', '.join(sorted(SUPPORTED_MODES))}")
+        mode = norm_mode
+
     # Map 'objective' to 'intent' if intent is missing to preserve backward compatibility
     final_intent = intent if intent is not None else objective
-    return await _record_helper("task_started", True, agent, task_id, session_id, workspace, final_intent)
+    extra: dict[str, Any] = {}
+    if mode is not None:
+        extra["mode"] = mode
+    if category is not None:
+        extra["category"] = category
+
+    return await _record_helper(
+        "task_started",
+        True,
+        agent,
+        task_id,
+        session_id,
+        workspace,
+        final_intent,
+        extra_telemetry=extra if extra else None,
+    )
 
 @mcp.tool()
 async def edit_completed(files_changed: int = 1, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
