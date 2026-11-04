@@ -275,7 +275,20 @@ async def main():
         res_del = await client.execute("analyze_file_impact", {"file_path": "catalog/core/models.py", "workspace": WS})
         status_del = res_del.get("status") == "DELETED" and res_del.get("symbols") == [] and res_del.get("aggregate_risk_score") == 0.0
 
-    print(f"  -> Clean: {status_clean} | Modified: {status_mod} | Untracked: {status_untracked} | Deleted: {status_del}")
+    # State 5: Staged modification
+    mock_staged = {
+        "symbols": [{"name": "StagedSym", "qualified_name": "catalog.core.models.StagedSym", "kind": "function"}],
+        "outgoing_calls": [],
+        "status": "STAGED",
+        "source_layer": "staged",
+        "is_deleted": False,
+        "parse_error": None,
+    }
+    with patch("mcp_server.cbm_client.WorkingTreeOverlay.get_effective_file_analysis", return_value=mock_staged):
+        res_staged = await client.execute("inspect_file", {"path": "catalog/core/models.py", "workspace": WS})
+        status_staged = res_staged.get("status") == "STAGED" and "catalog.core.models.StagedSym" in res_staged.get("symbols", [])
+
+    print(f"  -> Clean: {status_clean} | Modified: {status_mod} | Untracked: {status_untracked} | Deleted: {status_del} | Staged: {status_staged}")
 
     # --------------------------------------------------------------------------
     # Output Consolidated Results Table
@@ -344,6 +357,7 @@ async def main():
         "working_tree_scenarios": {
             "clean_handled": status_clean,
             "modified_handled": status_mod,
+            "staged_handled": status_staged,
             "untracked_handled": status_untracked,
             "deleted_handled": status_del,
         }
