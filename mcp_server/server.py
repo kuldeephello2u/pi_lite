@@ -275,7 +275,7 @@ async def analyze_impact(
     workspace: str | None = None,
     intent: str | None = None,
 ) -> str:
-    """Analyze the impact of a symbol or file change across the graph."""
+    """Assess blast radius, impacted graph nodes, and risk score across the repository before editing a file or symbol."""
     start = perf_counter()
     root = target_root(workspace)
 
@@ -594,7 +594,7 @@ async def analyze_impact(
 
 @mcp.tool()
 async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
-    """Trace dependencies for a given symbol up to a certain depth."""
+    """Trace dependency paths, callers, and downstream relationships for a symbol across the graph up to a specified depth."""
     start = perf_counter()
     bounded_depth = max(1, min(int(depth), 8))
     root = target_root(workspace)
@@ -1020,7 +1020,7 @@ async def task_started(
     mode: str | None = None,
     category: str | None = None,
 ) -> str:
-    """Record that an Antigravity task started."""
+    """Record task initiation with intent, objective, active operating mode (DEV, LISTING, REVIEW), and category."""
     if mode is not None:
         norm_mode = mode.strip().upper()
         if norm_mode not in SUPPORTED_MODES:
@@ -1048,7 +1048,7 @@ async def task_started(
 
 @mcp.tool()
 async def edit_completed(files_changed: int = 1, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
-    """Record that an Antigravity task produced an edit."""
+    """Record a completed batch of file modifications for task provenance. Call once per cohesive edit batch."""
     return await _record_helper("edit_completed", True, agent, task_id, session_id, workspace, intent, files_changed=files_changed)
 
 @mcp.tool()
@@ -1423,7 +1423,7 @@ async def suggest_verification_plan(
 
 @mcp.tool()
 async def commit_created(agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
-    """Record that an Antigravity task created a commit."""
+    """Record that a Git commit was successfully created for the active task."""
     return await _record_helper("commit_created", True, agent, task_id, session_id, workspace, intent)
 
 async def task_abandoned(agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
@@ -1585,7 +1585,7 @@ async def preflight_batch(
     session_id: str | None = None,
     intent: str | None = None
 ) -> str:
-    """Run a batch preflight check to estimate impact, trace dependencies, and suggest verification plans in one call."""
+    """Execute a combined preflight workflow in one call: estimates impact, traces dependencies, and generates a verification plan."""
     start = perf_counter()
     root = target_root(workspace)
     effective_targets = targets if targets is not None else (file_paths or [])
@@ -2591,7 +2591,7 @@ async def query_graph(query: str) -> str:
 
 @mcp.tool()
 async def search_graph(name_pattern: str, label: str = "") -> str:
-    """Search for codebase nodes by pattern or label."""
+    """Locate indexed symbols, classes, functions, and qualified class methods (e.g. 'CertifiedStateBundle.*') in the AST graph before broad source searching. For literal text, config files, or unindexed files, use shell tools."""
     start = perf_counter()
     try:
         params = {"name_pattern": name_pattern}
