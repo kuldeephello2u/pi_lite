@@ -85,6 +85,7 @@ class UniversalTopologyEngine:
         limit_total_bytes = max_total_bytes if max_total_bytes is not None else self.max_total_bytes
 
         cache = get_cache_for_root(canon_root)
+        scan_generation = cache.allocate_scan_generation()
 
         # 1. Cached Query Mode (instant return if snapshot exists)
         if mode == "cached":
@@ -293,8 +294,8 @@ class UniversalTopologyEngine:
             truncated=truncated,
         )
 
-        # Atomically publish snapshot and prune deleted files inside lock
-        cache.publish_snapshot(working_entries, all_candidate_paths, topology)
+        # Atomically publish snapshot and prune deleted files inside lock with generation guard
+        cache.publish_snapshot(working_entries, all_candidate_paths, topology, generation=scan_generation)
         return topology
 
     def _analyze_file(

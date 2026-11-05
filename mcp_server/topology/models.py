@@ -123,6 +123,12 @@ class ScanDiagnostic:
     code: str  # "UNSUPPORTED_LANGUAGE" | "PARSE_ERROR" | "READ_FAILED" | "RESOURCE_LIMIT"
     message: str
 
+    def __post_init__(self):
+        # Universal sanitization boundary on diagnostic messages
+        if self.message and ("://" in self.message or "password" in self.message.lower() or "secret" in self.message.lower()):
+            from .adapters.data.database_config import sanitize_sensitive_text
+            object.__setattr__(self, "message", sanitize_sensitive_text(self.message))
+
 
 @dataclass
 class ScanMetrics:

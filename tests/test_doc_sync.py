@@ -197,8 +197,8 @@ async def test_postflight_batch_mandatory_documentation_resolved():
 
         checklist = res["data"]["documentation"]["checklist"]
         microservice_doc = next(item for item in checklist if item["doc_path"] == "docs/microservice_topology.md")
-        assert microservice_doc["status"] == "reviewed"
-        # Since the mandatory doc was reviewed, no mandatory action is raised for it
+        assert microservice_doc["status"] == "updated_in_batch"
+        # Since the mandatory doc was included in the change set, no mandatory action is raised for it
         assert not any("docs/microservice_topology.md" in a for a in res["actions"])
 
 

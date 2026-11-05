@@ -9,27 +9,18 @@ from ...models import NormalizedEntity, NormalizedRelationship
 from ..base import TopologyAdapter, AdapterDescriptor, AdapterScanResult
 
 
-def sanitize_connection_url(url: str) -> str:
-    """Masks username, password, tokens, and query credentials to prevent security leaks.
-
-    Handles:
-    - Standard user:password@host -> user:***@host
-    - Password only :password@host -> :***@host
-    - Complex passwords with @, !, #, :, etc. -> user:***@host
-    - URI-encoded credentials user:p%40ss%3Aword@host -> user:***@host
-    - Environment variable syntax user:${DB_PASS}@host -> user:***@host
-    - Query parameter credentials ?password=secret or &auth_token=xyz -> ?password=***
+def sanitize_sensitive_text(text: str) -> str:
+    """Universal boundary scrubber: strips passwords, URIs, and tokens from any string,
+    including error messages, diagnostics, exception logs, and telemetry.
     """
-    if not url:
+    if not text:
         return ""
-
-    # 1. Mask authority credentials: user:pass@ or :pass@
+    # 1. Mask URI authority credentials
     sanitized = re.sub(
         r"://([^/:@\s]*):([^/\s]+)@([^/:?#\s]+)",
         r"://\1:***@\3",
-        url,
+        text,
     )
-
     # 2. Mask query parameter credentials
     sanitized = re.sub(
         r"([?&](?:password|passwd|pwd|secret|token|auth_token)=)[^&\s]+",
@@ -37,8 +28,19 @@ def sanitize_connection_url(url: str) -> str:
         sanitized,
         flags=re.I,
     )
-
+    # 3. Mask assignment-style credentials
+    sanitized = re.sub(
+        r"((?:password|passwd|secret|token|api_key)\s*[:=]\s*[\"']?)[^\"'\s,;]+([\"']?)",
+        r"\1***\2",
+        sanitized,
+        flags=re.I,
+    )
     return sanitized
+
+
+def sanitize_connection_url(url: str) -> str:
+    """Masks username, password, tokens, and query credentials to prevent security leaks."""
+    return sanitize_sensitive_text(url)
 
 
 class DatabaseConfigAdapter(TopologyAdapter):

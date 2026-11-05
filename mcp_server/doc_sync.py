@@ -17,7 +17,7 @@ class DocumentationChecklistItem:
     """A single document evaluated for synchronization."""
     doc_path: str
     title: str
-    status: str  # "reviewed" | "unreviewed" | "missing" | "needs_update"
+    status: str  # "updated_in_batch" | "unreviewed" | "missing" | "needs_update"
     priority: str  # "mandatory" | "recommended" | "optional"
     reason: str
     suggested_sections: list[str] = field(default_factory=list)
@@ -148,7 +148,7 @@ class DocumentationImpactDetector:
                         if not doc_path.exists():
                             status = "missing"
                         elif doc_rel in changed_files:
-                            status = "reviewed"
+                            status = "updated_in_batch"
                         else:
                             status = "needs_update"
 
@@ -164,7 +164,7 @@ class DocumentationImpactDetector:
                         else:
                             existing = matched_items[doc_rel]
                             if doc_rel in changed_files:
-                                existing.status = "reviewed"
+                                existing.status = "updated_in_batch"
                             if priority == "mandatory":
                                 existing.priority = "mandatory"
                             for sec in rule.get("suggested_sections", []):

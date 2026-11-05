@@ -1296,4 +1296,83 @@ def test_full_64_char_sha256_fingerprint_invalidation(tmp_path):
     assert scan2["http_routes"][0]["path"] == "/v1/calculate/200"
 
 
+# ==============================================================================
+# 30. Snapshot Generation Ordering Under Concurrent Scans
+# ==============================================================================
+
+def test_snapshot_generation_ordering():
+    """
+    Proves that an older scan generation cannot overwrite a newer published snapshot,
+    preventing race conditions when concurrent scans complete out of order.
+    """
+    from mcp_server.topology.cache import IncrementalTopologyCache
+    from mcp_server.topology.models import ServiceTopology, HttpRoute
+
+    cache = IncrementalTopologyCache(root="/tmp/repo")
+
+    # Allocate two sequential scan generations
+    gen1 = cache.allocate_scan_generation()
+    gen2 = cache.allocate_scan_generation()
+    assert gen1 == 1
+    assert gen2 == 2
+
+    topo1 = ServiceTopology(
+        root="/tmp/repo",
+        services=["s1"],
+        http_routes=[HttpRoute(file="/tmp/repo/a.py", method="GET", path="/v1", framework="fastapi")],
+        proto_rpcs=[],
+        topics=[],
+        deployments=[],
+    )
+
+    topo2 = ServiceTopology(
+        root="/tmp/repo",
+        services=["s2"],
+        http_routes=[HttpRoute(file="/tmp/repo/b.py", method="GET", path="/v2", framework="fastapi")],
+        proto_rpcs=[],
+        topics=[],
+        deployments=[],
+    )
+
+    # Scan 2 finishes first and publishes snapshot with generation 2
+    pub2 = cache.publish_snapshot({}, set(), topo2, generation=gen2)
+    assert pub2 is True
+    assert cache.published_generation == 2
+    assert cache.get_cached_topology().http_routes[0].path == "/v2"
+
+    # Scan 1 finishes later and tries to publish snapshot with generation 1 (stale)
+    pub1 = cache.publish_snapshot({}, set(), topo1, generation=gen1)
+    assert pub1 is False
+    assert cache.published_generation == 2
+    # Verify cached snapshot was NOT overwritten by stale scan
+    assert cache.get_cached_topology().http_routes[0].path == "/v2"
+
+
+# ==============================================================================
+# 31. Universal Diagnostic Credential Sanitization
+# ==============================================================================
+
+def test_universal_diagnostic_sanitization():
+    """
+    Proves that sensitive credentials, connection URIs, and secret tokens in
+    ScanDiagnostic messages are scrubbed automatically at the model boundary.
+    """
+    from mcp_server.topology.models import ScanDiagnostic
+
+    diag = ScanDiagnostic(
+        file="config.py",
+        severity="error",
+        code="PARSE_ERROR",
+        message="Failed connecting to postgresql://admin:super_secret_p%40ss@db.internal:5432/app with token=abc123xyz and password=MySecret!",
+    )
+
+    assert "super_secret_p%40ss" not in diag.message
+    assert "abc123xyz" not in diag.message
+    assert "MySecret!" not in diag.message
+    assert "postgresql://admin:***@db.internal:5432/app" in diag.message
+    assert "token=***" in diag.message
+    assert "password=***" in diag.message
+
+
+
 

@@ -62,6 +62,20 @@ class IncrementalTopologyCache:
         self._entries: dict[str, FileCacheEntry] = {}
         self._cached_topology: ServiceTopology | None = None
         self._lock = threading.RLock()
+        self._current_scan_generation: int = 0
+        self._published_generation: int = 0
+
+    def allocate_scan_generation(self) -> int:
+        """Allocates a monotonically increasing generation counter for an active scan."""
+        with self._lock:
+            self._current_scan_generation += 1
+            return self._current_scan_generation
+
+    @property
+    def published_generation(self) -> int:
+        """Returns the generation sequence number of the currently published topology."""
+        with self._lock:
+            return self._published_generation
 
     def is_file_current(
         self,
@@ -129,14 +143,29 @@ class IncrementalTopologyCache:
         entries: dict[str, FileCacheEntry],
         current_candidate_paths: set[str],
         topology: ServiceTopology,
-    ) -> None:
-        """Atomically publishes new/updated entries, prunes missing files, and updates snapshot."""
+        generation: int = 0,
+    ) -> bool:
+        """Atomically publishes new/updated entries, prunes missing files, and updates snapshot.
+
+        Enforces generation ordering: an older scan finishing after a newer scan has published
+        will not overwrite the published topology snapshot.
+        """
         with self._lock:
+            # Monotonic publication guard
+            if generation > 0 and generation < self._published_generation:
+                # Still integrate parsed file entries to avoid wasted parse work
+                self._entries.update(entries)
+                return False
+
+            if generation > 0:
+                self._published_generation = generation
+
             self._entries.update(entries)
             cached_paths = set(self._entries.keys())
             for deleted in cached_paths - current_candidate_paths:
                 self._entries.pop(deleted, None)
             self._cached_topology = topology
+            return True
 
     def all_entries(self) -> list[FileCacheEntry]:
         """Returns all cached file entries."""
