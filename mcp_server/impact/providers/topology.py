@@ -1,0 +1,237 @@
+"""Topology Impact Provider mapping code files and symbols to services, routes, RPCs, and topics."""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any
+
+from ..models import (
+    ConfidenceTier,
+    ImpactedEntity,
+    ImpactWarning,
+    UnifiedImpactEdge,
+    UnifiedImpactQuery,
+)
+from .base import ImpactProvider, ProviderResult
+from ...topology_scanner import scan_service_topology
+from ...topology.service_identity import ServiceIdentityResolver
+
+logger = logging.getLogger(__name__)
+
+
+def _is_file_match(path1: str, path2: str) -> bool:
+    if path1 == path2:
+        return True
+    p1 = path1.replace("\\", "/").strip("./")
+    p2 = path2.replace("\\", "/").strip("./")
+    return p1 == p2 or p1.endswith("/" + p2) or p2.endswith("/" + p1)
+
+
+class TopologyImpactProvider(ImpactProvider):
+    """Maps modified code files and symbols to exposed API routes, RPC contracts, message topics, and service boundaries."""
+
+    @property
+    def name(self) -> str:
+        return "topology"
+
+    async def analyze(self, query: UnifiedImpactQuery, context: dict[str, Any]) -> ProviderResult:
+        entities: list[ImpactedEntity] = []
+        edges: list[UnifiedImpactEdge] = []
+        warnings: list[ImpactWarning] = []
+
+        root = Path(query.workspace_root).resolve()
+        resolver = ServiceIdentityResolver()
+
+        # 1. Retrieve topology snapshot (from context if precomputed, otherwise scan cached/incremental)
+        topo = context.get("topology")
+        if topo is None:
+            try:
+                topo = scan_service_topology(root_path=str(root), mode="incremental")
+            except Exception as e:
+                logger.warning(f"Topology scan failed in TopologyImpactProvider: {e}")
+                warnings.append(
+                    ImpactWarning(
+                        code="TOPOLOGY_SCAN_FAILED",
+                        message=f"Topology extraction failed: {e}",
+                        severity="warning",
+                    )
+                )
+                return ProviderResult(warnings=warnings)
+
+        clean_target_files = {f.replace("\\", "/").strip("./") for f in query.files}
+        target_symbols_lower = {s.lower() for s in query.symbols}
+
+        # 2. Resolve Service Boundaries for Target Files
+        resolved_services: set[str] = set()
+        for file_path in query.files:
+            abs_p = root / file_path if not Path(file_path).is_absolute() else Path(file_path)
+            res = resolver.resolve_detailed(root, abs_p)
+            svc_name = res.service
+            if svc_name and svc_name not in resolved_services and svc_name != "root":
+                resolved_services.add(svc_name)
+                tier_val = (
+                    ConfidenceTier.PROBABLE_SERVICE.value
+                    if res.tier == "confirmed_service"
+                    else ConfidenceTier.PROBABLE_COMPONENT.value
+                    if res.tier == "probable_component"
+                    else ConfidenceTier.UNRESOLVED.value
+                )
+                svc_entity_id = f"service:{svc_name}"
+                entities.append(
+                    ImpactedEntity(
+                        id=svc_entity_id,
+                        entity_type="service",
+                        name=svc_name,
+                        path=file_path,
+                        confidence=res.confidence,
+                        tier=tier_val,
+                        reason=f"Encloses changed file {file_path}",
+                        direct_or_transitive="direct",
+                        metadata={
+                            "deployable": res.deployable,
+                            "tier": res.tier,
+                            "source": res.source,
+                        },
+                    )
+                )
+                edges.append(
+                    UnifiedImpactEdge(
+                        source=f"file:{file_path}",
+                        target=svc_entity_id,
+                        relationship="runs",
+                        confidence=res.confidence,
+                        tier=tier_val,
+                    )
+                )
+
+        # 3. HTTP Routes Mapping
+        for route in topo.get("http_routes", []):
+            route_file = route.get("file", "").replace("\\", "/").strip("./")
+            path = route.get("path", "")
+            method = route.get("method", "GET").upper()
+            framework = route.get("framework", "")
+
+            # Match on file path or matching symbol in path
+            file_match = any(_is_file_match(route_file, tf) for tf in clean_target_files)
+            symbol_match = any(sym in path.lower() for sym in target_symbols_lower) if target_symbols_lower else False
+
+            if file_match or symbol_match:
+                route_id = f"http_route:{method}:{path}"
+                confidence = 1.0 if file_match else 0.50
+                tier = ConfidenceTier.CONFIRMED_DIRECT.value if file_match else ConfidenceTier.INFERRED_CONTRACT.value
+                reason = f"Defined in changed file {route_file}" if file_match else f"Path contains target symbol keyword"
+
+                entities.append(
+                    ImpactedEntity(
+                        id=route_id,
+                        entity_type="http_route",
+                        name=f"{method} {path}",
+                        path=route_file,
+                        confidence=confidence,
+                        tier=tier,
+                        reason=reason,
+                        direct_or_transitive="direct" if file_match else "transitive",
+                        metadata={
+                            "method": method,
+                            "path": path,
+                            "framework": framework,
+                            "file": route_file,
+                        },
+                    )
+                )
+                edges.append(
+                    UnifiedImpactEdge(
+                        source=f"file:{route_file}",
+                        target=route_id,
+                        relationship="exposes",
+                        confidence=confidence,
+                        tier=tier,
+                    )
+                )
+
+        # 4. Proto RPC Contracts Mapping
+        for rpc_item in topo.get("proto_rpcs", []):
+            rpc_file = rpc_item.get("file", "").replace("\\", "/").strip("./")
+            service = rpc_item.get("service", "")
+            rpc_name = rpc_item.get("rpc", "")
+
+            file_match = any(_is_file_match(rpc_file, tf) for tf in clean_target_files)
+            symbol_match = rpc_name.lower() in target_symbols_lower or service.lower() in target_symbols_lower
+
+            if file_match or symbol_match:
+                rpc_id = f"proto_rpc:{service}:{rpc_name}"
+                confidence = 1.0 if file_match else 0.85
+                tier = ConfidenceTier.CONFIRMED_DIRECT.value if file_match else ConfidenceTier.CONFIRMED_TRANSITIVE.value
+
+                entities.append(
+                    ImpactedEntity(
+                        id=rpc_id,
+                        entity_type="proto_rpc",
+                        name=f"{service}.{rpc_name}",
+                        path=rpc_file,
+                        confidence=confidence,
+                        tier=tier,
+                        reason=f"Defined in {rpc_file}",
+                        direct_or_transitive="direct" if file_match else "transitive",
+                        metadata=rpc_item,
+                    )
+                )
+                edges.append(
+                    UnifiedImpactEdge(
+                        source=f"file:{rpc_file}",
+                        target=rpc_id,
+                        relationship="exposes",
+                        confidence=confidence,
+                        tier=tier,
+                    )
+                )
+
+        # 5. Pub/Sub Broker Topics Mapping
+        for topic_item in topo.get("topics", []):
+            topic_file = topic_item.get("file", "").replace("\\", "/").strip("./")
+            topic_name = topic_item.get("topic", "")
+            role = topic_item.get("role", "producer")
+            protocol = topic_item.get("protocol", "message_broker")
+
+            file_match = any(_is_file_match(topic_file, tf) for tf in clean_target_files)
+            symbol_match = topic_name.lower() in target_symbols_lower
+
+            if file_match or symbol_match:
+                topic_id = f"topic:{topic_name}"
+                confidence = 1.0 if file_match else 0.50
+                tier = ConfidenceTier.CONFIRMED_DIRECT.value if file_match else ConfidenceTier.INFERRED_CONTRACT.value
+                rel_type = "publishes_to" if role in ("producer", "publish") else "consumes_from"
+
+                entities.append(
+                    ImpactedEntity(
+                        id=topic_id,
+                        entity_type="topic",
+                        name=topic_name,
+                        path=topic_file,
+                        confidence=confidence,
+                        tier=tier,
+                        reason=f"Message topic {role} in {topic_file}",
+                        direct_or_transitive="direct" if file_match else "transitive",
+                        metadata=topic_item,
+                    )
+                )
+                edges.append(
+                    UnifiedImpactEdge(
+                        source=f"file:{topic_file}",
+                        target=topic_id,
+                        relationship=rel_type,
+                        confidence=confidence,
+                        tier=tier,
+                    )
+                )
+
+        return ProviderResult(
+            entities=entities,
+            edges=edges,
+            warnings=warnings,
+            metadata={
+                "resolved_services": sorted(list(resolved_services)),
+                "http_routes_count": len([e for e in entities if e.entity_type == "http_route"]),
+                "topics_count": len([e for e in entities if e.entity_type == "topic"]),
+            },
+        )

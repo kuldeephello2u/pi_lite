@@ -591,6 +591,82 @@ async def analyze_impact(
 
 
 @mcp.tool()
+async def analyze_unified_impact(
+    files: list[str] | None = None,
+    symbols: list[str] | None = None,
+    file: str | None = None,
+    symbol: str | None = None,
+    max_depth: int = 3,
+    include_docs: bool = True,
+    include_db: bool = True,
+    include_topology: bool = True,
+    include_code: bool = True,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None,
+) -> str:
+    """Assess multi-domain unified impact across code AST callers, HTTP routes, RPCs, topics, database tables, and documentation."""
+    start = perf_counter()
+    root = target_root(workspace)
+
+    eff_files = list(files or [])
+    if file and file not in eff_files:
+        eff_files.append(file)
+    eff_symbols = list(symbols or [])
+    if symbol and symbol not in eff_symbols:
+        eff_symbols.append(symbol)
+
+    if not eff_files and not eff_symbols:
+        return format_json(response_envelope(
+            "Error: At least one target file or symbol must be provided.",
+            {"error": "Missing target file or symbol for unified impact analysis.", "status": "error"},
+            risk="low",
+            confidence=1.0,
+            scope="runtime",
+            meta={"tool": "analyze_unified_impact", "latency_ms": elapsed_ms(start)}
+        ))
+
+    from .impact import UnifiedImpactEngine, UnifiedImpactQuery
+    correlation = filter_correlation(agent, task_id, session_id, workspace, intent)
+    query = UnifiedImpactQuery(
+        files=eff_files,
+        symbols=eff_symbols,
+        workspace_root=root,
+        max_depth=max_depth,
+        include_docs=include_docs,
+        include_db=include_db,
+        include_topology=include_topology,
+        include_code=include_code,
+        correlation=correlation,
+    )
+
+    engine = UnifiedImpactEngine()
+    context = {"rpc": rpc}
+    report = await engine.analyze(query, context=context)
+
+    translator = PathTranslator(root)
+    report_dict = translator.translate_object_paths(report.to_dict())
+
+    actions = []
+    if report.risk_level == "high":
+        actions.append("High blast radius detected: review impacted API routes and database tables before modifying.")
+    if any(w.get("code") == "MANDATORY_DOC_DRIFT" for w in report.warnings):
+        actions.append("Mandatory documentation out of sync: update required docs in change set.")
+
+    return format_json(response_envelope(
+        report.summary,
+        report_dict,
+        risk=report.risk_level,
+        confidence=0.95,
+        scope="repo",
+        actions=actions,
+        meta={"tool": "analyze_unified_impact", "latency_ms": elapsed_ms(start)}
+    ))
+
+
+@mcp.tool()
 async def trace_dependencies(symbol: str, depth: int = 3, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     """Trace dependency paths, callers, and downstream relationships for a symbol across the graph up to a specified depth."""
     start = perf_counter()
