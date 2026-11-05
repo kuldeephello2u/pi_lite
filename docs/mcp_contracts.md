@@ -92,17 +92,31 @@ Depth must be bounded by the server. Traversal order must be deterministic for t
 
 ### `scan_topology`
 
-Extract microservice topology such as HTTP routes, RPCs, topics, and deployments.
+Extract microservice topology including HTTP routes, RPCs, topics, databases, tables, and deployments.
 
 Input:
 
 ```json
-{}
+{
+  "mode": "full | incremental | cached",
+  "workspace": "/absolute/path/to/workspace"
+}
 ```
 
 Scope: `repo`
 
-Expected data includes services, HTTP routes, proto RPCs, topics, deployment units, and scan budget metadata.
+Expected data includes:
+- `services`: list of discovered service boundaries.
+- `http_routes`: discovered HTTP endpoints and frameworks.
+- `proto_rpcs`: gRPC service and RPC contracts.
+- `topics`: event destinations with destination classification (`topic`, `queue`, `routing_key`, `channel`).
+- `deployments`: container and orchestration units (compose services, Kubernetes workloads, Dockerfiles).
+- `entities`: normalized architectural entity graph (`service`, `http_route`, `proto_rpc`, `message_topic`, `deployment_unit`, `database`, `database_table`, `orm_model`).
+- `relationships`: directional relationships (`calls`, `publishes_to`, `consumes_from`, `exposes`, `runs`, `connects_to`, `reads_from`, `writes_to`, `maps_to`, `foreign_key_to`).
+- `diagnostics`: parser notices, unsupported language warnings, and resource cutoffs.
+- `metrics`: telemetry and language discovery accounting.
+- `files_scanned`: integer candidate count.
+- `truncated`: boolean flag indicating if `MAX_FILES` (10k) or `MAX_TOTAL_BYTES` (50MB) budget was reached.
 
 ### `trace_service_flow`
 

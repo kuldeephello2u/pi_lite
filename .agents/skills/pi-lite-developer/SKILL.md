@@ -20,10 +20,12 @@ This skill guides software engineering agents working on repository development,
    - Always resolve the absolute filesystem path of the active workspace or worktree first, then pass that exact absolute path to the `workspace` argument across all `pi_lite` tool calls.
 3. **Project Isolation & Lifecycle Safeguards**:
    - Telemetry events and graph queries must be strictly scoped to the target repository/worktree. Generation timestamps and reader leases must be preserved.
-4. **Documentation-Driven Feature Development**:
-   - When developing or modifying Pi Lite itself, always evaluate the documentation impact of the change.
-   - New user-facing capabilities, MCP tools, configuration options, workflows, operational behavior, and architectural invariants must be documented in the appropriate location inside `pi_lite/docs/`.
-   - Do not consider a feature complete until its implementation, tests, and relevant documentation are completely consistent.
+4. **Documentation-Driven Feature Development & Impact Synchronization**:
+   - When developing or modifying Pi Lite itself or analyzed repositories, always evaluate the documentation impact of the change.
+   - Run the Documentation Impact Detector (`DocumentationImpactDetector`) to generate the synchronization checklist of affected architecture guides, MCP contracts, and onboarding documents.
+   - New user-facing capabilities, MCP tools, database adapters, configuration options, workflows, and invariants must be documented in the appropriate location inside `pi_lite/docs/`.
+   - All relative links and schema references must be verified with `DocumentationConsistencyValidator` and `pytest tests/test_onboarding_documentation.py`.
+   - Never consider a feature complete or mergeable until its implementation, tests, and documentation checklist are completely satisfied.
 
 ---
 

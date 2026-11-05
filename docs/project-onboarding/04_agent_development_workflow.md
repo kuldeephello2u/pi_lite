@@ -160,10 +160,11 @@ Every feature developed inside `pi_lite` must undergo a documentation impact ass
 A feature is only considered complete and ready for merge when it satisfies:
 1. **Implementation completed**: Code written with clean style and error handling.
 2. **Relevant tests added**: Unit, acceptance, and edge-case regression tests.
-3. **Existing documentation reviewed**: All touched features verified against docs.
-4. **New/changed capabilities documented**: User guides reflect actual behavior accurately.
-5. **MCP descriptions and schemas synchronized**: Tool parameter tables match live schemas.
-6. **Documentation validated**: `pytest tests/test_onboarding_documentation.py` passes with zero link or schema errors.
+3. **Documentation impact assessed**: Evaluated with `DocumentationImpactDetector` to generate the synchronization checklist.
+4. **Existing documentation reviewed**: All touched features verified against docs.
+5. **New/changed capabilities documented**: User guides, ADRs, and architecture docs reflect actual behavior accurately.
+6. **MCP descriptions and schemas synchronized**: Tool parameter tables match live schemas.
+7. **Documentation validated**: `pytest tests/test_onboarding_documentation.py` and `tests/test_doc_sync.py` pass with zero link, schema, or missing-document errors.
 
 ---
 
