@@ -243,11 +243,19 @@ class CBMClient:
             sqlite_success = False
 
             route = resolve_database_route(target_ws)
-            active_db_path = route.db_path
-            active_project_id = route.effective_project_id
-            active_ws = route.effective_workspace
+            explicit_project = payload.get("project")
+            if explicit_project and explicit_project not in (route.target_project_id, route.effective_project_id):
+                active_project_id = explicit_project
+                active_ws = target_ws
+                active_db_path = self.get_db_path(explicit_project)
+                is_safe = active_db_path.exists()
+            else:
+                active_db_path = route.db_path
+                active_project_id = route.effective_project_id
+                active_ws = route.effective_workspace
+                is_safe = route.is_safe and bool(active_db_path)
 
-            if use_sqlite and route.is_safe and active_db_path:
+            if use_sqlite and is_safe and active_db_path:
                 t_adapt_start = time.perf_counter()
                 try:
                     await self.sqlite_adapter.validate_schema(str(active_db_path), str(active_ws), active_project_id)
@@ -268,7 +276,7 @@ class CBMClient:
                     symbols = []
                     outgoing_calls = []
                     symbols_data = []
-            elif use_sqlite and not route.is_safe:
+            elif use_sqlite and not is_safe:
                 logger.debug(
                     "SQLite fast path not safe for workspace %s (%s); using CBM CLI fallback",
                     target_ws, route.divergence_reason or "unknown"
@@ -323,12 +331,15 @@ class CBMClient:
                 outgoing_calls = sorted(list(dict.fromkeys(outgoing_calls)))
 
                 # Shadow execution & comparative verification
-                if shadow_mode and route.is_safe and active_db_path:
+                if shadow_mode:
                     t_sql_start = time.perf_counter()
                     try:
-                        await self.sqlite_adapter.validate_schema(str(active_db_path), str(active_ws), active_project_id)
+                        db_target = active_db_path or self.get_db_path(project_id)
+                        if not is_safe or not db_target or not db_target.exists():
+                            raise CBMDatabaseError(f"Database route unsafe for workspace: {route.divergence_reason or 'database not found'}")
+                        await self.sqlite_adapter.validate_schema(str(db_target), str(active_ws), active_project_id)
                         res_sqlite = await self.sqlite_adapter.inspect_file(
-                            str(active_db_path), active_project_id, clean_rel, clean_raw, limit_calls=50
+                            str(db_target), active_project_id, clean_rel, clean_raw, limit_calls=50
                         )
                         sql_latency_ms = (time.perf_counter() - t_sql_start) * 1000.0
                         cli_trunc = cli_calls_count >= 50
@@ -486,11 +497,19 @@ class CBMClient:
             sqlite_success = False
 
             route = resolve_database_route(target_ws)
-            active_db_path = route.db_path
-            active_project_id = route.effective_project_id
-            active_ws = route.effective_workspace
+            explicit_project = payload.get("project")
+            if explicit_project and explicit_project not in (route.target_project_id, route.effective_project_id):
+                active_project_id = explicit_project
+                active_ws = target_ws
+                active_db_path = self.get_db_path(explicit_project)
+                is_safe = active_db_path.exists()
+            else:
+                active_db_path = route.db_path
+                active_project_id = route.effective_project_id
+                active_ws = route.effective_workspace
+                is_safe = route.is_safe and bool(active_db_path)
 
-            if use_sqlite and route.is_safe and active_db_path:
+            if use_sqlite and is_safe and active_db_path:
                 t_adapt_start = time.perf_counter()
                 try:
                     await self.sqlite_adapter.validate_schema(str(active_db_path), str(active_ws), active_project_id)
@@ -549,7 +568,7 @@ class CBMClient:
                     for sym in per_symbol_summary:
                         per_symbol_summary[sym]["impacted_count"] = 0
                         per_symbol_summary[sym]["risk_score"] = 0.0
-            elif use_sqlite and not route.is_safe:
+            elif use_sqlite and not is_safe:
                 logger.debug(
                     "SQLite fast path not safe for workspace %s (%s); using CBM CLI fallback",
                     target_ws, route.divergence_reason or "unknown"
@@ -637,13 +656,16 @@ class CBMClient:
                                 })
 
                 # Shadow execution & comparative verification
-                if shadow_mode and route.is_safe and active_db_path:
+                if shadow_mode:
                     t_sql_start = time.perf_counter()
                     try:
-                        await self.sqlite_adapter.validate_schema(str(active_db_path), str(active_ws), active_project_id)
+                        db_target = active_db_path or self.get_db_path(project_id)
+                        if not is_safe or not db_target or not db_target.exists():
+                            raise CBMDatabaseError(f"Database route unsafe for workspace: {route.divergence_reason or 'database not found'}")
+                        await self.sqlite_adapter.validate_schema(str(db_target), str(active_ws), active_project_id)
                         parsed_limit = int(limit) if limit is not None else None
                         rows_ext_sql, rows_int_sql, is_truncated_sql = await self.sqlite_adapter.get_dependencies(
-                            str(active_db_path), active_project_id, clean_rel, clean_file, limit=parsed_limit
+                            str(db_target), active_project_id, clean_rel, clean_file, limit=parsed_limit
                         )
                         sql_latency_ms = (time.perf_counter() - t_sql_start) * 1000.0
 
