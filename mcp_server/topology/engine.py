@@ -23,7 +23,12 @@ from .registry import TopologyAdapterRegistry, get_default_registry
 from .language_detection import detect_language, is_candidate_topology_file
 from .service_identity import ServiceIdentityResolver
 from .relationships import synthesize_relationships
-from .cache import IncrementalTopologyCache, FileCacheEntry, get_cache_for_root
+from .cache import (
+    IncrementalTopologyCache,
+    FileCacheEntry,
+    get_cache_for_root,
+    compute_content_fingerprint,
+)
 
 IGNORE_DIRS = {
     ".git", "target", "node_modules", ".pi_lite", "venv", ".venv",
@@ -186,13 +191,15 @@ class UniversalTopologyEngine:
                 services.add(svc_name)
                 language = detect_language(file_path)
 
-                # Incremental mode: check cache
-                if mode == "incremental" and cache.is_file_current(rel_path, mtime, file_size):
+                # Incremental mode: check cache with cryptographic content fingerprint
+                if mode == "incremental":
                     cached_entry = cache.get_file_entry(rel_path)
-                    if cached_entry is not None:
-                        file_entries.append(cached_entry)
-                        metrics.analyzed_files += 1
-                        continue
+                    if cached_entry is not None and cached_entry.size == file_size:
+                        curr_hash = compute_content_fingerprint(file_path)
+                        if cached_entry.mtime == mtime and cached_entry.content_hash == curr_hash:
+                            file_entries.append(cached_entry)
+                            metrics.analyzed_files += 1
+                            continue
 
                 # Execute File Analysis
                 entry = self._analyze_file(
@@ -329,6 +336,7 @@ class UniversalTopologyEngine:
             size=file_size,
             language=language,
             service=svc_name,
+            content_hash=compute_content_fingerprint(ctx.get_text()),
         )
 
         # Execute each matching adapter with shared ScanContext (Read Once, Parse Once)

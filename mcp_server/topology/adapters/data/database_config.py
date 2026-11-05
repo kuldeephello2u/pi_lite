@@ -9,6 +9,11 @@ from ...models import NormalizedEntity, NormalizedRelationship
 from ..base import TopologyAdapter, AdapterDescriptor, AdapterScanResult
 
 
+def sanitize_connection_url(url: str) -> str:
+    """Masks username and password in connection strings to avoid credential leaks."""
+    return re.sub(r"://([^/:@]+):([^/]+)@([^/:?#]+)", r"://\1:***@\3", url)
+
+
 class DatabaseConfigAdapter(TopologyAdapter):
     """Adapter discovering database instances and connection relationships from configs and connection strings."""
 
@@ -56,6 +61,7 @@ class DatabaseConfigAdapter(TopologyAdapter):
 
                 line_no = text[:m.start()].count("\n") + 1
                 db_id = NormalizedEntity.make_id(ctx.service, "database", db_name)
+                sanitized = sanitize_connection_url(m.group(0))
 
                 entities.append(
                     NormalizedEntity(
@@ -67,10 +73,15 @@ class DatabaseConfigAdapter(TopologyAdapter):
                         line=line_no,
                         language=ctx.language,
                         framework=engine,
-                        source="code_analysis",
+                        source="configuration",
                         confidence=0.9,
-                        evidence=f"{engine} connection string: {m.group(0)[:40]}...",
-                        attributes={"engine": engine, "database_name": db_name},
+                        evidence=f"{engine} connection: {sanitized}",
+                        attributes={
+                            "engine": engine,
+                            "database_name": db_name,
+                            "evidence_classification": "configuration",
+                            "sanitized_uri": sanitized,
+                        },
                     )
                 )
 
@@ -81,7 +92,11 @@ class DatabaseConfigAdapter(TopologyAdapter):
                         rel_type="connects_to",
                         evidence=f"Service '{ctx.service}' connects to {engine} database '{db_name}'",
                         confidence=0.9,
-                        attributes={"engine": engine, "database": db_name},
+                        attributes={
+                            "engine": engine,
+                            "database": db_name,
+                            "evidence_classification": "configuration",
+                        },
                     )
                 )
 

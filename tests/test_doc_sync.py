@@ -87,3 +87,43 @@ def test_documentation_link_consistency_validator():
     issues = validator.validate_links(["docs", ".agents/skills"])
     assert issues == [], f"Found broken relative documentation links: {issues}"
 
+
+@pytest.mark.asyncio
+async def test_postflight_batch_documentation_integration():
+    """
+    Proves that calling postflight_batch evaluates working tree modifications,
+    attaching the documentation impact report and surfacing mandatory documentation actions.
+    """
+    import json
+    from unittest.mock import AsyncMock, patch
+    from mcp_server.server import postflight_batch
+    from mcp_server.working_tree_overlay import GitStatusResult, WorkingTreeFileState
+
+    mock_res = GitStatusResult(
+        available=True,
+        status_map={
+            "mcp_server/topology/adapters/data/sql_schema.py": WorkingTreeFileState(
+                rel_path="mcp_server/topology/adapters/data/sql_schema.py",
+                abs_path=str(PI_LITE_ROOT / "mcp_server/topology/adapters/data/sql_schema.py"),
+                status="MODIFIED",
+                is_deleted=False,
+            )
+        }
+    )
+
+    with patch("mcp_server.server.WorkingTreeOverlay.get_git_status_map_async", new_callable=AsyncMock) as mock_status:
+        mock_status.return_value = mock_res
+        res_raw = await postflight_batch(files_changed=1, tests_passed=True, workspace=str(PI_LITE_ROOT))
+        res = json.loads(res_raw)
+
+        assert "data" in res
+        data = res["data"]
+        assert "documentation" in data
+        checklist = data["documentation"]["checklist"]
+        doc_paths = {item["doc_path"] for item in checklist}
+        assert "docs/architecture/database_discovery.md" in doc_paths
+
+        # Assert mandatory review actions are surfaced to agent
+        assert len(res["actions"]) > 0
+        assert any("Mandatory documentation review required" in a for a in res["actions"])
+

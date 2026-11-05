@@ -90,10 +90,14 @@ class PythonOrmAdapter(TopologyAdapter):
                     line=node.lineno,
                     language="python",
                     framework="SQLAlchemy/ORM",
-                    source="code_analysis",
+                    source="framework_annotation",
                     confidence=1.0,
                     evidence=f"class {node.name}(...)",
-                    attributes={"class_name": node.name, "table_name": table_name},
+                    attributes={
+                        "class_name": node.name,
+                        "table_name": table_name,
+                        "evidence_classification": "direct_static",
+                    },
                 )
             )
 
@@ -108,10 +112,14 @@ class PythonOrmAdapter(TopologyAdapter):
                     line=node.lineno,
                     language="python",
                     framework="SQLAlchemy/ORM",
-                    source="code_analysis",
+                    source="framework_annotation",
                     confidence=0.95,
                     evidence=f"__tablename__ = {table_name!r}",
-                    attributes={"table_name": table_name, "model": node.name},
+                    attributes={
+                        "table_name": table_name,
+                        "model": node.name,
+                        "evidence_classification": "direct_static",
+                    },
                 )
             )
 
@@ -123,7 +131,11 @@ class PythonOrmAdapter(TopologyAdapter):
                     rel_type="maps_to",
                     evidence=f"ORM model {node.name} maps to table {table_name}",
                     confidence=1.0,
-                    attributes={"model": node.name, "table": table_name},
+                    attributes={
+                        "model": node.name,
+                        "table": table_name,
+                        "evidence_classification": "direct_static",
+                    },
                 )
             )
 
@@ -135,7 +147,10 @@ class PythonOrmAdapter(TopologyAdapter):
                     rel_type="reads_from",
                     evidence=f"Service '{ctx.service}' references table '{table_name}' via model '{node.name}'",
                     confidence=0.9,
-                    attributes={"model": node.name},
+                    attributes={
+                        "model": node.name,
+                        "evidence_classification": "query_callsite",
+                    },
                 )
             )
 
@@ -166,7 +181,11 @@ class PythonOrmAdapter(TopologyAdapter):
                                             rel_type="foreign_key_to",
                                             evidence=f"ForeignKey({ref_val!r})",
                                             confidence=1.0,
-                                            attributes={"target_table": target_table, "target_column": target_col},
+                                            attributes={
+                                                "target_table": target_table,
+                                                "target_column": target_col,
+                                                "evidence_classification": "direct_static",
+                                            },
                                         )
                                     )
 

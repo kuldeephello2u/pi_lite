@@ -1,11 +1,13 @@
 """Incremental caching layer for Pi Lite Universal Topology Engine.
 
 Supports sub-millisecond cached topology queries and fast incremental scans
-by caching per-file extraction results indexed by modification time and file size.
+by caching per-file extraction results indexed by modification time, file size,
+and cryptographic content fingerprints.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,18 @@ from .models import (
 )
 
 
+def compute_content_fingerprint(content: str | bytes | Path) -> str:
+    """Computes a fast 16-character SHA-256 fingerprint of file content."""
+    if isinstance(content, Path):
+        try:
+            return hashlib.sha256(content.read_bytes()).hexdigest()[:16]
+        except OSError:
+            return ""
+    if isinstance(content, str):
+        return hashlib.sha256(content.encode("utf-8", errors="ignore")).hexdigest()[:16]
+    return hashlib.sha256(content).hexdigest()[:16]
+
+
 @dataclass
 class FileCacheEntry:
     """Cached extraction state for a single source file."""
@@ -29,6 +43,7 @@ class FileCacheEntry:
     size: int
     language: str
     service: str
+    content_hash: str = ""
     entities: list[NormalizedEntity] = field(default_factory=list)
     relationships: list[NormalizedRelationship] = field(default_factory=list)
     diagnostics: list[ScanDiagnostic] = field(default_factory=list)
@@ -46,12 +61,26 @@ class IncrementalTopologyCache:
         self._entries: dict[str, FileCacheEntry] = {}
         self._cached_topology: ServiceTopology | None = None
 
-    def is_file_current(self, rel_path: str, mtime: float, size: int) -> bool:
-        """Checks if the cached entry matches current filesystem mtime and size."""
+    def is_file_current(
+        self,
+        rel_path: str,
+        mtime: float,
+        size: int,
+        content_hash: str | None = None,
+    ) -> bool:
+        """Checks if the cached entry matches current filesystem state.
+
+        If a content_hash is supplied, verifies cryptographic content fingerprint
+        to guarantee detection of same-size content modifications.
+        """
         entry = self._entries.get(rel_path)
         if entry is None:
             return False
-        return entry.mtime == mtime and entry.size == size
+        if entry.size != size or entry.mtime != mtime:
+            return False
+        if content_hash is not None and entry.content_hash:
+            return entry.content_hash == content_hash
+        return True
 
     def get_file_entry(self, rel_path: str) -> FileCacheEntry | None:
         """Retrieves cached results for a single file."""
@@ -61,6 +90,11 @@ class IncrementalTopologyCache:
         """Stores or updates cached extraction results for a file."""
         self._entries[rel_path] = entry
         self._cached_topology = None  # Invalidate aggregated snapshot
+
+    def invalidate_file(self, rel_path: str) -> None:
+        """Explicitly invalidates cache for a specific file."""
+        self._entries.pop(rel_path, None)
+        self._cached_topology = None
 
     def prune_missing(self, current_rel_paths: set[str]) -> bool:
         """Removes entries for deleted files. Returns True if any entries were removed."""
@@ -101,4 +135,3 @@ def get_cache_for_root(root: str) -> IncrementalTopologyCache:
     if canon not in _CACHES:
         _CACHES[canon] = IncrementalTopologyCache(canon)
     return _CACHES[canon]
-

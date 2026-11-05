@@ -66,7 +66,10 @@ class SqlSchemaAdapter(TopologyAdapter):
                     source="manifest",
                     confidence=1.0,
                     evidence=f"CREATE TABLE {table_name}",
-                    attributes={"table_name": table_name},
+                    attributes={
+                        "table_name": table_name,
+                        "evidence_classification": "direct_schema",
+                    },
                 )
             )
 
@@ -78,7 +81,10 @@ class SqlSchemaAdapter(TopologyAdapter):
                     rel_type="writes_to",
                     evidence=f"Service '{ctx.service}' defines schema for table '{table_name}'",
                     confidence=0.9,
-                    attributes={"dialect": "sql"},
+                    attributes={
+                        "dialect": "sql",
+                        "evidence_classification": "direct_schema",
+                    },
                 )
             )
 
@@ -101,7 +107,12 @@ class SqlSchemaAdapter(TopologyAdapter):
                         rel_type="foreign_key_to",
                         evidence=fk.group(0),
                         confidence=1.0,
-                        attributes={"from_column": src_col, "to_column": target_col, "target_table": target_table},
+                        attributes={
+                            "from_column": src_col,
+                            "to_column": target_col,
+                            "target_table": target_table,
+                            "evidence_classification": "direct_schema",
+                        },
                     )
                 )
 
@@ -126,7 +137,12 @@ class SqlSchemaAdapter(TopologyAdapter):
                             rel_type="foreign_key_to",
                             evidence=inline.group(0),
                             confidence=0.95,
-                            attributes={"from_column": src_col, "to_column": target_col, "target_table": target_table},
+                            attributes={
+                                "from_column": src_col,
+                                "to_column": target_col,
+                                "target_table": target_table,
+                                "evidence_classification": "direct_schema",
+                            },
                         )
                     )
 

@@ -906,3 +906,110 @@ def test_global_byte_budget_enforcement(tmp_path, monkeypatch):
     diag_codes = {d["code"] for d in res["diagnostics"]}
     assert "RESOURCE_LIMIT" in diag_codes
 
+
+# ==============================================================================
+# 23. Incremental Cache Correctness (Same-Size Edits, Deletion & Renames)
+# ==============================================================================
+
+def test_incremental_cache_same_size_content_change_and_deletion(tmp_path):
+    """
+    Proves that the incremental cache detects modifications even when byte length
+    and modification timestamps are artificially preserved (same-size edit),
+    and correctly purges deleted and renamed files from the topology graph.
+    """
+    import os
+
+    target = tmp_path / "cache_integrity_repo"
+    target.mkdir()
+
+    app_file = target / "app.py"
+    # Content A: exactly 47 bytes
+    statement_a = '@app.get("/v1/calculate/100")\ndef c(): pass\n'
+    app_file.write_text(statement_a, encoding="utf-8")
+    orig_stat = app_file.stat()
+    assert orig_stat.st_size == len(statement_a)
+
+    # Initial scan
+    scan1 = scan_service_topology(str(target), mode="full")
+    assert any(r["path"] == "/v1/calculate/100" for r in scan1["http_routes"])
+
+    # Content B: exactly 47 bytes ('100' replaced with '200')
+    statement_b = '@app.get("/v1/calculate/200")\ndef c(): pass\n'
+    assert len(statement_b) == len(statement_a)
+    app_file.write_text(statement_b, encoding="utf-8")
+
+    # Artificially preserve original mtime to simulate timestamp collision / low-res FS
+    os.utime(app_file, (orig_stat.st_atime, orig_stat.st_mtime))
+    assert app_file.stat().st_size == orig_stat.st_size
+
+    # Incremental scan must re-analyze based on content fingerprint
+    scan_inc = scan_service_topology(str(target), mode="incremental")
+    routes = [r["path"] for r in scan_inc["http_routes"]]
+    assert "/v1/calculate/200" in routes
+    assert "/v1/calculate/100" not in routes
+
+    # Test file deletion
+    app_file.unlink()
+    scan_deleted = scan_service_topology(str(target), mode="incremental")
+    assert len(scan_deleted["http_routes"]) == 0
+    assert scan_deleted["files_scanned"] == 0
+
+
+# ==============================================================================
+# 24. Database Credential Sanitization and Evidence Classification
+# ==============================================================================
+
+def test_database_credential_sanitization_and_evidence_classification(tmp_path):
+    """
+    Proves that database credentials (passwords, usernames) are strictly sanitized
+    before entering normalized entities, evidence strings, attributes, and telemetry,
+    and evidence classification tags are reliably attached.
+    """
+    target = tmp_path / "db_secret_repo"
+    target.mkdir()
+
+    # File containing sensitive database credentials
+    secret_pw = "P@ssw0rd_Super_Secret_!99"
+    content = f"""
+from sqlalchemy import Column, Integer, ForeignKey
+from sqlalchemy.orm import declarative_base
+
+Base = declarative_base()
+
+class Order(Base):
+    __tablename__ = "orders"
+    id = Column(Integer, primary_key=True)
+
+DATABASE_URI = "postgresql://db_admin:{secret_pw}@postgres.prod.internal:5432/sales_db"
+"""
+    (target / "config.py").write_text(content, encoding="utf-8")
+
+    res = scan_service_topology(str(target))
+    entities = res["entities"]
+    relationships = res["relationships"]
+
+    # 1. Assert credentials NEVER leak into entity evidence or attributes
+    for ent in entities:
+        assert secret_pw not in ent.get("evidence", "")
+        for val in ent.get("attributes", {}).values():
+            assert secret_pw not in str(val)
+
+    # 2. Assert credentials NEVER leak into relationship evidence or attributes
+    for rel in relationships:
+        assert secret_pw not in rel.get("evidence", "")
+        for val in rel.get("attributes", {}).values():
+            assert secret_pw not in str(val)
+
+    # 3. Assert database entity has sanitized URI and configuration classification
+    db_ent = next(e for e in entities if e["entity_type"] == "database")
+    assert "sales_db" in db_ent["identifier"]
+    assert db_ent["source"] == "configuration"
+    assert db_ent["attributes"]["evidence_classification"] == "configuration"
+    assert "postgresql://db_admin:***@postgres.prod.internal:5432/sales_db" in db_ent["attributes"]["sanitized_uri"]
+
+    # 4. Assert ORM model has direct_static classification
+    orm_ent = next(e for e in entities if e["entity_type"] == "orm_model")
+    assert orm_ent["source"] == "framework_annotation"
+    assert orm_ent["attributes"]["evidence_classification"] == "direct_static"
+
+

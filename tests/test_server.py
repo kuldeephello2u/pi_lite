@@ -2,7 +2,18 @@ import pytest
 import asyncio
 from unittest.mock import AsyncMock, patch, MagicMock
 
-from mcp_server.server import inspect_file, analyze_impact, trace_dependencies, check_architecture, status, run_verification, tests_run, suggest_verification_plan
+from mcp_server.server import (
+    inspect_file,
+    analyze_impact,
+    trace_dependencies,
+    check_architecture,
+    status,
+    run_verification,
+    tests_run,
+    suggest_verification_plan,
+    scan_topology,
+    trace_service_flow,
+)
 
 @pytest.mark.asyncio
 async def test_inspect_file():
@@ -498,5 +509,77 @@ async def test_explore_repository_success():
         res = json.loads(res_str)
         assert res["data"]["status"] == "success"
         assert mock_synthesis in res["data"]["result"]
+
+
+@pytest.mark.asyncio
+async def test_scan_topology_live_mcp_integration(tmp_path):
+    """
+    Proves that the live scan_topology MCP tool handler invokes the Universal Topology Engine,
+    supports full and cached modes, and returns normalized entities in a standard envelope.
+    """
+    target = tmp_path / "live_mcp_repo"
+    target.mkdir()
+
+    app_code = """
+from fastapi import FastAPI
+app = FastAPI()
+
+@app.get("/api/v1/health")
+def health():
+    producer.send("health-checks", {"status": "ok"})
+    return {"status": "ok"}
+"""
+    (target / "app.py").write_text(app_code, encoding="utf-8")
+
+    # 1. Full Mode Execution
+    res_raw = await scan_topology(workspace=str(target), mode="full")
+    res = json.loads(res_raw)
+
+    assert "summary" in res
+    assert "data" in res
+    assert res["meta"]["tool"] == "scan_topology"
+    assert res["meta"]["source"] == "universal_topology_engine"
+    assert res["meta"]["mode"] == "full"
+
+    data = res["data"]
+    routes = data.get("http_routes", [])
+    assert any(r["path"] == "/api/v1/health" for r in routes)
+
+    topics = data.get("topics", [])
+    assert any(t["topic"] == "health-checks" for t in topics)
+
+    assert "entities" in data
+    assert "relationships" in data
+
+    # 2. Cached Mode Execution
+    res_cached_raw = await scan_topology(workspace=str(target), mode="cached")
+    res_cached = json.loads(res_cached_raw)
+    assert res_cached["meta"]["mode"] == "cached"
+    assert len(res_cached["data"]["http_routes"]) == len(routes)
+
+
+@pytest.mark.asyncio
+async def test_trace_service_flow_live_mcp_integration(tmp_path):
+    """
+    Proves that the live trace_service_flow MCP tool handler filters discovered
+    topology objects by service identity using the Universal Topology Engine.
+    """
+    target = tmp_path / "service_flow_repo"
+    services_dir = target / "services" / "orders"
+    services_dir.mkdir(parents=True)
+
+    (services_dir / "app.py").write_text('@app.post("/orders")\ndef create(): pass\n', encoding="utf-8")
+
+    res_raw = await trace_service_flow(service="orders", workspace=str(target))
+    res = json.loads(res_raw)
+
+    assert res["meta"]["tool"] == "trace_service_flow"
+    assert res["meta"]["source"] == "universal_topology_engine"
+
+    data = res["data"]
+    assert data["service"] == "orders"
+    assert len(data["http_routes"]) >= 1
+    assert data["http_routes"][0]["path"] == "/orders"
+
 
 

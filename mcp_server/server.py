@@ -544,8 +544,6 @@ async def analyze_impact(
             "blast_radius": br_context
         }
         
-        print("DEBUG IN SERVER.PY: keys in data:", list(data.keys()))
-        
         return format_json(response_envelope(
             f"File impact analysis for {symbol}: {len(all_impacted_nodes)} unique impacted graph objects.",
             data,
@@ -886,9 +884,20 @@ async def status(agent: str = "antigravity", task_id: str | None = None, session
 async def check_architecture(agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     """Analyze high-level architecture shape, service topology, and graph health."""
     start = perf_counter(); params = filter_correlation(agent, task_id, session_id, workspace, intent)
-    stats = await rpc.call("get_operational_stats", params); topo_params = {"root": target_root(workspace)}; topo_params.update(params); topo = await rpc.call("scan_topology", topo_params)
-    
+    stats = await rpc.call("get_operational_stats", params)
+    topo_params = {"root": target_root(workspace)}; topo_params.update(params)
+    topo = await rpc.call("scan_topology", topo_params)
     root = target_root(workspace)
+    try:
+        from .topology_scanner import scan_service_topology
+        edge_topo = scan_service_topology(root_path=root, mode="cached")
+        if isinstance(topo, dict) and isinstance(edge_topo, dict):
+            for k in ("entities", "relationships", "diagnostics", "metrics"):
+                if k in edge_topo and k not in topo:
+                    topo[k] = edge_topo[k]
+    except Exception:
+        pass
+    
     translator = PathTranslator(root)
     stats = translator.translate_object_paths(stats)
     topo = translator.translate_object_paths(topo)
@@ -908,32 +917,52 @@ async def check_architecture(agent: str = "antigravity", task_id: str | None = N
     
     risk = "high" if any(s["severity"] == "high" for s in signals) else "medium" if signals else "low"
     data = {"graph": {"nodes": node_count, "edges": edge_count, "density": density}, "topology": {"services": service_count, "http_routes": route_count, "api_schemas": api_schema_count, "route_schemas": route_schema_count, "websocket_messages": ws_message_count, "file_facts": file_fact_count, "proto_rpcs": rpc_count, "topics": topic_count, "deployments": deployment_count, "files_scanned": topo.get("files_scanned", 0) if isinstance(topo, dict) else 0, "truncated": bool(topo.get("truncated")) if isinstance(topo, dict) else False, "cached": bool(topo.get("cached")) if isinstance(topo, dict) else False}, "signals": signals, "runtime": stats}
-    return format_json(response_envelope(f"Architecture check: {node_count} graph nodes, {edge_count} edges, {service_count} services, {len(signals)} signals.", data, risk=risk, confidence=0.85, scope="repo", actions=[s["message"] for s in signals], meta={"tool": "check_architecture", "latency_ms": elapsed_ms(start), "topology_source": "rust_rpc", "topology_root": target_root(workspace)}))
+    return format_json(response_envelope(f"Architecture check: {node_count} graph nodes, {edge_count} edges, {service_count} services, {len(signals)} signals.", data, risk=risk, confidence=0.85, scope="repo", actions=[s["message"] for s in signals], meta={"tool": "check_architecture", "latency_ms": elapsed_ms(start), "topology_source": "universal_topology_engine", "topology_root": target_root(workspace)}))
 
 @mcp.tool()
-async def scan_topology(agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
-    """Extract microservice topology: HTTP routes, RPCs, topics, and deployments."""
-    start = perf_counter(); params = {"root": target_root(workspace)}; params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
-    topo = await rpc.call("scan_topology", params)
-    
+async def scan_topology(mode: str = "full", agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
+    """Extract microservice topology: HTTP routes, RPCs, topics, databases, and deployments."""
+    start = perf_counter()
     root = target_root(workspace)
+    
+    from .topology_scanner import scan_service_topology
+    try:
+        topo = scan_service_topology(root_path=root, mode=mode)
+    except Exception as exc:
+        logger.warning(f"UniversalTopologyEngine scan failed, falling back to CBM: {exc}")
+        params = {"root": root}
+        params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
+        topo = await rpc.call("scan_topology", params)
+    
     translator = PathTranslator(root)
     topo = translator.translate_object_paths(topo)
     
     # ------------------ Prevent Massive JSON EOF Crashes ----------------------
     if isinstance(topo, dict):
-        for heavy_key in list(topo.keys()):
-            if isinstance(topo[heavy_key], list) and len(topo[heavy_key]) > 50:
-                topo[heavy_key] = f"[{len(topo[heavy_key])} items omitted for MCP payload limits]"
+        for heavy_key in ("entities", "relationships", "http_routes", "proto_rpcs", "topics", "deployments"):
+            if isinstance(topo.get(heavy_key), list) and len(topo[heavy_key]) > 50:
+                topo[f"{heavy_key}_total"] = len(topo[heavy_key])
+                topo[heavy_key] = topo[heavy_key][:50]
     # --------------------------------------------------------------------------
     
     # ------------------ OpenAPI Ingestion & Drift Integration ------------------
-    _check_openapi_drift(root)
+    _check_openapi_drift(root, topo=topo)
     # --------------------------------------------------------------------------
     
     services = len(topo.get("services", [])) if isinstance(topo, dict) else 0
     routes = len(topo.get("http_routes", [])) if isinstance(topo, dict) else 0
-    return format_json(response_envelope(f"Scanned topology via Rust: {services} services and {routes} HTTP routes detected.", topo, risk="medium" if isinstance(topo, dict) and topo.get("truncated") else "low", confidence=0.9, scope="repo", actions=["Topology scan reached its file budget; narrow PI_LITE_ROOT if needed."] if isinstance(topo, dict) and topo.get("truncated") else [], meta={"tool": "scan_topology", "latency_ms": elapsed_ms(start), "source": "rust_rpc", "topology_root": target_root(workspace)}))
+    entities = len(topo.get("entities", [])) if isinstance(topo, dict) else 0
+    relationships = len(topo.get("relationships", [])) if isinstance(topo, dict) else 0
+
+    return format_json(response_envelope(
+        f"Scanned topology via Universal Engine: {services} services, {routes} HTTP routes, {entities} entities, and {relationships} relationships.",
+        topo,
+        risk="medium" if isinstance(topo, dict) and topo.get("truncated") else "low",
+        confidence=0.95,
+        scope="repo",
+        actions=["Topology scan reached its file or byte budget; narrow search path if needed."] if isinstance(topo, dict) and topo.get("truncated") else [],
+        meta={"tool": "scan_topology", "latency_ms": elapsed_ms(start), "source": "universal_topology_engine", "mode": mode, "topology_root": root}
+    ))
 
 async def get_topology_summary(agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     """Get a lightweight signal-only summary of the topology."""
@@ -947,17 +976,56 @@ async def get_topology_summary(agent: str = "antigravity", task_id: str | None =
     
     return format_json(response_envelope("Lightweight topology summary retrieved.", res, scope="repo", meta={"tool": "get_topology_summary", "latency_ms": elapsed_ms(start)}))
 
+@mcp.tool()
 async def trace_service_flow(service: str, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     """Trace dependencies and flow for a specific service."""
-    start = perf_counter(); params = {"root": target_root(workspace), "service": service}; params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
-    flow = await rpc.call("trace_service_flow", params)
-    
+    start = perf_counter()
     root = target_root(workspace)
+    params = {"root": root, "service": service}
+    params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
+    
+    rpc_flow = None
+    try:
+        rpc_flow = await rpc.call("trace_service_flow", params)
+    except Exception as exc:
+        logger.debug(f"RPC trace_service_flow call offline or skipped: {exc}")
+
+    from .topology_scanner import trace_service_dependencies
+    try:
+        edge_flow = trace_service_dependencies(root_path=root, service=service)
+    except Exception as exc:
+        logger.warning(f"UniversalTopologyEngine trace_service_dependencies failed: {exc}")
+        edge_flow = {}
+
+    flow: dict[str, Any] = {}
+    if isinstance(rpc_flow, dict):
+        flow.update(rpc_flow)
+    if isinstance(edge_flow, dict):
+        for k, v in edge_flow.items():
+            if k not in flow or not flow[k]:
+                flow[k] = v
+            elif isinstance(flow[k], list) and isinstance(v, list):
+                existing_reprs = {json.dumps(x, sort_keys=True) for x in flow[k]}
+                for item in v:
+                    item_repr = json.dumps(item, sort_keys=True)
+                    if item_repr not in existing_reprs:
+                        flow[k].append(item)
+    if not flow.get("service"):
+        flow["service"] = service
+
     translator = PathTranslator(root)
     flow = translator.translate_object_paths(flow)
     
     related = sum(len(flow.get(key, [])) for key in ("deployments", "http_routes", "proto_rpcs", "topics")) if isinstance(flow, dict) else 0
-    return format_json(response_envelope(f"Service flow for {service}: {related} related topology objects found via Rust.", flow, risk="medium" if related >= 20 else "low", confidence=0.9, scope="service", actions=["Run scan_topology for repository-wide context."] if related == 0 else [], meta={"tool": "trace_service_flow", "latency_ms": elapsed_ms(start), "source": "rust_rpc", "topology_root": target_root(workspace)}))
+    return format_json(response_envelope(
+        f"Service flow for {service}: {related} related topology objects found via Universal Engine.",
+        flow,
+        risk="medium" if related >= 20 else "low",
+        confidence=0.95,
+        scope="service",
+        actions=["Run scan_topology for repository-wide context."] if related == 0 else [],
+        meta={"tool": "trace_service_flow", "latency_ms": elapsed_ms(start), "source": "universal_topology_engine", "topology_root": root}
+    ))
 
 @mcp.tool()
 async def record_outcome(event: str, tool: str | None = None, success: bool = True, polling_check: dict[str, Any] | None = None, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None, files_changed: int | None = None, initial_plan: list[str] | None = None, final_plan: list[str] | None = None, extra_telemetry: dict[str, Any] | None = None) -> str:
@@ -1450,15 +1518,38 @@ async def postflight_batch(
 ) -> str:
     """Record a batch of standard outcome events (edit, tests, commit, task finish) in a single call."""
     start = perf_counter()
+    root = target_root(workspace)
     res_edit = await _record_helper("edit_completed", True, agent, task_id, session_id, workspace, intent, files_changed=files_changed)
     res_test = await _record_helper("tests_run", tests_passed, agent, task_id, session_id, workspace, intent)
     res_commit = await _record_helper("commit_created", True, agent, task_id, session_id, workspace, intent)
     res_finish = await _record_helper("task_completed", True, agent, task_id, session_id, workspace, intent)
     
+    doc_data = None
+    doc_actions: list[str] = []
+    try:
+        from .doc_sync import DocumentationImpactDetector
+        overlay = WorkingTreeOverlay(root)
+        status_map = await overlay.get_git_status_map_async()
+        modified_files = [rel for rel, item in status_map.items() if not item.is_deleted]
+        if modified_files:
+            detector = DocumentationImpactDetector(root)
+            report = detector.detect_impacted_docs(modified_files)
+            doc_data = report.to_dict()
+            mandatory_items = [item for item in report.checklist if item.priority == "mandatory" and item.status in {"missing", "needs_update"}]
+            if mandatory_items:
+                doc_actions.append(f"Mandatory documentation review required for: {', '.join(item.doc_path for item in mandatory_items)}")
+    except Exception as exc:
+        logger.debug(f"Documentation impact check in postflight skipped: {exc}")
+
+    data_payload: dict[str, Any] = {"edit": True, "tests": tests_passed, "commit": True, "task": True}
+    if doc_data is not None:
+        data_payload["documentation"] = doc_data
+
     return format_json(response_envelope(
-        "Successfully aggregated postflight events (edit, tests, commit, task_completed).",
-        {"edit": True, "tests": tests_passed, "commit": True, "task": True},
+        "Successfully aggregated postflight events (edit, tests, commit, task_completed)." + (f" {len(doc_actions)} documentation action(s) identified." if doc_actions else ""),
+        data_payload,
         scope="runtime",
+        actions=doc_actions,
         meta={"tool": "postflight_batch", "latency_ms": elapsed_ms(start)}
     ))
 
