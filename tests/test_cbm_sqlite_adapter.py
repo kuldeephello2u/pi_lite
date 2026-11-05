@@ -225,3 +225,10 @@ async def test_client_feature_flag_and_fallback():
     )
     # Must succeed via fallback without raising exception
     assert "symbols" in fallback_out
+
+    # 4. GA Default execution (omitted use_sqlite -> defaults to SQLite fast path)
+    default_out = await client.execute(
+        "inspect_file",
+        {"path": target, "project": PROJECT_ID, "workspace": WORKSPACE},
+    )
+    assert default_out["symbols"] == sqlite_out["symbols"]

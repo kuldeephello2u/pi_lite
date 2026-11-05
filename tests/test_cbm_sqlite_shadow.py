@@ -13,7 +13,7 @@ import threading
 import time
 import pytest
 
-from mcp_server.cbm_client import CBMClient, CBM_SQLITE_READ_ENABLED
+from mcp_server.cbm_client import CBMClient, CBM_SQLITE_READ_ENABLED, CBM_SQLITE_SHADOW_ENABLED
 from mcp_server.cbm_sqlite import SQLiteReadAdapter
 from mcp_server.cbm_shadow import (
     ShadowAuditLedger,
@@ -73,10 +73,10 @@ REPRESENTATIVE_20_FILES = [
 
 
 @pytest.mark.asyncio
-async def test_feature_flags_default_to_disabled():
-    """Confirms CBM_SQLITE_READ_ENABLED and CBM_SQLITE_SHADOW_ENABLED default to False."""
-    assert os.environ.get("CBM_SQLITE_READ_ENABLED", "false").lower() in ("false", "0", "")
-    assert os.environ.get("CBM_SQLITE_SHADOW_ENABLED", "false").lower() in ("false", "0", "")
+async def test_feature_flags_default():
+    """Confirms CBM_SQLITE_READ_ENABLED defaults to True (GA default) and CBM_SQLITE_SHADOW_ENABLED to False."""
+    assert CBM_SQLITE_READ_ENABLED is True
+    assert CBM_SQLITE_SHADOW_ENABLED is False
 
 
 @pytest.mark.asyncio
