@@ -1,7 +1,7 @@
 # Pi Lite Universal Project Onboarding Guide
 
 > [!NOTE]
-> **Pi Lite** is a deterministic, AST-driven codebase intelligence and agent orchestration engine for AI coding assistants. It provides sub-millisecond symbol search, blast-radius impact analysis, working-tree change overlay, and impact-directed test selection across software projects.
+> **Pi Lite** is a deterministic, AST-driven codebase intelligence and agent orchestration engine for AI coding assistants. It provides near-instant (~1.1 ms p50 observed latency) symbol search, blast-radius impact analysis, working-tree change overlay, and impact-directed test selection across software projects.
 
 ---
 
@@ -15,13 +15,13 @@ flowchart TD
     B -->|"2. Run CBM Indexer"| C["codebase-memory-mcp index_repository"]
     C -->|"3. Produce Graph DB"| D["~/.cache/codebase-memory-mcp/<project-id>.db"]
     A -->|"4. Execute MCP Queries"| E["Pi Lite MCP Server (mcp_server.server)"]
-    E -->|"Fast-Path Read (<1ms)"| D
+    E -->|"Fast-Path Read (~1.1ms p50 observed)"| D
     E -->|"Working-Tree Diffs"| F["WorkingTreeOverlay (local disk)"]
     E -->|"Complex Cypher"| G["CBM CLI Subprocess"]
 ```
 
 ### 1. What is Pi Lite?
-Pi Lite is a local Model Context Protocol (MCP) server that provides AI coding assistants with deep, graph-backed intelligence about your repository. Instead of reading whole files into context or executing noisy text greps, agents query Pi Lite's compiled AST graph for exact symbols, callers, dependencies, and blast radius in sub-millisecond time.
+Pi Lite is a local Model Context Protocol (MCP) server that provides AI coding assistants with deep, graph-backed intelligence about your repository. Instead of reading whole files into context or executing noisy text greps, agents query Pi Lite's compiled AST graph for exact symbols, callers, dependencies, and blast radius in near-instant time (~1.1 ms p50 observed latency).
 
 ### 2. What do I need installed?
 1. **Linux or macOS** environment with Python 3.10+.
@@ -49,7 +49,8 @@ Add the `pi_lite` MCP server to your MCP configuration file (e.g. `~/.gemini/ant
 ```
 
 > [!IMPORTANT]
-> **Never rely on unverified environment variable expansion like `${HOME}` in MCP JSON values.** Always specify verified absolute paths to the python interpreter and the `pi_lite` repository. Do **not** hardcode a static `PI_LITE_ROOT` environment variable when working across multiple repositories; allow agents to pass the target repository path explicitly via the `workspace` tool parameter.
+> **Explicit Workspace Argument vs. Fallback Resolution**:
+> Agents must always specify the target repository explicitly via the `workspace` tool parameter on every invocation. Relying on fallback mechanisms (`~/.pi_lite/active_root`, `/tmp/.pi_lite/active_root`, `PI_LITE_ROOT`, `os.getcwd()`) risks querying a previously active or wrong repository. Do not hardcode a static `PI_LITE_ROOT` environment variable when working across multiple repositories.
 
 ### 4. How do I generate and verify its graph database?
 Run the CBM indexer against your target repository root:
@@ -94,20 +95,22 @@ search_graph(name_pattern="UserService.*")
 
 ## Language & Project Examples
 
-* **[Python / Pytest Project Walkthrough](examples/python_project.md)**: End-to-end guide for onboarding a Python repository with FastAPI and pytest.
-* **[Generic / Polyglot Project Walkthrough](examples/generic_project.md)**: Connecting TypeScript, JavaScript, Go, or Rust projects.
+Pi Lite natively indexes ASTs across multiple programming languages via CBM, but test runner integration automation differs:
+* **[Python / Pytest Project Walkthrough](examples/python_project.md)**: Full end-to-end automation with native `pytest` command generation and execution.
+* **[Generic / Polyglot Project Walkthrough](examples/generic_project.md)**: AST indexing and graph analysis for TypeScript, JavaScript, Go, and Rust. Affected test files and confidence tiers are resolved from the graph, while runner execution uses project-specific commands (`jest`, `vitest`, `go test`, `cargo test`).
 
 ---
 
 ## Core Operational Invariants
 
-1. **Authority Boundaries**:
-   - `inspect_file` and `analyze_file_impact` execute via direct read-only SQLite fast-paths ($<1$ ms).
+1. **Authority Boundaries & Performance Characterization**:
+   - `inspect_file` and `analyze_file_impact` execute via direct read-only SQLite fast-paths, achieving an observed benchmark of ~1.1 ms p50 sustained latency (benchmarked telemetry, not a rigid SLA guarantee).
    - `query_graph`, `search_graph`, and `trace_dependencies` execute via the authoritative CBM CLI graph database.
 2. **Working-Tree Primacy**:
    - Uncommitted modifications on disk (`WorkingTreeOverlay`) always supersede stale indexed graph nodes.
-3. **Fail-Closed Worktree Safety**:
-   - Secondary Git worktrees can only reuse the primary SQLite database if their `HEAD` commit exactly matches the primary repository's indexed commit (`RouteType.SHARED_PRIMARY`). Divergent branches fail closed to CLI fallback.
+3. **Fail-Closed Worktree Safety (Commit-Matching Invariant)**:
+   - Git worktrees sharing `.git` **cannot** blindly reuse the primary SQLite database. Secondary worktrees can only reuse the primary database if their `HEAD` commit SHA exactly matches the primary repository's indexed commit (`RouteType.SHARED_PRIMARY`).
+   - If commits diverge, Pi Lite strictly refuses aliasing (`RouteType.DIVERGENT_FALLBACK`) and falls back to CBM CLI execution, prioritizing graph correctness over speed.
    - Worktree cleanup strictly refuses to delete dirty or unmerged work. Force removal (`--force`) is prohibited.
 4. **Evidence Over Assertion**:
    - Impact-directed test selection provides evidence-based prioritization, but is not a guarantee that 100% of transitive tests have been executed. A full regression suite remains the final mandatory gate before release.

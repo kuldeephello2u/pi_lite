@@ -26,6 +26,15 @@ flowchart TD
 ### Risk of Omitting the `workspace` Parameter
 If an agent or client omits the `workspace` parameter, Pi Lite falls back through the chain. If an earlier session wrote to `/tmp/.pi_lite/active_root` or if a static `PI_LITE_ROOT` is configured in `mcp_config.json`, the query will silently execute against the **previous repository**, causing false symbol lookups or 1.4-second cold CLI fallbacks.
 
+> [!CAUTION]
+> **Mandatory Explicit Workspace Argument for AI Agents**
+> While Pi Lite implements a robust 6-step fallback chain, **AI agents must always pass the explicit `workspace` parameter** on every single tool call.
+>
+> Relying on ambient fallback resolution (`~/.pi_lite/active_root`, `/tmp/.pi_lite/active_root`, `PI_LITE_ROOT`, or `os.getcwd()`) is dangerous in multi-repository environments:
+> - If an earlier task or another background agent modified `/tmp/.pi_lite/active_root`, queries without an explicit `workspace` will silently target the **wrong codebase**.
+> - Stale workspace context can cause AST queries to return symbols from an unrelated project or trigger unexpected ~1.4-second cold CLI fallbacks.
+> - **Operational Rule**: Treat ambient root resolution as an interactive developer convenience only. Automated agent tooling must always pass `workspace="/absolute/path/to/repo"`.
+
 > [!IMPORTANT]
 > **Best Practice for AI Coding Agents**: Always provide the explicit, absolute path of the target workspace in the `workspace` parameter for every tool invocation.
 

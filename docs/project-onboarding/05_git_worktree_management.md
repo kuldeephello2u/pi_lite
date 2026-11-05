@@ -48,10 +48,19 @@ flowchart TD
 ```
 
 ### Uncommitted Working-Tree Overlay
-When Worktree 1 is on the **same commit** as the primary repository, their underlying committed codebase is 100% identical. Any unstaged or staged edits in Worktree 1 represent active working-tree modifications. `WorkingTreeOverlay` analyzes those local file diffs and layers them dynamically over the base graph. This is completely safe and operates in $<70$ ms.
+When Worktree 1 is on the **same commit** as the primary repository, their underlying committed codebase is 100% identical. Any unstaged or staged edits in Worktree 1 represent active working-tree modifications. `WorkingTreeOverlay` analyzes those local file diffs and layers them dynamically over the base graph. This is completely safe and typically operates in $<70$ ms (observed benchmark).
 
 ### Divergent Committed Branch
 When Worktree 2 is on a **different commit** (e.g. branched weeks ago, rebased, or ahead by multiple commits), dozens of functions and modules may have been committed, refactored, or renamed. `WorkingTreeOverlay` only analyzes uncommitted diffs relative to `HEAD`; it does **not** recalculate differences between Commit A and Commit B. Blindly reusing the primary database for Worktree 2 would return a stale, corrupted code graph.
+
+> [!WARNING]
+> **The Git Common-Directory Trap: `.git` Sharing is NOT Sufficient**
+> While all Git worktrees share the canonical `.git` common directory, **sharing `.git` does NOT authorize database sharing**.
+> - If Worktree 2 is on branch `feat/branch-b` at commit `B`, while the primary SQLite database was compiled at commit `A`:
+>   - `WorkingTreeOverlay` only parses working-tree diffs against `HEAD` (commit `B`).
+>   - It does **not** evaluate the committed delta between `A` and `B`.
+>   - Reusing database `A` for commit `B` yields corrupted AST queries and hallucinated callers.
+> - **The Invariant**: Pi Lite requires an exact commit match: `worktree_head_sha == indexed_commit_sha`. If the commits differ, Pi Lite immediately classifies the route as `RouteType.DIVERGENT_FALLBACK` and falls back to independent CBM CLI execution, prioritizing graph correctness over speed.
 
 ---
 
@@ -61,8 +70,8 @@ Pi Lite enforces the commit-matching safety invariant via `resolve_database_rout
 
 | Disposition | Condition | Engine Action | Latency |
 |---|---|---|:---:|
-| **`RouteType.DIRECT`** | Workspace has its own indexed SQLite database | Queries local SQLite database directly | $<1$ ms |
-| **`RouteType.SHARED_PRIMARY`** | Worktree `HEAD` SHA matches primary repository's indexed commit | Reuses primary SQLite database; applies local `WorkingTreeOverlay` | $<70$ ms |
+| **`RouteType.DIRECT`** | Workspace has its own indexed SQLite database | Queries local SQLite database directly | ~1.1 ms p50 (observed) |
+| **`RouteType.SHARED_PRIMARY`** | Worktree `HEAD` SHA matches primary repository's indexed commit | Reuses primary SQLite database; applies local `WorkingTreeOverlay` | $<70$ ms (observed) |
 | **`RouteType.DIVERGENT_FALLBACK`** | Worktree `HEAD` SHA differs from primary indexed commit | **Strictly refuses to alias**; falls back safely to CBM CLI | ~1.4 s |
 | **`RouteType.NON_GIT`** | Directory is not part of a Git repository | Direct query if DB exists; otherwise CLI fallback | Variable |
 

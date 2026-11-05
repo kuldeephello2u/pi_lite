@@ -94,17 +94,32 @@ print("Pytest Command:", plan.pytest_command)
 
 ---
 
-## 5. Non-Python Test Runners
+## 5. Non-Python Test Runners & Automation Boundaries
 
-While `test_selector.py` natively formats commands for `pytest`, the underlying graph selection algorithm (`direct_tests`, `impacted_tests`, `confidence`) is language-independent.
+> [!IMPORTANT]
+> **Language Boundary: Graph-Level Discovery vs. Test Runner Automation**
+> - **AST Indexing & Blast Radius Resolution**: Fully automated and language-agnostic across **Python, TypeScript, JavaScript, Go, and Rust**. Pi Lite reliably identifies modified symbols, traces callers, computes risk scores, and extracts affected test files (`plan.selected_test_files`) across all supported languages.
+> - **Automated Test Runner Invocation**: Built-in test execution automation in `test_selector.py` is currently implemented **specifically for Python with `pytest`** (`plan.pytest_command`).
+> - **Other Languages (Jest, Vitest, Go, Cargo)**: Automated runner adapters for non-Python test frameworks are roadmap extensions. For JavaScript/TypeScript, Go, and Rust projects, agents and developers retrieve the resolved test file paths from `plan.selected_test_files` and invoke the appropriate test CLI command manually.
 
-For JavaScript/TypeScript projects (`jest`, `vitest`), replace the runner prefix:
+### JavaScript / TypeScript Projects (Jest / Vitest)
+Pass the resolved test file paths to your package test runner:
 ```bash
-# Generated for Jest:
-npx jest tests/service.test.ts tests/auth_gate.test.ts
+# Example using Jest:
+npx jest src/services/__tests__/service.test.ts src/middleware/__tests__/auth_gate.test.ts
+
+# Example using Vitest:
+npx vitest run src/services/__tests__/service.test.ts
 ```
 
-For Rust projects (`cargo test`):
+### Go Projects (`go test`)
+Pass the impacted package paths to `go test`:
+```bash
+go test -v ./internal/auth/... ./internal/middleware/...
+```
+
+### Rust Projects (`cargo test`)
+Pass the test binary or target module:
 ```bash
 cargo test --test test_auth
 ```

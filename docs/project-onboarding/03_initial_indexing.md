@@ -125,7 +125,7 @@ from mcp_server.cbm_client import CBMClient
 
 async def main():
     client = CBMClient()
-    # Direct SQLite inspect_file fast path (<1ms)
+    # Direct SQLite inspect_file fast path (~1.1ms p50 observed benchmark)
     res = await client.execute('inspect_file', {
         'path': 'my_module.py',
         'workspace': '${TARGET_WORKSPACE}'

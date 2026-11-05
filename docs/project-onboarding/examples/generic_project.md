@@ -30,11 +30,17 @@ trace_dependencies(symbol="AuthController.login", depth=2)
 ```
 
 ### Step 3: Test Runner Mapping (Jest / Vitest)
-While Pi Lite's `test_selector.py` formats `pytest` commands by default, the list of affected test files (`plan.selected_test_files`) is language-agnostic:
+> [!NOTE]
+> Automated command formatting in `test_selector.py` is currently tailored for Python (`pytest`). However, the list of affected test files (`plan.selected_test_files`) and the confidence tier evaluation are completely language-agnostic.
+>
+> Pass the selected test files directly to Jest or Vitest:
 
 ```bash
-# Convert selected test files to Jest invocation:
+# Execute selected test files via Jest:
 npx jest src/controllers/__tests__/auth.test.ts src/middleware/__tests__/auth_guard.test.ts
+
+# Or via Vitest:
+npx vitest run src/controllers/__tests__/auth.test.ts src/middleware/__tests__/auth_guard.test.ts
 ```
 
 ---
@@ -59,6 +65,9 @@ search_graph(name_pattern="PaymentProcessor.*")
 ```
 
 ### Step 3: Go Test Runner Mapping
+> [!NOTE]
+> For Go repositories, resolve the impacted packages or test files from `plan.selected_test_files` and invoke `go test`:
+
 ```bash
 # Run focused package tests for impacted files:
 go test -v ./internal/payments/...

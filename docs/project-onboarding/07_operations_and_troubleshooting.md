@@ -7,18 +7,21 @@ This document covers operational maintenance, performance diagnostics, lock reco
 ## 1. Diagnosing Cold CLI Fallback (The 1.4-Second Latency)
 
 ### Symptom
-An MCP query like `analyze_impact` or `inspect_file` takes **~1,300–1,500 ms** instead of the expected **$<70$ ms**.
+An MCP query like `analyze_impact` or `inspect_file` takes **~1,300–1,500 ms** instead of the expected observed **$<70$ ms** overlay latency (~1.1 ms p50 for direct SQLite reads).
 
 ### Root Cause Analysis
 Pi Lite's SQLite fast path only executes when an authoritative, schema-compliant database exists for the requested workspace. If the database cannot be located or verified, Pi Lite silently and safely **falls back to spawning the Node.js CBM CLI subprocess**.
 
 Spawning the Node.js process and loading the property graph from disk accounts for the ~1.4s cold startup overhead.
 
+> [!NOTE]
+> Latency figures (~1.1 ms p50 direct SQLite, <70 ms working-tree overlay) reflect observed benchmark telemetry rather than guaranteed service-level targets.
+
 ```mermaid
 flowchart TD
     Q["Tool Call (analyze_impact)"] --> R{"resolve_database_route()"}
-    R -- Direct DB Found --> F1["SQLite Fast Path (<1ms)"]
-    R -- Matching Worktree --> F2["SQLite Fast Path (<70ms via Overlay)"]
+    R -- Direct DB Found --> F1["SQLite Fast Path (~1.1ms p50 observed)"]
+    R -- Matching Worktree --> F2["SQLite Fast Path (<70ms observed via Overlay)"]
     R -- Missing DB --> CLI["CBM CLI Fallback (~1,400ms)"]
     R -- Divergent Worktree Commit --> CLI
 ```

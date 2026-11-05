@@ -75,6 +75,9 @@ analyze_impact(
 ```
 Review the returned `impacted_nodes` to identify dependent modules and test files that will be affected by your change.
 
+> [!NOTE]
+> File impact analysis and symbol inspection utilize Pi Lite's direct SQLite fast-paths, achieving observed benchmark latencies around ~1.1 ms p50 (telemetry benchmark, not an SLA guarantee), compared to ~1,400 ms for cold subprocess CLI calls.
+
 ### Step 5: Implement Changes & Record Batch (`edit_completed`)
 Perform cohesive edits using standard file editing tools. Once a batch of related changes is written, record edit provenance:
 
