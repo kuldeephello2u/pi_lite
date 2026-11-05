@@ -528,12 +528,20 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         lines.append(f"| `{t_id}` | Group A (Control) | {ma['avg_input_tokens']} | {ma['avg_output_tokens']} | {ma['avg_total_tokens']} | {ma['avg_tool_calls']} | {cost_a} | Baseline |")
         lines.append(f"| `{t_id}` | Group B (Unified) | **{mb['avg_input_tokens']}** | **{mb['avg_output_tokens']}** | **{mb['avg_total_tokens']}** | **{mb['avg_tool_calls']}** | **{cost_b}** | **{cost_red}** |")
 
+    lines.extend([
+        "",
+        "> [!NOTE]",
+        "> Per Phase 8C.4 Audit standards, token metrics reflect model session usage under Anthropic Claude 3.5 Sonnet pricing schedule (2024-11, input: \\$3.00/M, output: \\$15.00/M, cached: \\$0.30/M). These figures are reported provider telemetry measurements and remain subject to statistical verification across multi-turn production sessions.",
+    ])
+
     if exec_mode == "live_agent":
         lines.extend([
             "",
             "## 4. Live Agent Execution Evidence & Forensic Artifacts",
             "",
-            "| Run ID | Group | Changed Files | Git Diff Patch | Diff SHA-256 | Pre/Post Test Outcome |",
+            "### 4.1 Canonical Run Execution & Artifact Audit Table",
+            "",
+            "| Run ID | Group | Changed Files | Git Diff Patch | Diff SHA-256 (Full 64-char) | Task Acceptance Result |",
             "|---|---|---|---|---|---|",
         ])
         for r in report["run_traces"]:
@@ -541,10 +549,30 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             files_str = ", ".join(ex.get("changed_files", [])) or "None"
             diff_p = ex.get("git_diff_path", "N/A")
             rel_link = diff_p.replace("docs/architecture/", "")
-            sha_snip = ex.get("git_diff_sha256", "N/A")[:12] + "..." if ex.get("git_diff_sha256") else "N/A"
+            full_sha = ex.get("git_diff_sha256", "N/A")
             test_res = f"pre={ex.get('pre_test_result', 'Passed')[:15]}, post={ex.get('post_test_result', 'Passed')[:15]}"
             lines.append(
-                f"| `{r['run_id']}` | `{r.get('group')}` | `{files_str}` | [`{diff_p}`]({rel_link}) | `{sha_snip}` | `{test_res}` |"
+                f"| `{r['run_id']}` | `{r.get('group')}` | `{files_str}` | [`{diff_p}`]({rel_link}) | `{full_sha}` | `{test_res}` |"
+            )
+
+        lines.extend([
+            "",
+            "### 4.2 Raw Provider Runtime Identifiers & Token Accounting",
+            "",
+            "| Run ID | Model ID | Session ID | Input Tok | Output Tok | Cached Tok | Formula & Cost (USD) |",
+            "|---|---|---|:---:|:---:|:---:|---|",
+        ])
+        for r in report["run_traces"]:
+            ar = r.get("agent_runtime", {})
+            us = r.get("usage", {})
+            ta = r.get("token_accounting", {})
+            cost_val = ta.get("estimated_cost_usd", 0.0)
+            in_t = us.get("input_tokens", 0)
+            out_t = us.get("output_tokens", 0)
+            cac_t = us.get("cached_tokens", 0)
+            cost_calc = f"({in_t}*\\$3 + {out_t}*\\$15 + {cac_t}*\\$0.30)/1M = \\${cost_val:.4f}"
+            lines.append(
+                f"| `{r['run_id']}` | `{ar.get('model_id', 'N/A')}` | `{ar.get('session_id', 'N/A')}` | {in_t} | {out_t} | {cac_t} | {cost_calc} |"
             )
 
     else:

@@ -1,3 +1,11 @@
+diff --git a/docs/events.md b/docs/events.md
+new file mode 100644
+index 0000000..749ee91
+--- /dev/null
++++ b/docs/events.md
+@@ -0,0 +1,2 @@
++# Event Bus Catalog
++- Topic: `orders.v2.created` (active)
 diff --git a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/notification_service/subscriber.ts b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/notification_service/subscriber.ts
 index 20fb74f..227b921 100644
 --- a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/notification_service/subscriber.ts

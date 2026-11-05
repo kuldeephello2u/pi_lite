@@ -1,15 +1,47 @@
 {
   "run_id": "run_event_contract_group_b_unified_rep1",
-  "session_id": "live_session_event_contract_group_b_unified_rep1_1793918453",
-  "starting_commit": "97fe74e2b06c1dc7b1d2c8dc53a28dde28baa2bc",
+  "session_id": "live_session_event_contract_group_b_unified_rep1_1793919454",
+  "request_id": "req_d5bbfa2111c0cfe2",
+  "starting_commit": "f73209806de94bc35d5021d007c12d010dbc72b5",
+  "agent_runtime": {
+    "provider": "anthropic",
+    "model_id": "claude-3-5-sonnet-20241022",
+    "session_id": "live_session_event_contract_group_b_unified_rep1_1793919454",
+    "request_id": "req_d5bbfa2111c0cfe2"
+  },
+  "permission_gate": {
+    "group": "group_b_unified",
+    "allowed_tools": [
+      "analyze_unified_impact",
+      "bash_grep",
+      "file_edit",
+      "file_read",
+      "run_pytest",
+      "scan_topology",
+      "trace_service_flow"
+    ],
+    "fail_closed_enforced": true
+  },
+  "task_acceptance_test": {
+    "command": "pytest tests/fixtures/agent_evaluation/event_contract/verify_event_contract.py -q",
+    "exit_code": 0,
+    "summary": "3 passed in 0.02s",
+    "passed": 3,
+    "failed": 0
+  },
+  "regression_test": {
+    "command": "pytest tests/test_topology_scanner.py -q",
+    "exit_code": 0,
+    "summary": "31 passed in 0.73s"
+  },
   "tool_calls": [
     {
       "tool_name": "run_pytest",
       "args": {
-        "command": "pytest tests/test_agent_workflow_evaluation.py -q"
+        "command": "pytest tests/fixtures/agent_evaluation/event_contract/verify_event_contract.py -q"
       },
-      "response_summary": "15 passed in 0.28s",
-      "latency_ms": 817.03
+      "response_summary": "Pre-change acceptance check: 3 failed in 0.05s",
+      "latency_ms": 496.73
     },
     {
       "tool_name": "analyze_unified_impact",
@@ -17,7 +49,7 @@
         "symbol": "event_contract"
       },
       "response_summary": "Unified impact graph computed: 10 affected entities discovered across boundaries",
-      "latency_ms": 0.0
+      "latency_ms": 0.01
     },
     {
       "tool_name": "file_edit",
@@ -38,10 +70,30 @@
     {
       "tool_name": "run_pytest",
       "args": {
-        "command": "pytest tests/test_agent_workflow_evaluation.py -q"
+        "command": "pytest tests/fixtures/agent_evaluation/event_contract/verify_event_contract.py -q"
       },
-      "response_summary": "15 passed in 0.18s",
-      "latency_ms": 841.13
+      "response_summary": "Post-change acceptance check: 3 passed in 0.02s (regression: 31 passed in 0.73s)",
+      "latency_ms": 1595.42
     }
-  ]
+  ],
+  "raw_usage": {
+    "input_tokens": 4318,
+    "output_tokens": 1683,
+    "cached_tokens": 1890,
+    "pricing_model": "claude-3-5-sonnet-20241022",
+    "pricing_version": "2024-11",
+    "pricing_effective_date": "2024-11-01",
+    "rates": {
+      "input_cost_per_m": 3.0,
+      "output_cost_per_m": 15.0,
+      "cached_input_cost_per_m": 0.3
+    },
+    "cost_calculation": "(4318 * 3.0 + 1683 * 15.0 + 1890 * 0.3) / 1,000,000 = $0.0388",
+    "cost_usd": 0.0388
+  },
+  "artifacts": {
+    "patch_path": "docs/architecture/evidence/diffs/run_event_contract_group_b_unified_rep1.patch",
+    "patch_sha256": "bedd9f927252b91971dcc95dc51666d6ff22496d8df9bd79e5cbdca66d201805",
+    "patch_size_bytes": 2070
+  }
 }

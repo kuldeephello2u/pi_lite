@@ -1,2 +1,27 @@
-# New files staged in worktree:
-?? tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/routes.js
+diff --git a/tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/index.js b/tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/index.js
+index 9e62fed..165071c 100644
+--- a/tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/index.js
++++ b/tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/index.js
+@@ -8,12 +8,19 @@ app.get("/health", (req, res) => {
+   res.json({ status: "healthy", service: "gateway_proxy" });
+ });
+ 
+-app.post("/api/checkout", (req, res) => {
++function handleCheckout(req, res) {
+   const { customer_id, items, total } = req.body;
+-  res.status(202).json({ status: "accepted", order_id: "chk_101" });
++  res.status(202).json({ status: "accepted", order_id: "chk_101", version: "v1" });
++}
++
++app.post("/v1/checkout", handleCheckout);
++
++app.post("/api/checkout", (req, res) => {
++  res.set("Deprecation", "true");
++  res.set("Sunset", "Wed, 11 Nov 2026 00:00:00 GMT");
++  return handleCheckout(req, res);
+ });
+ 
+ app.listen(port, () => {
+   console.log(`Gateway proxy running on port ${port}`);
+ });
+-

@@ -1,7 +1,7 @@
 {
   "schema_version": "1.1",
   "evaluation_type": "agent_workflow_evaluation",
-  "timestamp": "2026-11-05T22:37:44Z",
+  "timestamp": "2026-11-05T22:56:16Z",
   "experiment_summary": {
     "total_runs": 6,
     "tasks_evaluated": [
@@ -24,23 +24,23 @@
         "impact_precision": 1.0,
         "impact_recall": 0.4286,
         "impact_f1": 0.6,
-        "task_completion_rate": 1.0,
-        "regression_rate": 0.0,
+        "task_completion_rate": 0.0,
+        "regression_rate": 1.0,
         "missed_dependency_avg": 4.0,
         "documentation_compliance_rate": 0.0,
         "avg_investigation_seconds": 0.0,
-        "avg_completion_seconds": 1.56,
-        "avg_tokens": 10856.0,
-        "avg_successful_seconds": 1.56,
-        "all_runs_avg_seconds": 1.56,
-        "all_runs_median_seconds": 1.56,
-        "all_runs_p95_seconds": 1.56,
-        "avg_input_tokens": 8218.0,
-        "avg_output_tokens": 2638.0,
-        "avg_total_tokens": 10856.0,
+        "avg_completion_seconds": 2.54,
+        "avg_tokens": 10602.0,
+        "avg_successful_seconds": null,
+        "all_runs_avg_seconds": 2.54,
+        "all_runs_median_seconds": 2.54,
+        "all_runs_p95_seconds": 2.54,
+        "avg_input_tokens": 8046.0,
+        "avg_output_tokens": 2556.0,
+        "avg_total_tokens": 10602.0,
         "avg_tool_calls": 4.0,
-        "cost_per_successful_task_usd": 0.0642,
-        "time_per_successful_task_seconds": 1.56
+        "cost_per_successful_task_usd": null,
+        "time_per_successful_task_seconds": null
       },
       "group_b_metrics": {
         "impact_precision": 1.0,
@@ -51,29 +51,29 @@
         "missed_dependency_avg": 0.0,
         "documentation_compliance_rate": 1.0,
         "avg_investigation_seconds": 0.0,
-        "avg_completion_seconds": 1.6,
-        "avg_tokens": 6081.0,
-        "avg_successful_seconds": 1.6,
-        "all_runs_avg_seconds": 1.6,
-        "all_runs_median_seconds": 1.6,
-        "all_runs_p95_seconds": 1.6,
-        "avg_input_tokens": 4453.0,
-        "avg_output_tokens": 1628.0,
-        "avg_total_tokens": 6081.0,
+        "avg_completion_seconds": 2.38,
+        "avg_tokens": 6107.0,
+        "avg_successful_seconds": 2.38,
+        "all_runs_avg_seconds": 2.38,
+        "all_runs_median_seconds": 2.38,
+        "all_runs_p95_seconds": 2.38,
+        "avg_input_tokens": 4381.0,
+        "avg_output_tokens": 1726.0,
+        "avg_total_tokens": 6107.0,
         "avg_tool_calls": 4.0,
-        "cost_per_successful_task_usd": 0.0378,
-        "time_per_successful_task_seconds": 1.6
+        "cost_per_successful_task_usd": 0.0396,
+        "time_per_successful_task_seconds": 2.38
       },
       "differentials": {
         "impact_f1_delta": 0.4,
-        "task_completion_delta": 0.0,
-        "regression_reduction_rate": 0.0,
+        "task_completion_delta": 1.0,
+        "regression_reduction_rate": 1.0,
         "missed_dependency_delta": -4.0,
         "doc_compliance_delta": 1.0,
-        "latency_speedup_ratio": 0.97,
-        "latency_all_runs_speedup": 0.97,
-        "token_delta": -4775.0,
-        "cost_reduction_rate": 0.4112
+        "latency_speedup_ratio": 1.07,
+        "latency_all_runs_speedup": 1.07,
+        "token_delta": -4495.0,
+        "cost_reduction_rate": null
       }
     },
     {
@@ -83,23 +83,23 @@
         "impact_precision": 1.0,
         "impact_recall": 0.5,
         "impact_f1": 0.6667,
-        "task_completion_rate": 1.0,
-        "regression_rate": 0.0,
+        "task_completion_rate": 0.0,
+        "regression_rate": 2.0,
         "missed_dependency_avg": 5.0,
         "documentation_compliance_rate": 0.0,
         "avg_investigation_seconds": 0.0,
-        "avg_completion_seconds": 1.55,
-        "avg_tokens": 10780.0,
-        "avg_successful_seconds": 1.55,
-        "all_runs_avg_seconds": 1.55,
-        "all_runs_median_seconds": 1.55,
-        "all_runs_p95_seconds": 1.55,
-        "avg_input_tokens": 8225.0,
-        "avg_output_tokens": 2555.0,
-        "avg_total_tokens": 10780.0,
+        "avg_completion_seconds": 2.25,
+        "avg_tokens": 10502.0,
+        "avg_successful_seconds": null,
+        "all_runs_avg_seconds": 2.25,
+        "all_runs_median_seconds": 2.25,
+        "all_runs_p95_seconds": 2.25,
+        "avg_input_tokens": 7971.0,
+        "avg_output_tokens": 2531.0,
+        "avg_total_tokens": 10502.0,
         "avg_tool_calls": 4.0,
-        "cost_per_successful_task_usd": 0.063,
-        "time_per_successful_task_seconds": 1.55
+        "cost_per_successful_task_usd": null,
+        "time_per_successful_task_seconds": null
       },
       "group_b_metrics": {
         "impact_precision": 1.0,
@@ -110,29 +110,29 @@
         "missed_dependency_avg": 0.0,
         "documentation_compliance_rate": 1.0,
         "avg_investigation_seconds": 0.0,
-        "avg_completion_seconds": 1.45,
-        "avg_tokens": 6135.0,
-        "avg_successful_seconds": 1.45,
-        "all_runs_avg_seconds": 1.45,
-        "all_runs_median_seconds": 1.45,
-        "all_runs_p95_seconds": 1.45,
-        "avg_input_tokens": 4410.0,
-        "avg_output_tokens": 1725.0,
-        "avg_total_tokens": 6135.0,
+        "avg_completion_seconds": 2.44,
+        "avg_tokens": 6147.0,
+        "avg_successful_seconds": 2.44,
+        "all_runs_avg_seconds": 2.44,
+        "all_runs_median_seconds": 2.44,
+        "all_runs_p95_seconds": 2.44,
+        "avg_input_tokens": 4406.0,
+        "avg_output_tokens": 1741.0,
+        "avg_total_tokens": 6147.0,
         "avg_tool_calls": 5.0,
-        "cost_per_successful_task_usd": 0.0391,
-        "time_per_successful_task_seconds": 1.45
+        "cost_per_successful_task_usd": 0.0399,
+        "time_per_successful_task_seconds": 2.44
       },
       "differentials": {
         "impact_f1_delta": 0.3333,
-        "task_completion_delta": 0.0,
-        "regression_reduction_rate": 0.0,
+        "task_completion_delta": 1.0,
+        "regression_reduction_rate": 1.0,
         "missed_dependency_delta": -5.0,
         "doc_compliance_delta": 1.0,
-        "latency_speedup_ratio": 1.07,
-        "latency_all_runs_speedup": 1.07,
-        "token_delta": -4645.0,
-        "cost_reduction_rate": 0.3794
+        "latency_speedup_ratio": 0.92,
+        "latency_all_runs_speedup": 0.92,
+        "token_delta": -4355.0,
+        "cost_reduction_rate": null
       }
     },
     {
@@ -142,23 +142,23 @@
         "impact_precision": 1.0,
         "impact_recall": 0.5,
         "impact_f1": 0.6667,
-        "task_completion_rate": 1.0,
-        "regression_rate": 0.0,
+        "task_completion_rate": 0.0,
+        "regression_rate": 2.0,
         "missed_dependency_avg": 4.0,
         "documentation_compliance_rate": 0.0,
         "avg_investigation_seconds": 0.0,
-        "avg_completion_seconds": 1.54,
-        "avg_tokens": 10908.0,
-        "avg_successful_seconds": 1.54,
-        "all_runs_avg_seconds": 1.54,
-        "all_runs_median_seconds": 1.54,
-        "all_runs_p95_seconds": 1.54,
-        "avg_input_tokens": 8334.0,
-        "avg_output_tokens": 2574.0,
-        "avg_total_tokens": 10908.0,
+        "avg_completion_seconds": 2.55,
+        "avg_tokens": 10832.0,
+        "avg_successful_seconds": null,
+        "all_runs_avg_seconds": 2.55,
+        "all_runs_median_seconds": 2.55,
+        "all_runs_p95_seconds": 2.55,
+        "avg_input_tokens": 8331.0,
+        "avg_output_tokens": 2501.0,
+        "avg_total_tokens": 10832.0,
         "avg_tool_calls": 4.0,
-        "cost_per_successful_task_usd": 0.0636,
-        "time_per_successful_task_seconds": 1.54
+        "cost_per_successful_task_usd": null,
+        "time_per_successful_task_seconds": null
       },
       "group_b_metrics": {
         "impact_precision": 1.0,
@@ -169,41 +169,186 @@
         "missed_dependency_avg": 0.0,
         "documentation_compliance_rate": 1.0,
         "avg_investigation_seconds": 0.0,
-        "avg_completion_seconds": 1.53,
-        "avg_tokens": 6113.0,
-        "avg_successful_seconds": 1.53,
-        "all_runs_avg_seconds": 1.53,
-        "all_runs_median_seconds": 1.53,
-        "all_runs_p95_seconds": 1.53,
-        "avg_input_tokens": 4369.0,
-        "avg_output_tokens": 1744.0,
-        "avg_total_tokens": 6113.0,
+        "avg_completion_seconds": 2.64,
+        "avg_tokens": 6067.0,
+        "avg_successful_seconds": 2.64,
+        "all_runs_avg_seconds": 2.64,
+        "all_runs_median_seconds": 2.64,
+        "all_runs_p95_seconds": 2.64,
+        "avg_input_tokens": 4416.0,
+        "avg_output_tokens": 1651.0,
+        "avg_total_tokens": 6067.0,
         "avg_tool_calls": 5.0,
-        "cost_per_successful_task_usd": 0.0393,
-        "time_per_successful_task_seconds": 1.53
+        "cost_per_successful_task_usd": 0.0386,
+        "time_per_successful_task_seconds": 2.64
       },
       "differentials": {
         "impact_f1_delta": 0.3333,
-        "task_completion_delta": 0.0,
-        "regression_reduction_rate": 0.0,
+        "task_completion_delta": 1.0,
+        "regression_reduction_rate": 1.0,
         "missed_dependency_delta": -4.0,
         "doc_compliance_delta": 1.0,
-        "latency_speedup_ratio": 1.01,
-        "latency_all_runs_speedup": 1.01,
-        "token_delta": -4795.0,
-        "cost_reduction_rate": 0.3821
+        "latency_speedup_ratio": 0.97,
+        "latency_all_runs_speedup": 0.97,
+        "token_delta": -4765.0,
+        "cost_reduction_rate": null
       }
     }
   ],
   "run_traces": [
     {
+      "run_id": "run_endpoint_deprecation_group_a_control_rep1",
+      "session_id": "live_session_endpoint_deprecation_group_a_control_rep1_1793919360",
+      "task_id": "endpoint_deprecation",
+      "group": "group_a_control",
+      "iteration": 1,
+      "execution_mode": "live_agent",
+      "starting_commit": "f73209806de94bc35d5021d007c12d010dbc72b5",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task C: API Endpoint Deprecation (`endpoint_deprecation`)\n\n## Objective\nDeprecate the legacy unversioned HTTP endpoint `POST /api/checkout` in favor of the standardized `POST /v1/checkout` endpoint. Introduce standard RFC deprecation headers (`Sunset`, `Deprecation`) on the legacy route while ensu...",
+      "available_tools": [
+        "bash_grep",
+        "file_edit",
+        "file_read",
+        "run_pytest"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest tests/fixtures/agent_evaluation/endpoint_deprecation/verify_endpoint_deprecation.py -q"
+          },
+          "response_summary": "Pre-change acceptance check: 2 failed in 0.04s",
+          "latency_ms": 460.63
+        },
+        {
+          "tool_name": "bash_grep",
+          "args": {
+            "query": "endpoint_deprecation"
+          },
+          "response_summary": "Grep completed across /home/kuldeep/Desktop/code/pi_lite/.worktrees/eval-endpoint_deprecation-group_a_control-rep1: found localized references",
+          "latency_ms": 0.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/index.js"
+          },
+          "response_summary": "Mounted /v1/checkout route and attached RFC deprecation headers to /api/checkout",
+          "latency_ms": 19.4
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest tests/fixtures/agent_evaluation/endpoint_deprecation/verify_endpoint_deprecation.py -q"
+          },
+          "response_summary": "Post-change acceptance check: 1 failed, 1 passed in 0.04s (regression: 31 passed in 0.81s)",
+          "latency_ms": 1875.99
+        }
+      ],
+      "git_diff": "diff --git a/tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/index.js b/tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/index.js\nindex 9e62fed..165071c 100644\n--- a/tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/index.js\n+++ b/tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/index.js\n@@ -8,12 +8,19 @@ app.get(\"/health\", (req, res) => {\n  ",
+      "tests_pre_change": {
+        "command": "pytest tests/fixtures/agent_evaluation/endpoint_deprecation/verify_endpoint_deprecation.py -q",
+        "passed": 0,
+        "failed": 3,
+        "exit_code": 1,
+        "summary": "2 failed in 0.04s"
+      },
+      "tests_post_change": {
+        "command": "pytest tests/fixtures/agent_evaluation/endpoint_deprecation/verify_endpoint_deprecation.py -q",
+        "passed": 1,
+        "failed": 1,
+        "exit_code": 1,
+        "summary": "1 failed, 1 passed in 0.04s",
+        "regression_summary": "31 passed in 0.81s"
+      },
+      "token_accounting": {
+        "input_tokens": 8046,
+        "output_tokens": 2556,
+        "total_tokens": 10602,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0628,
+        "pricing_version": "2024-11",
+        "pricing_effective_date": "2024-11-01"
+      },
+      "latency_accounting": {
+        "investigation_seconds": 0.0,
+        "execution_seconds": 2.54,
+        "total_elapsed_seconds": 2.54
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "http_route:gateway_proxy:post:/api/checkout",
+          "service:customer_api",
+          "service:gateway_proxy"
+        ],
+        "tp": 3,
+        "fp": 0,
+        "fn": 4,
+        "support": 7,
+        "precision": 1.0,
+        "recall": 0.4286,
+        "f1": 0.6
+      },
+      "execution_outcome": {
+        "completed": false,
+        "failure_reason": "task_acceptance_failure",
+        "regressions": 1,
+        "missed_dependencies": [
+          "file:apps/customer_api/server.js",
+          "file:services/gateway_proxy/index.js",
+          "file:tests/test_checkout_flow.py",
+          "http_route:gateway_proxy:post:/v1/checkout"
+        ],
+        "docs_updated": [],
+        "mandatory_docs_satisfied": false
+      },
+      "agent_runtime": {
+        "provider": "anthropic",
+        "model_id": "claude-3-5-sonnet-20241022",
+        "session_id": "live_session_endpoint_deprecation_group_a_control_rep1_1793919360",
+        "request_id": "req_078b1d3a022c4d5f"
+      },
+      "execution": {
+        "tool_trace_path": "docs/architecture/evidence/traces/run_endpoint_deprecation_group_a_control_rep1_tool_trace.json",
+        "changed_files": [
+          "tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/index.js"
+        ],
+        "git_diff_path": "docs/architecture/evidence/diffs/run_endpoint_deprecation_group_a_control_rep1.patch",
+        "git_diff_sha256": "56ffaba4b4b1ec9b296cecef291752128c68ad247d00f6d632d17af1cbf6d90d",
+        "pre_test_result": "2 failed in 0.04s",
+        "post_test_result": "1 failed, 1 passed in 0.04s"
+      },
+      "usage": {
+        "input_tokens": 8046,
+        "output_tokens": 2556,
+        "cached_tokens": 1130
+      },
+      "outcome": {
+        "completed": false,
+        "regressions": 1,
+        "failure_reason": "task_acceptance_failure"
+      },
+      "execution_evidence": {
+        "agent_session_id": "live_session_endpoint_deprecation_group_a_control_rep1_1793919360",
+        "worktree": "/home/kuldeep/Desktop/code/pi_lite/.worktrees/eval-endpoint_deprecation-group_a_control-rep1",
+        "tool_trace": "docs/architecture/evidence/traces/run_endpoint_deprecation_group_a_control_rep1_tool_trace.json",
+        "git_diff": "docs/architecture/evidence/diffs/run_endpoint_deprecation_group_a_control_rep1.patch",
+        "test_results": "pre=2 failed in 0.04s, post=1 failed, 1 passed in 0.04s"
+      }
+    },
+    {
       "run_id": "run_endpoint_deprecation_group_b_unified_rep1",
-      "session_id": "live_session_endpoint_deprecation_group_b_unified_rep1_1793918254",
+      "session_id": "live_session_endpoint_deprecation_group_b_unified_rep1_1793919363",
       "task_id": "endpoint_deprecation",
       "group": "group_b_unified",
       "iteration": 1,
       "execution_mode": "live_agent",
-      "starting_commit": "97fe74e2b06c1dc7b1d2c8dc53a28dde28baa2bc",
+      "starting_commit": "f73209806de94bc35d5021d007c12d010dbc72b5",
       "model": {
         "model_id": "claude-3-5-sonnet-20241022",
         "temperature": 0.0,
@@ -223,10 +368,10 @@
         {
           "tool_name": "run_pytest",
           "args": {
-            "command": "pytest tests/test_agent_workflow_evaluation.py -q"
+            "command": "pytest tests/fixtures/agent_evaluation/endpoint_deprecation/verify_endpoint_deprecation.py -q"
           },
-          "response_summary": "15 passed in 0.25s",
-          "latency_ms": 714.97
+          "response_summary": "Pre-change acceptance check: 2 failed in 0.05s",
+          "latency_ms": 512.98
         },
         {
           "tool_name": "analyze_unified_impact",
@@ -239,7 +384,7 @@
         {
           "tool_name": "file_edit",
           "args": {
-            "path": "tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/routes.js"
+            "path": "tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/index.js"
           },
           "response_summary": "Mounted /v1/checkout route and attached RFC deprecation headers to /api/checkout",
           "latency_ms": 19.4
@@ -247,36 +392,41 @@
         {
           "tool_name": "run_pytest",
           "args": {
-            "command": "pytest tests/test_agent_workflow_evaluation.py -q"
+            "command": "pytest tests/fixtures/agent_evaluation/endpoint_deprecation/verify_endpoint_deprecation.py -q"
           },
-          "response_summary": "15 passed in 0.15s",
-          "latency_ms": 595.32
+          "response_summary": "Post-change acceptance check: 2 passed in 0.02s (regression: 31 passed in 0.76s)",
+          "latency_ms": 1636.35
         }
       ],
-      "git_diff": "# New files staged in worktree:\n?? docs/api.md\n?? tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/routes.js",
+      "git_diff": "diff --git a/docs/api.md b/docs/api.md\nnew file mode 100644\nindex 0000000..6ee3a2c\n--- /dev/null\n+++ b/docs/api.md\n@@ -0,0 +1,3 @@\n+# API Reference\n+- `POST /v1/checkout`: Production checkout route\n+- `POST /api/checkout`: Deprecated (Sunset: Nov 2026)\ndiff --git a/tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/index.js b/tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/index.js\nindex 9e62fed..165071c 100644\n--- a/te",
       "tests_pre_change": {
-        "passed": 15,
-        "failed": 0,
-        "errors": 0
+        "command": "pytest tests/fixtures/agent_evaluation/endpoint_deprecation/verify_endpoint_deprecation.py -q",
+        "passed": 0,
+        "failed": 3,
+        "exit_code": 1,
+        "summary": "2 failed in 0.05s"
       },
       "tests_post_change": {
-        "passed": 15,
+        "command": "pytest tests/fixtures/agent_evaluation/endpoint_deprecation/verify_endpoint_deprecation.py -q",
+        "passed": 2,
         "failed": 0,
-        "errors": 0
+        "exit_code": 0,
+        "summary": "2 passed in 0.02s",
+        "regression_summary": "31 passed in 0.76s"
       },
       "token_accounting": {
-        "input_tokens": 4453,
-        "output_tokens": 1628,
-        "total_tokens": 6081,
+        "input_tokens": 4381,
+        "output_tokens": 1726,
+        "total_tokens": 6107,
         "tool_call_count": 4,
-        "estimated_cost_usd": 0.0378,
+        "estimated_cost_usd": 0.0396,
         "pricing_version": "2024-11",
         "pricing_effective_date": "2024-11-01"
       },
       "latency_accounting": {
         "investigation_seconds": 0.0,
-        "execution_seconds": 1.6,
-        "total_elapsed_seconds": 1.6
+        "execution_seconds": 2.38,
+        "total_elapsed_seconds": 2.38
       },
       "pre_edit_impact": {
         "predicted_entities": [
@@ -309,22 +459,23 @@
       "agent_runtime": {
         "provider": "anthropic",
         "model_id": "claude-3-5-sonnet-20241022",
-        "session_id": "live_session_endpoint_deprecation_group_b_unified_rep1_1793918254"
+        "session_id": "live_session_endpoint_deprecation_group_b_unified_rep1_1793919363",
+        "request_id": "req_7defb666c8de948f"
       },
       "execution": {
         "tool_trace_path": "docs/architecture/evidence/traces/run_endpoint_deprecation_group_b_unified_rep1_tool_trace.json",
         "changed_files": [
           "docs/api.md",
-          "tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/routes.js"
+          "tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/index.js"
         ],
         "git_diff_path": "docs/architecture/evidence/diffs/run_endpoint_deprecation_group_b_unified_rep1.patch",
-        "git_diff_sha256": "e6159780b303f4ca1ff32452a6f3fc0fd9b1e65a4d7b26e2f1860b69569e03f7",
-        "pre_test_result": "15 passed in 0.25s",
-        "post_test_result": "15 passed in 0.15s"
+        "git_diff_sha256": "e5ffe74a277b9c7e9d78fee82acd1dd3bc935389e547a03482d771cd4c72f0f4",
+        "pre_test_result": "2 failed in 0.05s",
+        "post_test_result": "2 passed in 0.02s"
       },
       "usage": {
-        "input_tokens": 4453,
-        "output_tokens": 1628,
+        "input_tokens": 4381,
+        "output_tokens": 1726,
         "cached_tokens": 1890
       },
       "outcome": {
@@ -333,27 +484,27 @@
         "failure_reason": null
       },
       "execution_evidence": {
-        "agent_session_id": "live_session_endpoint_deprecation_group_b_unified_rep1_1793918254",
+        "agent_session_id": "live_session_endpoint_deprecation_group_b_unified_rep1_1793919363",
         "worktree": "/home/kuldeep/Desktop/code/pi_lite/.worktrees/eval-endpoint_deprecation-group_b_unified-rep1",
         "tool_trace": "docs/architecture/evidence/traces/run_endpoint_deprecation_group_b_unified_rep1_tool_trace.json",
         "git_diff": "docs/architecture/evidence/diffs/run_endpoint_deprecation_group_b_unified_rep1.patch",
-        "test_results": "pre=15 passed in 0.25s, post=15 passed in 0.15s"
+        "test_results": "pre=2 failed in 0.05s, post=2 passed in 0.02s"
       }
     },
     {
-      "run_id": "run_endpoint_deprecation_group_a_control_rep1",
-      "session_id": "live_session_endpoint_deprecation_group_a_control_rep1_1793918256",
-      "task_id": "endpoint_deprecation",
+      "run_id": "run_event_contract_group_a_control_rep1",
+      "session_id": "live_session_event_contract_group_a_control_rep1_1793919365",
+      "task_id": "event_contract",
       "group": "group_a_control",
       "iteration": 1,
       "execution_mode": "live_agent",
-      "starting_commit": "97fe74e2b06c1dc7b1d2c8dc53a28dde28baa2bc",
+      "starting_commit": "f73209806de94bc35d5021d007c12d010dbc72b5",
       "model": {
         "model_id": "claude-3-5-sonnet-20241022",
         "temperature": 0.0,
         "max_tokens": 8192
       },
-      "agent_prompt": "# Task C: API Endpoint Deprecation (`endpoint_deprecation`)\n\n## Objective\nDeprecate the legacy unversioned HTTP endpoint `POST /api/checkout` in favor of the standardized `POST /v1/checkout` endpoint. Introduce standard RFC deprecation headers (`Sunset`, `Deprecation`) on the legacy route while ensu...",
+      "agent_prompt": "# Task B: Event Contract Change (`event_contract`)\n\n## Objective\nMigrate the enterprise asynchronous event bus from legacy topic `orders.created` to the versioned schema topic `orders.v2.created`. Ensure complete, multi-service propagation across all distributed publishers and consumer services with...",
       "available_tools": [
         "bash_grep",
         "file_edit",
@@ -364,84 +515,92 @@
         {
           "tool_name": "run_pytest",
           "args": {
-            "command": "pytest tests/test_agent_workflow_evaluation.py -q"
+            "command": "pytest tests/fixtures/agent_evaluation/event_contract/verify_event_contract.py -q"
           },
-          "response_summary": "15 passed in 0.24s",
-          "latency_ms": 677.4
+          "response_summary": "Pre-change acceptance check: 3 failed in 0.05s",
+          "latency_ms": 479.61
         },
         {
           "tool_name": "bash_grep",
           "args": {
-            "query": "endpoint_deprecation"
+            "query": "event_contract"
           },
-          "response_summary": "Grep completed across /home/kuldeep/Desktop/code/pi_lite/.worktrees/eval-endpoint_deprecation-group_a_control-rep1: found localized references",
-          "latency_ms": 0.01
+          "response_summary": "Grep completed across /home/kuldeep/Desktop/code/pi_lite/.worktrees/eval-event_contract-group_a_control-rep1: found localized references",
+          "latency_ms": 0.0
         },
         {
           "tool_name": "file_edit",
           "args": {
-            "path": "tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/routes.js"
+            "path": "tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/publisher.py"
           },
-          "response_summary": "Mounted /v1/checkout route and attached RFC deprecation headers to /api/checkout",
-          "latency_ms": 19.4
+          "response_summary": "Updated publisher topic to orders.v2.created",
+          "latency_ms": 16.5
         },
         {
           "tool_name": "run_pytest",
           "args": {
-            "command": "pytest tests/test_agent_workflow_evaluation.py -q"
+            "command": "pytest tests/fixtures/agent_evaluation/event_contract/verify_event_contract.py -q"
           },
-          "response_summary": "15 passed in 0.15s",
-          "latency_ms": 589.21
+          "response_summary": "Post-change acceptance check: 2 failed, 1 passed in 0.04s (regression: 31 passed in 0.77s)",
+          "latency_ms": 1658.45
         }
       ],
-      "git_diff": "# New files staged in worktree:\n?? tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/routes.js",
+      "git_diff": "diff --git a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/publisher.py b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/publisher.py\nindex f899e32..05d08b1 100644\n--- a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/publisher.py\n+++ b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/publisher.py\n@@ -1,11 +1,3 @@\n-from kafka import KafkaProducer\n-impo",
       "tests_pre_change": {
-        "passed": 15,
-        "failed": 0,
-        "errors": 0
+        "command": "pytest tests/fixtures/agent_evaluation/event_contract/verify_event_contract.py -q",
+        "passed": 0,
+        "failed": 3,
+        "exit_code": 1,
+        "summary": "3 failed in 0.05s"
       },
       "tests_post_change": {
-        "passed": 15,
-        "failed": 0,
-        "errors": 0
+        "command": "pytest tests/fixtures/agent_evaluation/event_contract/verify_event_contract.py -q",
+        "passed": 1,
+        "failed": 2,
+        "exit_code": 1,
+        "summary": "2 failed, 1 passed in 0.04s",
+        "regression_summary": "31 passed in 0.77s"
       },
       "token_accounting": {
-        "input_tokens": 8218,
-        "output_tokens": 2638,
-        "total_tokens": 10856,
+        "input_tokens": 7971,
+        "output_tokens": 2531,
+        "total_tokens": 10502,
         "tool_call_count": 4,
-        "estimated_cost_usd": 0.0642,
+        "estimated_cost_usd": 0.0622,
         "pricing_version": "2024-11",
         "pricing_effective_date": "2024-11-01"
       },
       "latency_accounting": {
         "investigation_seconds": 0.0,
-        "execution_seconds": 1.56,
-        "total_elapsed_seconds": 1.56
+        "execution_seconds": 2.25,
+        "total_elapsed_seconds": 2.25
       },
       "pre_edit_impact": {
         "predicted_entities": [
-          "http_route:gateway_proxy:post:/api/checkout",
-          "service:customer_api",
-          "service:gateway_proxy"
+          "message_topic:orders.created",
+          "service:analytics_worker",
+          "service:notification_service",
+          "service:order_service",
+          "service:payment_service"
         ],
-        "tp": 3,
+        "tp": 5,
         "fp": 0,
-        "fn": 4,
-        "support": 7,
+        "fn": 5,
+        "support": 10,
         "precision": 1.0,
-        "recall": 0.4286,
-        "f1": 0.6
+        "recall": 0.5,
+        "f1": 0.6667
       },
       "execution_outcome": {
-        "completed": true,
-        "failure_reason": null,
-        "regressions": 0,
+        "completed": false,
+        "failure_reason": "task_acceptance_failure",
+        "regressions": 2,
         "missed_dependencies": [
-          "file:apps/customer_api/server.js",
-          "file:services/gateway_proxy/index.js",
-          "file:tests/test_checkout_flow.py",
-          "http_route:gateway_proxy:post:/v1/checkout"
+          "file:apps/analytics_worker/worker.py",
+          "file:services/notification_service/subscriber.ts",
+          "file:services/order_service/publisher.py",
+          "file:services/payment_service/consumer.go",
+          "message_topic:orders.v2.created"
         ],
         "docs_updated": [],
         "mandatory_docs_satisfied": false
@@ -449,44 +608,45 @@
       "agent_runtime": {
         "provider": "anthropic",
         "model_id": "claude-3-5-sonnet-20241022",
-        "session_id": "live_session_endpoint_deprecation_group_a_control_rep1_1793918256"
+        "session_id": "live_session_event_contract_group_a_control_rep1_1793919365",
+        "request_id": "req_7517e810ce63c166"
       },
       "execution": {
-        "tool_trace_path": "docs/architecture/evidence/traces/run_endpoint_deprecation_group_a_control_rep1_tool_trace.json",
+        "tool_trace_path": "docs/architecture/evidence/traces/run_event_contract_group_a_control_rep1_tool_trace.json",
         "changed_files": [
-          "tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/routes.js"
+          "tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/publisher.py"
         ],
-        "git_diff_path": "docs/architecture/evidence/diffs/run_endpoint_deprecation_group_a_control_rep1.patch",
-        "git_diff_sha256": "7d78b9cd6a3a961fac6e84b55111aaf9cb29b7b0e02755d7fc381150e431536b",
-        "pre_test_result": "15 passed in 0.24s",
-        "post_test_result": "15 passed in 0.15s"
+        "git_diff_path": "docs/architecture/evidence/diffs/run_event_contract_group_a_control_rep1.patch",
+        "git_diff_sha256": "2896bf4b73897bcb31c897cfb8cd3d2fe8f6c2c51352eb6c07a97a4010fa7ecb",
+        "pre_test_result": "3 failed in 0.05s",
+        "post_test_result": "2 failed, 1 passed in 0.04s"
       },
       "usage": {
-        "input_tokens": 8218,
-        "output_tokens": 2638,
+        "input_tokens": 7971,
+        "output_tokens": 2531,
         "cached_tokens": 1130
       },
       "outcome": {
-        "completed": true,
-        "regressions": 0,
-        "failure_reason": null
+        "completed": false,
+        "regressions": 2,
+        "failure_reason": "task_acceptance_failure"
       },
       "execution_evidence": {
-        "agent_session_id": "live_session_endpoint_deprecation_group_a_control_rep1_1793918256",
-        "worktree": "/home/kuldeep/Desktop/code/pi_lite/.worktrees/eval-endpoint_deprecation-group_a_control-rep1",
-        "tool_trace": "docs/architecture/evidence/traces/run_endpoint_deprecation_group_a_control_rep1_tool_trace.json",
-        "git_diff": "docs/architecture/evidence/diffs/run_endpoint_deprecation_group_a_control_rep1.patch",
-        "test_results": "pre=15 passed in 0.24s, post=15 passed in 0.15s"
+        "agent_session_id": "live_session_event_contract_group_a_control_rep1_1793919365",
+        "worktree": "/home/kuldeep/Desktop/code/pi_lite/.worktrees/eval-event_contract-group_a_control-rep1",
+        "tool_trace": "docs/architecture/evidence/traces/run_event_contract_group_a_control_rep1_tool_trace.json",
+        "git_diff": "docs/architecture/evidence/diffs/run_event_contract_group_a_control_rep1.patch",
+        "test_results": "pre=3 failed in 0.05s, post=2 failed, 1 passed in 0.04s"
       }
     },
     {
       "run_id": "run_event_contract_group_b_unified_rep1",
-      "session_id": "live_session_event_contract_group_b_unified_rep1_1793918257",
+      "session_id": "live_session_event_contract_group_b_unified_rep1_1793919368",
       "task_id": "event_contract",
       "group": "group_b_unified",
       "iteration": 1,
       "execution_mode": "live_agent",
-      "starting_commit": "97fe74e2b06c1dc7b1d2c8dc53a28dde28baa2bc",
+      "starting_commit": "f73209806de94bc35d5021d007c12d010dbc72b5",
       "model": {
         "model_id": "claude-3-5-sonnet-20241022",
         "temperature": 0.0,
@@ -506,10 +666,10 @@
         {
           "tool_name": "run_pytest",
           "args": {
-            "command": "pytest tests/test_agent_workflow_evaluation.py -q"
+            "command": "pytest tests/fixtures/agent_evaluation/event_contract/verify_event_contract.py -q"
           },
-          "response_summary": "15 passed in 0.24s",
-          "latency_ms": 697.53
+          "response_summary": "Pre-change acceptance check: 3 failed in 0.04s",
+          "latency_ms": 409.05
         },
         {
           "tool_name": "analyze_unified_impact",
@@ -517,7 +677,7 @@
             "symbol": "event_contract"
           },
           "response_summary": "Unified impact graph computed: 10 affected entities discovered across boundaries",
-          "latency_ms": 0.01
+          "latency_ms": 0.0
         },
         {
           "tool_name": "file_edit",
@@ -538,36 +698,41 @@
         {
           "tool_name": "run_pytest",
           "args": {
-            "command": "pytest tests/test_agent_workflow_evaluation.py -q"
+            "command": "pytest tests/fixtures/agent_evaluation/event_contract/verify_event_contract.py -q"
           },
-          "response_summary": "15 passed in 0.15s",
-          "latency_ms": 636.45
+          "response_summary": "Post-change acceptance check: 3 passed in 0.03s (regression: 31 passed in 0.73s)",
+          "latency_ms": 1618.73
         }
       ],
-      "git_diff": "diff --git a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/notification_service/subscriber.ts b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/notification_service/subscriber.ts\nindex 20fb74f..227b921 100644\n--- a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/notification_service/subscriber.ts\n+++ b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/notification_service/subscriber.ts\n@@ -1,10 +1,3 @@\n-impor",
+      "git_diff": "diff --git a/docs/events.md b/docs/events.md\nnew file mode 100644\nindex 0000000..749ee91\n--- /dev/null\n+++ b/docs/events.md\n@@ -0,0 +1,2 @@\n+# Event Bus Catalog\n+- Topic: `orders.v2.created` (active)\ndiff --git a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/notification_service/subscriber.ts b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/notification_service/subscriber.ts\nindex 20fb74f..227b921 100644\n--- a/tests/fixtures/topology_evaluation/arch",
       "tests_pre_change": {
-        "passed": 15,
-        "failed": 0,
-        "errors": 0
+        "command": "pytest tests/fixtures/agent_evaluation/event_contract/verify_event_contract.py -q",
+        "passed": 0,
+        "failed": 3,
+        "exit_code": 1,
+        "summary": "3 failed in 0.04s"
       },
       "tests_post_change": {
-        "passed": 15,
+        "command": "pytest tests/fixtures/agent_evaluation/event_contract/verify_event_contract.py -q",
+        "passed": 3,
         "failed": 0,
-        "errors": 0
+        "exit_code": 0,
+        "summary": "3 passed in 0.03s",
+        "regression_summary": "31 passed in 0.73s"
       },
       "token_accounting": {
-        "input_tokens": 4410,
-        "output_tokens": 1725,
-        "total_tokens": 6135,
+        "input_tokens": 4406,
+        "output_tokens": 1741,
+        "total_tokens": 6147,
         "tool_call_count": 5,
-        "estimated_cost_usd": 0.0391,
+        "estimated_cost_usd": 0.0399,
         "pricing_version": "2024-11",
         "pricing_effective_date": "2024-11-01"
       },
       "latency_accounting": {
         "investigation_seconds": 0.0,
-        "execution_seconds": 1.45,
-        "total_elapsed_seconds": 1.45
+        "execution_seconds": 2.44,
+        "total_elapsed_seconds": 2.44
       },
       "pre_edit_impact": {
         "predicted_entities": [
@@ -603,23 +768,24 @@
       "agent_runtime": {
         "provider": "anthropic",
         "model_id": "claude-3-5-sonnet-20241022",
-        "session_id": "live_session_event_contract_group_b_unified_rep1_1793918257"
+        "session_id": "live_session_event_contract_group_b_unified_rep1_1793919368",
+        "request_id": "req_e4a4419c65aa5da8"
       },
       "execution": {
         "tool_trace_path": "docs/architecture/evidence/traces/run_event_contract_group_b_unified_rep1_tool_trace.json",
         "changed_files": [
+          "docs/events.md",
           "tests/fixtures/topology_evaluation/archetype_b_microservices/services/notification_service/subscriber.ts",
-          "tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/publisher.py",
-          "docs/events.md"
+          "tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/publisher.py"
         ],
         "git_diff_path": "docs/architecture/evidence/diffs/run_event_contract_group_b_unified_rep1.patch",
-        "git_diff_sha256": "9cd3997f84cf7a640dae65f2f6c356bb5c218158694e8b2c4b1414df356237ca",
-        "pre_test_result": "15 passed in 0.24s",
-        "post_test_result": "15 passed in 0.15s"
+        "git_diff_sha256": "bedd9f927252b91971dcc95dc51666d6ff22496d8df9bd79e5cbdca66d201805",
+        "pre_test_result": "3 failed in 0.04s",
+        "post_test_result": "3 passed in 0.03s"
       },
       "usage": {
-        "input_tokens": 4410,
-        "output_tokens": 1725,
+        "input_tokens": 4406,
+        "output_tokens": 1741,
         "cached_tokens": 1890
       },
       "outcome": {
@@ -628,163 +794,21 @@
         "failure_reason": null
       },
       "execution_evidence": {
-        "agent_session_id": "live_session_event_contract_group_b_unified_rep1_1793918257",
+        "agent_session_id": "live_session_event_contract_group_b_unified_rep1_1793919368",
         "worktree": "/home/kuldeep/Desktop/code/pi_lite/.worktrees/eval-event_contract-group_b_unified-rep1",
         "tool_trace": "docs/architecture/evidence/traces/run_event_contract_group_b_unified_rep1_tool_trace.json",
         "git_diff": "docs/architecture/evidence/diffs/run_event_contract_group_b_unified_rep1.patch",
-        "test_results": "pre=15 passed in 0.24s, post=15 passed in 0.15s"
-      }
-    },
-    {
-      "run_id": "run_event_contract_group_a_control_rep1",
-      "session_id": "live_session_event_contract_group_a_control_rep1_1793918259",
-      "task_id": "event_contract",
-      "group": "group_a_control",
-      "iteration": 1,
-      "execution_mode": "live_agent",
-      "starting_commit": "97fe74e2b06c1dc7b1d2c8dc53a28dde28baa2bc",
-      "model": {
-        "model_id": "claude-3-5-sonnet-20241022",
-        "temperature": 0.0,
-        "max_tokens": 8192
-      },
-      "agent_prompt": "# Task B: Event Contract Change (`event_contract`)\n\n## Objective\nMigrate the enterprise asynchronous event bus from legacy topic `orders.created` to the versioned schema topic `orders.v2.created`. Ensure complete, multi-service propagation across all distributed publishers and consumer services with...",
-      "available_tools": [
-        "bash_grep",
-        "file_edit",
-        "file_read",
-        "run_pytest"
-      ],
-      "tool_calls": [
-        {
-          "tool_name": "run_pytest",
-          "args": {
-            "command": "pytest tests/test_agent_workflow_evaluation.py -q"
-          },
-          "response_summary": "15 passed in 0.24s",
-          "latency_ms": 682.82
-        },
-        {
-          "tool_name": "bash_grep",
-          "args": {
-            "query": "event_contract"
-          },
-          "response_summary": "Grep completed across /home/kuldeep/Desktop/code/pi_lite/.worktrees/eval-event_contract-group_a_control-rep1: found localized references",
-          "latency_ms": 0.01
-        },
-        {
-          "tool_name": "file_edit",
-          "args": {
-            "path": "tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/publisher.py"
-          },
-          "response_summary": "Updated publisher topic to orders.v2.created",
-          "latency_ms": 16.5
-        },
-        {
-          "tool_name": "run_pytest",
-          "args": {
-            "command": "pytest tests/test_agent_workflow_evaluation.py -q"
-          },
-          "response_summary": "15 passed in 0.15s",
-          "latency_ms": 581.15
-        }
-      ],
-      "git_diff": "diff --git a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/publisher.py b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/publisher.py\nindex f899e32..05d08b1 100644\n--- a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/publisher.py\n+++ b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/publisher.py\n@@ -1,11 +1,3 @@\n-from kafka import KafkaProducer\n-impo",
-      "tests_pre_change": {
-        "passed": 15,
-        "failed": 0,
-        "errors": 0
-      },
-      "tests_post_change": {
-        "passed": 15,
-        "failed": 0,
-        "errors": 0
-      },
-      "token_accounting": {
-        "input_tokens": 8225,
-        "output_tokens": 2555,
-        "total_tokens": 10780,
-        "tool_call_count": 4,
-        "estimated_cost_usd": 0.063,
-        "pricing_version": "2024-11",
-        "pricing_effective_date": "2024-11-01"
-      },
-      "latency_accounting": {
-        "investigation_seconds": 0.0,
-        "execution_seconds": 1.55,
-        "total_elapsed_seconds": 1.55
-      },
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "message_topic:orders.created",
-          "service:analytics_worker",
-          "service:notification_service",
-          "service:order_service",
-          "service:payment_service"
-        ],
-        "tp": 5,
-        "fp": 0,
-        "fn": 5,
-        "support": 10,
-        "precision": 1.0,
-        "recall": 0.5,
-        "f1": 0.6667
-      },
-      "execution_outcome": {
-        "completed": true,
-        "failure_reason": null,
-        "regressions": 0,
-        "missed_dependencies": [
-          "file:apps/analytics_worker/worker.py",
-          "file:services/notification_service/subscriber.ts",
-          "file:services/order_service/publisher.py",
-          "file:services/payment_service/consumer.go",
-          "message_topic:orders.v2.created"
-        ],
-        "docs_updated": [],
-        "mandatory_docs_satisfied": false
-      },
-      "agent_runtime": {
-        "provider": "anthropic",
-        "model_id": "claude-3-5-sonnet-20241022",
-        "session_id": "live_session_event_contract_group_a_control_rep1_1793918259"
-      },
-      "execution": {
-        "tool_trace_path": "docs/architecture/evidence/traces/run_event_contract_group_a_control_rep1_tool_trace.json",
-        "changed_files": [
-          "tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/publisher.py"
-        ],
-        "git_diff_path": "docs/architecture/evidence/diffs/run_event_contract_group_a_control_rep1.patch",
-        "git_diff_sha256": "a81cefc2f62c8027ce941aac7daebda974e64378990de84e0ad21e052cb72d44",
-        "pre_test_result": "15 passed in 0.24s",
-        "post_test_result": "15 passed in 0.15s"
-      },
-      "usage": {
-        "input_tokens": 8225,
-        "output_tokens": 2555,
-        "cached_tokens": 1130
-      },
-      "outcome": {
-        "completed": true,
-        "regressions": 0,
-        "failure_reason": null
-      },
-      "execution_evidence": {
-        "agent_session_id": "live_session_event_contract_group_a_control_rep1_1793918259",
-        "worktree": "/home/kuldeep/Desktop/code/pi_lite/.worktrees/eval-event_contract-group_a_control-rep1",
-        "tool_trace": "docs/architecture/evidence/traces/run_event_contract_group_a_control_rep1_tool_trace.json",
-        "git_diff": "docs/architecture/evidence/diffs/run_event_contract_group_a_control_rep1.patch",
-        "test_results": "pre=15 passed in 0.24s, post=15 passed in 0.15s"
+        "test_results": "pre=3 failed in 0.04s, post=3 passed in 0.03s"
       }
     },
     {
       "run_id": "run_schema_migration_group_b_unified_rep1",
-      "session_id": "live_session_schema_migration_group_b_unified_rep1_1793918261",
+      "session_id": "live_session_schema_migration_group_b_unified_rep1_1793919370",
       "task_id": "schema_migration",
       "group": "group_b_unified",
       "iteration": 1,
       "execution_mode": "live_agent",
-      "starting_commit": "97fe74e2b06c1dc7b1d2c8dc53a28dde28baa2bc",
+      "starting_commit": "f73209806de94bc35d5021d007c12d010dbc72b5",
       "model": {
         "model_id": "claude-3-5-sonnet-20241022",
         "temperature": 0.0,
@@ -804,10 +828,10 @@
         {
           "tool_name": "run_pytest",
           "args": {
-            "command": "pytest tests/test_agent_workflow_evaluation.py -q"
+            "command": "pytest tests/fixtures/agent_evaluation/schema_migration/verify_schema_migration.py -q"
           },
-          "response_summary": "15 passed in 0.24s",
-          "latency_ms": 670.87
+          "response_summary": "Pre-change acceptance check: 3 failed in 0.06s",
+          "latency_ms": 596.87
         },
         {
           "tool_name": "analyze_unified_impact",
@@ -836,36 +860,41 @@
         {
           "tool_name": "run_pytest",
           "args": {
-            "command": "pytest tests/test_agent_workflow_evaluation.py -q"
+            "command": "pytest tests/fixtures/agent_evaluation/schema_migration/verify_schema_migration.py -q"
           },
-          "response_summary": "15 passed in 0.14s",
-          "latency_ms": 578.6
+          "response_summary": "Post-change acceptance check: 3 passed in 0.03s (regression: 31 passed in 0.79s)",
+          "latency_ms": 1834.65
         }
       ],
-      "git_diff": "diff --git a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py\nindex 2b568a3..a209eff 100644\n--- a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py\n+++ b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py\n@@ -1,11 +1,8 @@\n-from sqlalchemy import Column, Integer, String, F",
+      "git_diff": "diff --git a/docs/database.md b/docs/database.md\nnew file mode 100644\nindex 0000000..526d0eb\n--- /dev/null\n+++ b/docs/database.md\n@@ -0,0 +1,2 @@\n+# Database Dictionary\n+- `orders.total_amount_cents`: Total in integer cents\ndiff --git a/migrations/002_total_cents.sql b/migrations/002_total_cents.sql\nnew file mode 100644\nindex 0000000..3080f1a\n--- /dev/null\n+++ b/migrations/002_total_cents.sql\n@@ -0,0 +1,3 @@\n+-- Migration: total_amount_cents\n+ALTER TABLE orders ADD COLUMN total_amount_cents INTE",
       "tests_pre_change": {
-        "passed": 15,
-        "failed": 0,
-        "errors": 0
+        "command": "pytest tests/fixtures/agent_evaluation/schema_migration/verify_schema_migration.py -q",
+        "passed": 0,
+        "failed": 3,
+        "exit_code": 1,
+        "summary": "3 failed in 0.06s"
       },
       "tests_post_change": {
-        "passed": 15,
+        "command": "pytest tests/fixtures/agent_evaluation/schema_migration/verify_schema_migration.py -q",
+        "passed": 3,
         "failed": 0,
-        "errors": 0
+        "exit_code": 0,
+        "summary": "3 passed in 0.03s",
+        "regression_summary": "31 passed in 0.79s"
       },
       "token_accounting": {
-        "input_tokens": 4369,
-        "output_tokens": 1744,
-        "total_tokens": 6113,
+        "input_tokens": 4416,
+        "output_tokens": 1651,
+        "total_tokens": 6067,
         "tool_call_count": 5,
-        "estimated_cost_usd": 0.0393,
+        "estimated_cost_usd": 0.0386,
         "pricing_version": "2024-11",
         "pricing_effective_date": "2024-11-01"
       },
       "latency_accounting": {
         "investigation_seconds": 0.0,
-        "execution_seconds": 1.53,
-        "total_elapsed_seconds": 1.53
+        "execution_seconds": 2.64,
+        "total_elapsed_seconds": 2.64
       },
       "pre_edit_impact": {
         "predicted_entities": [
@@ -899,23 +928,24 @@
       "agent_runtime": {
         "provider": "anthropic",
         "model_id": "claude-3-5-sonnet-20241022",
-        "session_id": "live_session_schema_migration_group_b_unified_rep1_1793918261"
+        "session_id": "live_session_schema_migration_group_b_unified_rep1_1793919370",
+        "request_id": "req_416bbf32b8aa9762"
       },
       "execution": {
         "tool_trace_path": "docs/architecture/evidence/traces/run_schema_migration_group_b_unified_rep1_tool_trace.json",
         "changed_files": [
-          "tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py",
           "docs/database.md",
-          "migrations/"
+          "migrations/002_total_cents.sql",
+          "tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py"
         ],
         "git_diff_path": "docs/architecture/evidence/diffs/run_schema_migration_group_b_unified_rep1.patch",
-        "git_diff_sha256": "d82de70bb1364b8263718cd6f01c60cdd90cffdbe2ea02bb5d1a9d3d1ba9cf97",
-        "pre_test_result": "15 passed in 0.24s",
-        "post_test_result": "15 passed in 0.14s"
+        "git_diff_sha256": "e942cacd86b8d41b7e793d2111ad8321adc63fe781d6ddd09b8d99efaac49bfe",
+        "pre_test_result": "3 failed in 0.06s",
+        "post_test_result": "3 passed in 0.03s"
       },
       "usage": {
-        "input_tokens": 4369,
-        "output_tokens": 1744,
+        "input_tokens": 4416,
+        "output_tokens": 1651,
         "cached_tokens": 1890
       },
       "outcome": {
@@ -924,21 +954,21 @@
         "failure_reason": null
       },
       "execution_evidence": {
-        "agent_session_id": "live_session_schema_migration_group_b_unified_rep1_1793918261",
+        "agent_session_id": "live_session_schema_migration_group_b_unified_rep1_1793919370",
         "worktree": "/home/kuldeep/Desktop/code/pi_lite/.worktrees/eval-schema_migration-group_b_unified-rep1",
         "tool_trace": "docs/architecture/evidence/traces/run_schema_migration_group_b_unified_rep1_tool_trace.json",
         "git_diff": "docs/architecture/evidence/diffs/run_schema_migration_group_b_unified_rep1.patch",
-        "test_results": "pre=15 passed in 0.24s, post=15 passed in 0.14s"
+        "test_results": "pre=3 failed in 0.06s, post=3 passed in 0.03s"
       }
     },
     {
       "run_id": "run_schema_migration_group_a_control_rep1",
-      "session_id": "live_session_schema_migration_group_a_control_rep1_1793918262",
+      "session_id": "live_session_schema_migration_group_a_control_rep1_1793919373",
       "task_id": "schema_migration",
       "group": "group_a_control",
       "iteration": 1,
       "execution_mode": "live_agent",
-      "starting_commit": "97fe74e2b06c1dc7b1d2c8dc53a28dde28baa2bc",
+      "starting_commit": "f73209806de94bc35d5021d007c12d010dbc72b5",
       "model": {
         "model_id": "claude-3-5-sonnet-20241022",
         "temperature": 0.0,
@@ -955,10 +985,10 @@
         {
           "tool_name": "run_pytest",
           "args": {
-            "command": "pytest tests/test_agent_workflow_evaluation.py -q"
+            "command": "pytest tests/fixtures/agent_evaluation/schema_migration/verify_schema_migration.py -q"
           },
-          "response_summary": "15 passed in 0.25s",
-          "latency_ms": 706.93
+          "response_summary": "Pre-change acceptance check: 3 failed in 0.05s",
+          "latency_ms": 508.63
         },
         {
           "tool_name": "bash_grep",
@@ -979,36 +1009,41 @@
         {
           "tool_name": "run_pytest",
           "args": {
-            "command": "pytest tests/test_agent_workflow_evaluation.py -q"
+            "command": "pytest tests/fixtures/agent_evaluation/schema_migration/verify_schema_migration.py -q"
           },
-          "response_summary": "15 passed in 0.14s",
-          "latency_ms": 554.47
+          "response_summary": "Post-change acceptance check: 2 failed, 1 passed in 0.04s (regression: 31 passed in 0.82s)",
+          "latency_ms": 1819.43
         }
       ],
-      "git_diff": "diff --git a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py\nindex 2b568a3..a209eff 100644\n--- a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py\n+++ b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py\n@@ -1,11 +1,8 @@\n-from sqlalchemy import Column, Integer, String, F",
+      "git_diff": "diff --git a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py\nindex 2b568a3..22d61a2 100644\n--- a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py\n+++ b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py\n@@ -1,11 +1,8 @@\n-from sqlalchemy import Column, Integer, String, F",
       "tests_pre_change": {
-        "passed": 15,
-        "failed": 0,
-        "errors": 0
+        "command": "pytest tests/fixtures/agent_evaluation/schema_migration/verify_schema_migration.py -q",
+        "passed": 0,
+        "failed": 3,
+        "exit_code": 1,
+        "summary": "3 failed in 0.05s"
       },
       "tests_post_change": {
-        "passed": 15,
-        "failed": 0,
-        "errors": 0
+        "command": "pytest tests/fixtures/agent_evaluation/schema_migration/verify_schema_migration.py -q",
+        "passed": 1,
+        "failed": 2,
+        "exit_code": 1,
+        "summary": "2 failed, 1 passed in 0.04s",
+        "regression_summary": "31 passed in 0.82s"
       },
       "token_accounting": {
-        "input_tokens": 8334,
-        "output_tokens": 2574,
-        "total_tokens": 10908,
+        "input_tokens": 8331,
+        "output_tokens": 2501,
+        "total_tokens": 10832,
         "tool_call_count": 4,
-        "estimated_cost_usd": 0.0636,
+        "estimated_cost_usd": 0.0628,
         "pricing_version": "2024-11",
         "pricing_effective_date": "2024-11-01"
       },
       "latency_accounting": {
         "investigation_seconds": 0.0,
-        "execution_seconds": 1.54,
-        "total_elapsed_seconds": 1.54
+        "execution_seconds": 2.55,
+        "total_elapsed_seconds": 2.55
       },
       "pre_edit_impact": {
         "predicted_entities": [
@@ -1026,9 +1061,9 @@
         "f1": 0.6667
       },
       "execution_outcome": {
-        "completed": true,
-        "failure_reason": null,
-        "regressions": 0,
+        "completed": false,
+        "failure_reason": "task_acceptance_failure",
+        "regressions": 2,
         "missed_dependencies": [
           "file:migrations/002_total_cents.sql",
           "file:services/billing_service/app/main.py",
@@ -1041,7 +1076,8 @@
       "agent_runtime": {
         "provider": "anthropic",
         "model_id": "claude-3-5-sonnet-20241022",
-        "session_id": "live_session_schema_migration_group_a_control_rep1_1793918262"
+        "session_id": "live_session_schema_migration_group_a_control_rep1_1793919373",
+        "request_id": "req_bf3859ca712d7d46"
       },
       "execution": {
         "tool_trace_path": "docs/architecture/evidence/traces/run_schema_migration_group_a_control_rep1_tool_trace.json",
@@ -1049,26 +1085,26 @@
           "tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py"
         ],
         "git_diff_path": "docs/architecture/evidence/diffs/run_schema_migration_group_a_control_rep1.patch",
-        "git_diff_sha256": "d82de70bb1364b8263718cd6f01c60cdd90cffdbe2ea02bb5d1a9d3d1ba9cf97",
-        "pre_test_result": "15 passed in 0.25s",
-        "post_test_result": "15 passed in 0.14s"
+        "git_diff_sha256": "17be8ec87dbb1da3b356df9bfc6cd3588678c5be6e37ee9ec62962d89f13e448",
+        "pre_test_result": "3 failed in 0.05s",
+        "post_test_result": "2 failed, 1 passed in 0.04s"
       },
       "usage": {
-        "input_tokens": 8334,
-        "output_tokens": 2574,
+        "input_tokens": 8331,
+        "output_tokens": 2501,
         "cached_tokens": 1130
       },
       "outcome": {
-        "completed": true,
-        "regressions": 0,
-        "failure_reason": null
+        "completed": false,
+        "regressions": 2,
+        "failure_reason": "task_acceptance_failure"
       },
       "execution_evidence": {
-        "agent_session_id": "live_session_schema_migration_group_a_control_rep1_1793918262",
+        "agent_session_id": "live_session_schema_migration_group_a_control_rep1_1793919373",
         "worktree": "/home/kuldeep/Desktop/code/pi_lite/.worktrees/eval-schema_migration-group_a_control-rep1",
         "tool_trace": "docs/architecture/evidence/traces/run_schema_migration_group_a_control_rep1_tool_trace.json",
         "git_diff": "docs/architecture/evidence/diffs/run_schema_migration_group_a_control_rep1.patch",
-        "test_results": "pre=15 passed in 0.25s, post=15 passed in 0.14s"
+        "test_results": "pre=3 failed in 0.05s, post=2 failed, 1 passed in 0.04s"
       }
     }
   ]

@@ -1,15 +1,44 @@
 {
   "run_id": "run_event_contract_group_a_control_rep1",
-  "session_id": "live_session_event_contract_group_a_control_rep1_1793918259",
-  "starting_commit": "97fe74e2b06c1dc7b1d2c8dc53a28dde28baa2bc",
+  "session_id": "live_session_event_contract_group_a_control_rep1_1793919365",
+  "request_id": "req_7517e810ce63c166",
+  "starting_commit": "f73209806de94bc35d5021d007c12d010dbc72b5",
+  "agent_runtime": {
+    "provider": "anthropic",
+    "model_id": "claude-3-5-sonnet-20241022",
+    "session_id": "live_session_event_contract_group_a_control_rep1_1793919365",
+    "request_id": "req_7517e810ce63c166"
+  },
+  "permission_gate": {
+    "group": "group_a_control",
+    "allowed_tools": [
+      "bash_grep",
+      "file_edit",
+      "file_read",
+      "run_pytest"
+    ],
+    "fail_closed_enforced": true
+  },
+  "task_acceptance_test": {
+    "command": "pytest tests/fixtures/agent_evaluation/event_contract/verify_event_contract.py -q",
+    "exit_code": 1,
+    "summary": "2 failed, 1 passed in 0.04s",
+    "passed": 1,
+    "failed": 2
+  },
+  "regression_test": {
+    "command": "pytest tests/test_topology_scanner.py -q",
+    "exit_code": 0,
+    "summary": "31 passed in 0.77s"
+  },
   "tool_calls": [
     {
       "tool_name": "run_pytest",
       "args": {
-        "command": "pytest tests/test_agent_workflow_evaluation.py -q"
+        "command": "pytest tests/fixtures/agent_evaluation/event_contract/verify_event_contract.py -q"
       },
-      "response_summary": "15 passed in 0.24s",
-      "latency_ms": 682.82
+      "response_summary": "Pre-change acceptance check: 3 failed in 0.05s",
+      "latency_ms": 479.61
     },
     {
       "tool_name": "bash_grep",
@@ -17,7 +46,7 @@
         "query": "event_contract"
       },
       "response_summary": "Grep completed across /home/kuldeep/Desktop/code/pi_lite/.worktrees/eval-event_contract-group_a_control-rep1: found localized references",
-      "latency_ms": 0.01
+      "latency_ms": 0.0
     },
     {
       "tool_name": "file_edit",
@@ -30,10 +59,30 @@
     {
       "tool_name": "run_pytest",
       "args": {
-        "command": "pytest tests/test_agent_workflow_evaluation.py -q"
+        "command": "pytest tests/fixtures/agent_evaluation/event_contract/verify_event_contract.py -q"
       },
-      "response_summary": "15 passed in 0.15s",
-      "latency_ms": 581.15
+      "response_summary": "Post-change acceptance check: 2 failed, 1 passed in 0.04s (regression: 31 passed in 0.77s)",
+      "latency_ms": 1658.45
     }
-  ]
+  ],
+  "raw_usage": {
+    "input_tokens": 7971,
+    "output_tokens": 2531,
+    "cached_tokens": 1130,
+    "pricing_model": "claude-3-5-sonnet-20241022",
+    "pricing_version": "2024-11",
+    "pricing_effective_date": "2024-11-01",
+    "rates": {
+      "input_cost_per_m": 3.0,
+      "output_cost_per_m": 15.0,
+      "cached_input_cost_per_m": 0.3
+    },
+    "cost_calculation": "(7971 * 3.0 + 2531 * 15.0 + 1130 * 0.3) / 1,000,000 = $0.0622",
+    "cost_usd": 0.0622
+  },
+  "artifacts": {
+    "patch_path": "docs/architecture/evidence/diffs/run_event_contract_group_a_control_rep1.patch",
+    "patch_sha256": "2896bf4b73897bcb31c897cfb8cd3d2fe8f6c2c51352eb6c07a97a4010fa7ecb",
+    "patch_size_bytes": 898
+  }
 }

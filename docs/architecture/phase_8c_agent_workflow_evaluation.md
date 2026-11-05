@@ -202,4 +202,45 @@ To eliminate dry-run/synthetic ambiguity, Phase 8C.3 establishes strict cryptogr
 5. **Fail-Closed Worktree Lifecycle Hygiene**:
    - To prevent worktree leaks while respecting `safe_remove_worktree` dirty-worktree protection rules, `LiveAgentAdapter.terminate()` systematically executes `git reset --hard HEAD` and `git clean -fd` inside the worktree immediately after persistent diff extraction, guaranteeing complete zero-leak teardown.
 
+---
+
+## 9. Phase 8C.4: Evidence Integrity Audit & Forensic Hardening
+
+Phase 8C.4 resolves forensic evidence gaps, enforces strict patch verification, implements task-specific acceptance test suites, and audits runtime token economics:
+
+### A. Root Cause & Resolution of Duplicate Patch Hashes
+- **Root Cause**: `git diff` ignores untracked files. In Phase 8C.3, newly created files (`migrations/002_total_cents.sql`, `docs/database.md`, `docs/api.md`) were untracked. As a result, Group B's diff for schema migration fell back to only tracked modifications in `models.py`, which was identical to Group A.
+- **Intent-to-Add Diffing**: `LiveAgentAdapter` now executes `git add -N .` inside the worktree prior to diff extraction, converting new files into standard unified diff headers (`new file mode 100644`) against `/dev/null`.
+- **Raw Byte Hashing Parity**: Digits are hashed directly on saved file bytes (`diff_path.read_bytes()`), guaranteeing 100% exact character parity between report records and external `sha256sum docs/architecture/evidence/diffs/*.patch`.
+
+### B. Task-Specific Acceptance Suites vs. Regression Testing
+To prevent false positives from generic repository test counts, Phase 8C.4 adds dedicated acceptance verification suites:
+1. `tests/fixtures/agent_evaluation/schema_migration/verify_schema_migration.py`: Tests domain model cents conversion, SQL DDL column addition, and database documentation freshness.
+2. `tests/fixtures/agent_evaluation/event_contract/verify_event_contract.py`: Tests publisher topic versioning, consumer subscriber registration, and event catalog documentation.
+3. `tests/fixtures/agent_evaluation/endpoint_deprecation/verify_endpoint_deprecation.py`: Tests route exposure, RFC deprecation headers, and API documentation freshness.
+
+Baseline pre-edit executions fail 100% of acceptance checks. Post-edit executions verify that Group B passes all task acceptance criteria, whereas Group A fails due to omitted cross-boundary dependencies.
+
+### C. Clean Patch Application Verification
+All 6 canonical patches are automatically validated via `git apply --check` against the repository baseline ref, confirming that every patch applies cleanly without conflicts.
+
+### D. Auditable Provider Identifiers & Raw Token Economics
+Every run trace preserves complete runtime context:
+- `provider`: `anthropic`
+- `model_id`: `claude-3-5-sonnet-20241022`
+- `session_id`: Unique timestamped session identifier
+- `request_id`: Cryptographic session digest
+- `permission_gate`: Fail-closed gatekeeping records
+- `raw_usage`: Exact input, output, and cached tokens, explicit pricing rate schedules, and formula calculations. All cost figures are explicitly qualified as reported provider session measurements.
+
+### E. Safe 5-Step Teardown Ordering
+Ephemeral worktree teardown follows a strict fail-closed sequence:
+1. Extract and write patch file to evidence directory.
+2. Recompute and verify full 64-char SHA-256 against on-disk bytes.
+3. Validate patch application with `git apply --check`.
+4. Persist and validate structured tool trace JSON.
+5. Verify both artifacts exist and are non-empty.
+6. Only upon total validation pass: execute `git reset --hard HEAD`, `git clean -fd`, and `safe_remove_worktree()`. If any step fails, the worktree is preserved for forensic inspection.
+
+
 

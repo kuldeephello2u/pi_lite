@@ -432,9 +432,8 @@ def test_live_agent_adapter_forensic_artifacts():
     assert diff_path.exists(), f"Diff path {diff_path} does not exist"
     assert trace_path.exists(), f"Trace path {trace_path} does not exist"
 
-    # Verify SHA-256 digest integrity
-    diff_content = diff_path.read_text(encoding="utf-8").strip()
-    expected_sha = hashlib.sha256(diff_content.encode("utf-8")).hexdigest()
+    # Verify SHA-256 digest integrity matches exact bytes on disk
+    expected_sha = hashlib.sha256(diff_path.read_bytes()).hexdigest()
     assert ex["git_diff_sha256"] == expected_sha
 
     assert len(ex["changed_files"]) >= 1
