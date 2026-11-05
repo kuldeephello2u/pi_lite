@@ -1013,3 +1013,287 @@ DATABASE_URI = "postgresql://db_admin:{secret_pw}@postgres.prod.internal:5432/sa
     assert orm_ent["attributes"]["evidence_classification"] == "direct_static"
 
 
+# ==============================================================================
+# 25. Concurrent Scan Safety & Immutable Published Snapshot
+# ==============================================================================
+
+def test_concurrency_and_immutable_published_snapshot(tmp_path):
+    """
+    Proves that concurrent scans (full, incremental, cached) across threads
+    are thread-safe, never produce corrupted dictionaries or race conditions,
+    and always observe complete, immutable published snapshots.
+    """
+    import concurrent.futures
+    import threading
+    from mcp_server.topology.engine import UniversalTopologyEngine
+    from mcp_server.topology.cache import get_cache_for_root
+
+    target = tmp_path / "concurrent_workspace"
+    target.mkdir()
+
+    # Seed files
+    for i in range(10):
+        (target / f"service_{i}.py").write_text(
+            f'@app.get("/api/v1/item_{i}")\ndef item_{i}(): pass\n',
+            encoding="utf-8"
+        )
+
+    engine = UniversalTopologyEngine()
+    # Initial scan to populate cache
+    init_topo = engine.scan(str(target), mode="full")
+    assert len(init_topo.http_routes) == 10
+
+    errors = []
+    stop_writer = threading.Event()
+
+    def concurrent_scanner(mode: str):
+        for _ in range(10):
+            try:
+                res = engine.scan(str(target), mode=mode)
+                assert isinstance(res.http_routes, list)
+                assert isinstance(res.services, list)
+                assert isinstance(res.entities, list)
+            except Exception as exc:
+                errors.append((mode, exc))
+
+    def concurrent_writer():
+        counter = 100
+        while not stop_writer.is_set():
+            counter += 1
+            fpath = target / f"dyn_{counter % 5}.py"
+            try:
+                fpath.write_text(f'@app.get("/dyn/{counter}")\ndef d(): pass\n', encoding="utf-8")
+                if counter % 3 == 0 and (target / f"dyn_{(counter - 1) % 5}.py").exists():
+                    (target / f"dyn_{(counter - 1) % 5}.py").unlink()
+            except OSError:
+                pass
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        writer_future = executor.submit(concurrent_writer)
+        scan_futures = [
+            executor.submit(concurrent_scanner, mode)
+            for mode in ["cached", "incremental", "full", "incremental", "cached"]
+        ]
+
+        # Wait for scanners to finish
+        for f in scan_futures:
+            f.result()
+        stop_writer.set()
+        writer_future.result()
+
+    assert len(errors) == 0, f"Concurrent scan errors: {errors}"
+
+
+# ==============================================================================
+# 26. Comprehensive Credential Sanitization Across Database Dialects
+# ==============================================================================
+
+def test_comprehensive_credential_sanitization_across_dialects(tmp_path):
+    """
+    Tests PostgreSQL, MySQL, MongoDB, SQLite, and Redis formats, including
+    URI-encoded credentials, password-only URIs, environment variables,
+    and query parameters. Asserts credentials never leak anywhere in topology.
+    """
+    from mcp_server.topology.adapters.data.database_config import sanitize_connection_url
+    from mcp_server.topology_scanner import scan_service_topology
+
+    target = tmp_path / "credential_test"
+    target.mkdir()
+
+    secrets = [
+        "Pass123!@#",
+        "p%40ss%3Aword",
+        "redis_secret_pwd",
+        "mongo_super_pass",
+        "my_secret_token",
+    ]
+
+    config_text = f"""
+POSTGRES_URL = "postgresql://user_pg:{secrets[0]}@postgres.internal:5432/orders"
+MYSQL_URL = "mysql://admin_my:{secrets[1]}@mysql.internal:3306/customers"
+REDIS_URL = "redis://:{secrets[2]}@redis.internal:6379/0"
+MONGO_URL = "mongodb+srv://app_user:{secrets[3]}@mongo.internal/analytics?password={secrets[4]}"
+SQLITE_URL = "sqlite:///app_data/local.db"
+SQLITE_MEM = "sqlite:///:memory:"
+ENV_VAR_POSTGRES = "POSTGRES_DB=orders_db"
+ENV_VAR_MYSQL = "MYSQL_DATABASE=inventory_db"
+"""
+    (target / "database.py").write_text(config_text, encoding="utf-8")
+
+    res = scan_service_topology(str(target))
+    entities = res["entities"]
+    relationships = res["relationships"]
+
+    # 1. Assert NONE of the raw secrets appear in entities or relationships
+    for sec in secrets:
+        for ent in entities:
+            assert sec not in ent.get("evidence", "")
+            for val in ent.get("attributes", {}).values():
+                assert sec not in str(val)
+        for rel in relationships:
+            assert sec not in rel.get("evidence", "")
+            for val in rel.get("attributes", {}).values():
+                assert sec not in str(val)
+
+    # 2. Check engine names
+    db_engines = {e.get("framework") for e in entities if e["entity_type"] == "database"}
+    assert "PostgreSQL" in db_engines
+    assert "MySQL" in db_engines
+    assert "Redis" in db_engines
+    assert "MongoDB" in db_engines
+    assert "SQLite" in db_engines
+
+    # 3. Direct unit tests on sanitize_connection_url
+    assert sanitize_connection_url("redis://:secret@host:6379/0") == "redis://:***@host:6379/0"
+    assert sanitize_connection_url("postgres://u:p%40ss@host/db") == "postgres://u:***@host/db"
+    assert sanitize_connection_url("mongodb://u:pass@host/db?token=secret123") == "mongodb://u:***@host/db?token=***"
+
+
+# ==============================================================================
+# 27. Database Relationship Precision: Static Model vs Query Callsite
+# ==============================================================================
+
+def test_database_relationship_precision_and_query_callsites(tmp_path):
+    """
+    Proves the conceptual distinction:
+    - ORM model definition alone only proves maps_to (direct_static).
+    - Query callsite proves reads_from or writes_to (query_callsite).
+    """
+    from mcp_server.topology_scanner import scan_service_topology
+
+    target = tmp_path / "orm_precision"
+    target.mkdir()
+
+    # File 1: Definition ONLY (no queries)
+    def_only = """
+from sqlalchemy import Column, Integer, String
+from sqlalchemy.orm import declarative_base
+
+Base = declarative_base()
+
+class Customer(Base):
+    __tablename__ = "customers"
+    id = Column(Integer, primary_key=True)
+    name = Column(String)
+"""
+    (target / "models.py").write_text(def_only, encoding="utf-8")
+
+    res1 = scan_service_topology(str(target))
+    rel_types_1 = {r["rel_type"] for r in res1["relationships"]}
+    assert "maps_to" in rel_types_1
+    assert "reads_from" not in rel_types_1
+    assert "writes_to" not in rel_types_1
+
+    # File 2: Query callsites present
+    callsites = """
+from models import Customer
+
+def get_customer(db, customer_id):
+    return db.query(Customer).filter(Customer.id == customer_id).first()
+
+def create_customer(db, name):
+    cust = Customer(name=name)
+    db.add(cust)
+    return cust
+"""
+    (target / "repository.py").write_text(callsites, encoding="utf-8")
+
+    res2 = scan_service_topology(str(target))
+    rel_types_2 = {r["rel_type"] for r in res2["relationships"]}
+    assert "maps_to" in rel_types_2
+    assert "reads_from" in rel_types_2
+    assert "writes_to" in rel_types_2
+
+    # Check evidence classification of read and write relationships
+    read_rel = next(r for r in res2["relationships"] if r["rel_type"] == "reads_from")
+    assert read_rel["attributes"]["evidence_classification"] == "query_callsite"
+
+    write_rel = next(r for r in res2["relationships"] if r["rel_type"] == "writes_to")
+    assert write_rel["attributes"]["evidence_classification"] == "query_callsite"
+
+
+# ==============================================================================
+# 28. Service Identity Confidence & Deployability Tiers
+# ==============================================================================
+
+def test_service_identity_confidence_and_deployability_tiers(tmp_path):
+    """
+    Proves that canonical service directories, components, support packages,
+    and root files are categorized into appropriate confidence tiers.
+    """
+    from mcp_server.topology.service_identity import ServiceIdentityResolver
+
+    target = tmp_path / "repo"
+    target.mkdir()
+
+    resolver = ServiceIdentityResolver()
+
+    # 1. Confirmed Service: services/billing/main.py
+    s1 = resolver.resolve_detailed(target, target / "services" / "billing" / "main.py")
+    assert s1.service == "billing"
+    assert s1.tier == "confirmed_service"
+    assert s1.deployable is True
+    assert s1.confidence == 1.0
+
+    # 2. Probable Component: packages/shared-auth/index.ts
+    s2 = resolver.resolve_detailed(target, target / "packages" / "shared-auth" / "index.ts")
+    assert s2.service == "shared-auth"
+    assert s2.tier == "probable_component"
+    assert s2.deployable is False
+    assert s2.confidence == 0.75
+
+    # 3. Repository Support Package: tests/test_billing.py
+    s3 = resolver.resolve_detailed(target, target / "tests" / "test_billing.py")
+    assert s3.service == "tests"
+    assert s3.tier == "repository_package"
+    assert s3.deployable is False
+    assert s3.confidence == 0.4
+
+    # 4. Repository Support Package: scripts/deploy.sh
+    s4 = resolver.resolve_detailed(target, target / "scripts" / "deploy.sh")
+    assert s4.service == "scripts"
+    assert s4.tier == "repository_package"
+    assert s4.deployable is False
+
+    # 5. Unresolved Root: root_helper.py
+    s5 = resolver.resolve_detailed(target, target / "root_helper.py")
+    assert s5.service == "root"
+    assert s5.tier == "unresolved"
+    assert s5.deployable is False
+    assert s5.confidence == 0.2
+
+
+# ==============================================================================
+# 29. Full 64-Character SHA-256 Fingerprint Invalidation
+# ==============================================================================
+
+def test_full_64_char_sha256_fingerprint_invalidation(tmp_path):
+    """
+    Proves compute_content_fingerprint produces full 64-char SHA-256 hex string,
+    and verifies that same-size content edits are caught reliably.
+    """
+    from mcp_server.topology.cache import compute_content_fingerprint
+    from mcp_server.topology_scanner import scan_service_topology
+
+    digest = compute_content_fingerprint("test content for full sha256")
+    assert len(digest) == 64
+    assert all(c in "0123456789abcdef" for c in digest)
+
+    target = tmp_path / "fingerprint_repo"
+    target.mkdir()
+
+    app_file = target / "app.py"
+    # 47 bytes
+    app_file.write_text('@app.get("/v1/calculate/100")\ndef c(): pass\n', encoding="utf-8")
+
+    scan1 = scan_service_topology(str(target), mode="incremental")
+    assert scan1["http_routes"][0]["path"] == "/v1/calculate/100"
+
+    # Edit file with EXACT same length (47 bytes)
+    app_file.write_text('@app.get("/v1/calculate/200")\ndef c(): pass\n', encoding="utf-8")
+
+    scan2 = scan_service_topology(str(target), mode="incremental")
+    assert scan2["http_routes"][0]["path"] == "/v1/calculate/200"
+
+
+

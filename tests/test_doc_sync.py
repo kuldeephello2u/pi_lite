@@ -127,3 +127,78 @@ async def test_postflight_batch_documentation_integration():
         assert len(res["actions"]) > 0
         assert any("Mandatory documentation review required" in a for a in res["actions"])
 
+
+@pytest.mark.asyncio
+async def test_postflight_batch_no_documentation_impact():
+    """
+    Scenario 2: Code change has no documentation impact.
+    Asserts that modifying unrelated files generates no unnecessary documentation checklist items or actions.
+    """
+    import json
+    from unittest.mock import AsyncMock, patch
+    from mcp_server.server import postflight_batch
+    from mcp_server.working_tree_overlay import GitStatusResult, WorkingTreeFileState
+
+    mock_res = GitStatusResult(
+        available=True,
+        status_map={
+            "scripts/unrelated_helper.py": WorkingTreeFileState(
+                rel_path="scripts/unrelated_helper.py",
+                abs_path=str(PI_LITE_ROOT / "scripts/unrelated_helper.py"),
+                status="MODIFIED",
+                is_deleted=False,
+            )
+        }
+    )
+
+    with patch("mcp_server.server.WorkingTreeOverlay.get_git_status_map_async", new_callable=AsyncMock) as mock_status:
+        mock_status.return_value = mock_res
+        res_raw = await postflight_batch(files_changed=1, tests_passed=True, workspace=str(PI_LITE_ROOT))
+        res = json.loads(res_raw)
+
+        # Assert no mandatory documentation actions were generated
+        assert res["actions"] == []
+        assert res["data"].get("documentation", {}).get("checklist") == []
+
+
+@pytest.mark.asyncio
+async def test_postflight_batch_mandatory_documentation_resolved():
+    """
+    Scenario 3: Code change touched code AND updated mandatory documentation in the same batch.
+    Asserts that touched docs have status='reviewed' and no mandatory actions are blocked.
+    """
+    import json
+    from unittest.mock import AsyncMock, patch
+    from mcp_server.server import postflight_batch
+    from mcp_server.working_tree_overlay import GitStatusResult, WorkingTreeFileState
+
+    mock_res = GitStatusResult(
+        available=True,
+        status_map={
+            "mcp_server/topology_scanner.py": WorkingTreeFileState(
+                rel_path="mcp_server/topology_scanner.py",
+                abs_path=str(PI_LITE_ROOT / "mcp_server/topology_scanner.py"),
+                status="MODIFIED",
+                is_deleted=False,
+            ),
+            "docs/microservice_topology.md": WorkingTreeFileState(
+                rel_path="docs/microservice_topology.md",
+                abs_path=str(PI_LITE_ROOT / "docs/microservice_topology.md"),
+                status="MODIFIED",
+                is_deleted=False,
+            ),
+        }
+    )
+
+    with patch("mcp_server.server.WorkingTreeOverlay.get_git_status_map_async", new_callable=AsyncMock) as mock_status:
+        mock_status.return_value = mock_res
+        res_raw = await postflight_batch(files_changed=2, tests_passed=True, workspace=str(PI_LITE_ROOT))
+        res = json.loads(res_raw)
+
+        checklist = res["data"]["documentation"]["checklist"]
+        microservice_doc = next(item for item in checklist if item["doc_path"] == "docs/microservice_topology.md")
+        assert microservice_doc["status"] == "reviewed"
+        # Since the mandatory doc was reviewed, no mandatory action is raised for it
+        assert not any("docs/microservice_topology.md" in a for a in res["actions"])
+
+

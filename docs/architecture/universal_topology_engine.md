@@ -32,7 +32,7 @@ mcp_server/
 │   ├── service_identity.py         # Pluggable service identity inference (manifest, directory, root)
 │   ├── registry.py                 # TopologyAdapterRegistry with multi-adapter support
 │   ├── relationships.py            # Cross-entity relationship synthesis (exposes, pubsub calls)
-│   ├── cache.py                    # IncrementalTopologyCache (file-level mtime/size caching)
+│   ├── cache.py                    # IncrementalTopologyCache (full 64-char SHA-256 fingerprinting & concurrent cache safety)
 │   ├── engine.py                   # UniversalTopologyEngine traversal and orchestration
 │   └── adapters/
 │       ├── __init__.py
@@ -113,24 +113,28 @@ MAX_TOTAL_BYTES = 50_000_000   # 50 MB global aggregate byte budget
 
 ---
 
-## 6. Content Fingerprinting & Cache Invalidation
+## 6. Content Fingerprinting & Concurrent Cache Safety
 
-To guarantee 100% cache invalidation correctness without relying solely on coarse filesystem `mtime` or file `size` (which miss same-size edits such as `100` -> `200` or mocked mtimes), the cache engine incorporates cryptographic content fingerprinting:
-- **Fast SHA-256 Digest**: Computes a 16-character hexadecimal hash (`compute_content_fingerprint`) of the file bytes.
-- **Two-Tier Validation**: During `mode="incremental"`, files are verified first by `(mtime, size)`. If both match the cached entry, the content fingerprint is verified against the recorded hash, detecting same-size content modifications with sub-millisecond overhead.
-- **Deletions and Renames**: Cache reconcile cycles prune entries whose physical paths no longer exist or fail stat calls.
+To guarantee 100% cache invalidation correctness without relying solely on coarse filesystem `mtime` or file `size` (which miss same-size edits such as `100` -> `200` or mocked mtimes), the cache engine incorporates full cryptographic content fingerprinting:
+- **Full 64-Character SHA-256 Digest**: Computes a full 256-bit SHA-256 hexadecimal hash (`compute_content_fingerprint`) of candidate file content.
+- **Two-Tier Validation**: During `mode="incremental"`, if a file matches the cached entry's size, its content fingerprint is verified against the stored hash. This detects same-size edits even when timestamps are preserved or mocked.
+- **Concurrent Scan Safety & Immutable Published Snapshots**:
+  - `IncrementalTopologyCache` uses a re-entrant lock (`threading.RLock`) protecting internal state.
+  - Scans accumulate new/modified entries in isolated working buffers during traversal, leaving the active cache completely undisturbed.
+  - On scan completion, `publish_snapshot()` atomically merges entries, prunes missing files, and publishes the new `ServiceTopology` snapshot.
+  - Multiple concurrent agent scans, parallel full/incremental scans, or cached queries never observe partial, corrupted, or mid-scan state.
 
 ---
 
-## 7. Credential Sanitization & Evidence Classification
+## 7. Credential Sanitization & Relationship Precision
 
-To prevent security leaks during database intelligence scans:
-- **Credential Masking**: All database connection URLs and DSNs matching `://user:password@host` are automatically sanitized via `sanitize_connection_url` into `://user:***@host` before storage in entity attributes or scanner evidence.
-- **Evidence Classification**:
-  - `configuration`: Static environment variables, YAML/JSON configurations, and connection strings.
-  - `direct_schema`: SQL DDL statements, table definitions, and migrations.
-  - `direct_static`: ORM model class declarations and schema mappings.
-  - `query_callsite`: Dynamic SQL queries, ORM queries, and repository callsites.
+To prevent security leaks and maintain sound semantic boundaries:
+- **Universal Credential Masking**: All database connection URLs across PostgreSQL, MySQL, MongoDB, SQLite, and Redis matching `://user:password@host`, `:password@host`, URI-encoded passwords (`%40`, `%3A`), environment variables (`${DB_PASS}`), and credential query parameters (`?password=secret`, `&token=xyz`) are automatically sanitized via `sanitize_connection_url` into `://user:***@host` and `?password=***` before entering entity attributes, evidence, diagnostics, or telemetry.
+- **Explicit Semantic Relationship Boundaries**:
+  - **ORM Models**: Class definitions statically prove model-to-table mappings (`maps_to`) with `direct_static` evidence. They do **not** imply that every service reads or writes the underlying table.
+  - **Connection Strings & Config**: Establishes `connects_to` with `configuration` evidence.
+  - **Query Callsites**: Discovered AST callsites (e.g. `session.query`, `Model.objects.filter`, `session.add`, `Model.save`) prove operational data flow (`reads_from` or `writes_to`) with `query_callsite` evidence and precise line numbers.
+  - **DDL Schemas**: `CREATE TABLE` statements prove schema migrations (`migrates`) with `direct_schema` evidence.
 
 ---
 
@@ -144,5 +148,19 @@ Measured on the `pi_lite` repository (~200 candidate source files) across 15 ite
 | `incremental` (clean) | **57.38 ms** | **58.73 ms** | 57.06 ms | < 200 ms | **PASS** |
 | `incremental` (1-file mod) | **52.01 ms** | **59.20 ms** | 53.93 ms | < 200 ms | **PASS** |
 | `full` | **1120.50 ms** | **1316.08 ms** | 1128.55 ms | 300–15,000 ms | **PASS** |
+
+---
+
+## 9. Service Identity Confidence & Deployability Tiers
+
+To prevent repository support directories from inflating microservice counts, `ServiceIdentityResolver` classifies discovered boundaries into four distinct governance tiers:
+
+| Tier | Deployable | Confidence | Identification Criteria | Examples |
+|---|---|---|---|---|
+| `confirmed_service` | **Yes** | 0.95–1.0 | Canonical folders (`services/<name>`, `apps/<name>`) or manifests with Dockerfiles | `services/orders`, `apps/web` |
+| `probable_component` | **No** | 0.70–0.80 | Workspace modules, libraries, or manifest packages (`packages/<name>`, `crates/<name>`) | `packages/ui-kit`, `rust_core` |
+| `repository_package` | **No** | 0.40 | Standard support and tooling folders | `tests`, `scripts`, `docs`, `dashboard` |
+| `unresolved` | **No** | 0.20 | Workspace root fallback without component or service indicators | `root` |
+
 
 

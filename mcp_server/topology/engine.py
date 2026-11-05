@@ -98,6 +98,8 @@ class UniversalTopologyEngine:
 
         all_candidate_paths: set[str] = set()
         file_entries: list[FileCacheEntry] = []
+        working_entries: dict[str, FileCacheEntry] = {}
+        service_resolutions: dict[str, Any] = {}
         truncated = False
         files_scanned = 0
         total_bytes_read = 0
@@ -187,8 +189,12 @@ class UniversalTopologyEngine:
                     break
 
                 files_scanned += 1
-                svc_name = self.identity_resolver.resolve(root, file_path)
+                svc_res = self.identity_resolver.resolve_detailed(root, file_path)
+                svc_name = svc_res.service
                 services.add(svc_name)
+                if svc_name not in service_resolutions or svc_res.confidence > service_resolutions[svc_name].confidence:
+                    service_resolutions[svc_name] = svc_res
+
                 language = detect_language(file_path)
 
                 # Incremental mode: check cache with cryptographic content fingerprint
@@ -196,7 +202,8 @@ class UniversalTopologyEngine:
                     cached_entry = cache.get_file_entry(rel_path)
                     if cached_entry is not None and cached_entry.size == file_size:
                         curr_hash = compute_content_fingerprint(file_path)
-                        if cached_entry.mtime == mtime and cached_entry.content_hash == curr_hash:
+                        if cached_entry.content_hash and cached_entry.content_hash == curr_hash:
+                            cached_entry.mtime = mtime
                             file_entries.append(cached_entry)
                             metrics.analyzed_files += 1
                             continue
@@ -214,14 +221,11 @@ class UniversalTopologyEngine:
                     metrics=metrics,
                 )
                 file_entries.append(entry)
-                cache.store_file_entry(rel_path, entry)
+                working_entries[rel_path] = entry
                 total_bytes_read += file_size
 
             if truncated:
                 break
-
-        # Prune deleted files from cache
-        cache.prune_missing(all_candidate_paths)
 
         # Aggregate across all entries
         all_http_routes: list[HttpRoute] = []
@@ -231,8 +235,15 @@ class UniversalTopologyEngine:
         all_entities: list[NormalizedEntity] = []
         all_relationships: list[NormalizedRelationship] = []
 
-        # Register Service Entities
+        # Register Service Entities with Confidence and Tiering
         for svc in sorted(services):
+            res = service_resolutions.get(svc)
+            tier = res.tier if res else "unresolved"
+            conf = res.confidence if res else 0.5
+            src = res.source if res else "heuristic"
+            ev = res.evidence if res else f"Service boundary: {svc}"
+            dep = res.deployable if res else False
+
             all_entities.append(
                 NormalizedEntity(
                     entity_id=NormalizedEntity.make_id(svc, "service", svc),
@@ -241,10 +252,14 @@ class UniversalTopologyEngine:
                     identifier=svc,
                     file=".",
                     language="multi",
-                    source="manifest" if svc != "root" else "heuristic",
-                    confidence=1.0,
-                    evidence=f"Service boundary: {svc}",
-                    attributes={"service": svc},
+                    source=src,
+                    confidence=conf,
+                    evidence=ev,
+                    attributes={
+                        "service": svc,
+                        "service_tier": tier,
+                        "deployable": dep,
+                    },
                 )
             )
 
@@ -278,7 +293,8 @@ class UniversalTopologyEngine:
             truncated=truncated,
         )
 
-        cache.set_cached_topology(topology)
+        # Atomically publish snapshot and prune deleted files inside lock
+        cache.publish_snapshot(working_entries, all_candidate_paths, topology)
         return topology
 
     def _analyze_file(

@@ -31,7 +31,10 @@ class PythonOrmAdapter(TopologyAdapter):
         if not super().can_handle(ctx):
             return False
         text = ctx.get_text()
-        return any(k in text for k in ("__tablename__", "ForeignKey", "models.Model", "declarative_base", "SQLModel"))
+        return any(k in text for k in (
+            "__tablename__", "ForeignKey", "models.Model", "declarative_base", "SQLModel",
+            ".query(", ".add(", ".delete(", ".filter(", ".filter_by(", "select(",
+        ))
 
     def scan(self, ctx: ScanContext) -> AdapterScanResult:
         tree = ctx.get_ast()
@@ -42,6 +45,16 @@ class PythonOrmAdapter(TopologyAdapter):
         relationships: list[NormalizedRelationship] = []
 
         svc_id = NormalizedEntity.make_id(ctx.service, "service", ctx.service)
+
+        # Track imported names from AST
+        imported_symbols: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    imported_symbols.add(alias.asname or alias.name)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    imported_symbols.add(alias.asname or alias.name)
 
         for node in ast.walk(tree):
             if not isinstance(node, ast.ClassDef):
@@ -123,7 +136,7 @@ class PythonOrmAdapter(TopologyAdapter):
                 )
             )
 
-            # 3. Model maps_to Table
+            # 3. Model maps_to Table (proven by class definition)
             relationships.append(
                 NormalizedRelationship(
                     source_id=model_id,
@@ -139,22 +152,7 @@ class PythonOrmAdapter(TopologyAdapter):
                 )
             )
 
-            # 4. Service reads_from Table
-            relationships.append(
-                NormalizedRelationship(
-                    source_id=svc_id,
-                    target_id=table_id,
-                    rel_type="reads_from",
-                    evidence=f"Service '{ctx.service}' references table '{table_name}' via model '{node.name}'",
-                    confidence=0.9,
-                    attributes={
-                        "model": node.name,
-                        "evidence_classification": "query_callsite",
-                    },
-                )
-            )
-
-            # 5. Look for ForeignKey references in Column fields
+            # 4. Look for ForeignKey references in Column fields (proven by static definitions)
             for item in node.body:
                 for sub in ast.walk(item):
                     if isinstance(sub, ast.Call):
@@ -188,6 +186,106 @@ class PythonOrmAdapter(TopologyAdapter):
                                             },
                                         )
                                     )
+
+        # 5. Distinct query callsite detection: only synthesize reads_from / writes_to when actual query expressions exist
+        known_models = {e.identifier: e.attributes.get("table_name") for e in entities if e.entity_type == "orm_model"}
+        read_methods = {"query", "select", "filter", "filter_by", "all", "first", "get", "find"}
+        write_methods = {"add", "add_all", "delete", "create", "commit", "update"}
+
+        # Track local model variable instantiations: e.g. cust = Customer(...)
+        local_var_tables: dict[str, str] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+                call_func = node.value.func
+                called_cls = ""
+                if isinstance(call_func, ast.Name):
+                    called_cls = call_func.id
+                elif isinstance(call_func, ast.Attribute):
+                    called_cls = call_func.attr
+                if called_cls and (called_cls in known_models or called_cls in imported_symbols or called_cls[0].isupper()):
+                    tbl = known_models.get(called_cls, called_cls.lower() + "s")
+                    for target in node.targets:
+                        if isinstance(target, ast.Name):
+                            local_var_tables[target.id] = tbl
+
+        existing_rel_sigs = {(r.source_id, r.target_id, r.rel_type) for r in relationships}
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                method_name = ""
+                caller_name = ""
+                if isinstance(node.func, ast.Attribute):
+                    method_name = node.func.attr
+                    if isinstance(node.func.value, ast.Name):
+                        caller_name = node.func.value.id
+                elif isinstance(node.func, ast.Name):
+                    method_name = node.func.id
+
+                target_table = None
+                matched_model = None
+
+                if caller_name in known_models:
+                    matched_model = caller_name
+                    target_table = known_models[caller_name]
+                elif caller_name in local_var_tables:
+                    target_table = local_var_tables[caller_name]
+                    matched_model = caller_name
+                else:
+                    for arg in node.args:
+                        if isinstance(arg, ast.Name):
+                            if arg.id in known_models:
+                                matched_model = arg.id
+                                target_table = known_models[arg.id]
+                                break
+                            elif arg.id in local_var_tables:
+                                target_table = local_var_tables[arg.id]
+                                matched_model = arg.id
+                                break
+                            elif (arg.id in imported_symbols or arg.id[0].isupper()) and method_name in read_methods:
+                                matched_model = arg.id
+                                target_table = arg.id.lower() + "s"
+                                break
+
+                if target_table:
+                    tbl_id = NormalizedEntity.make_id(ctx.service, "database_table", target_table)
+                    if method_name in read_methods:
+                        sig = (svc_id, tbl_id, "reads_from")
+                        if sig not in existing_rel_sigs:
+                            existing_rel_sigs.add(sig)
+                            relationships.append(
+                                NormalizedRelationship(
+                                    source_id=svc_id,
+                                    target_id=tbl_id,
+                                    rel_type="reads_from",
+                                    evidence=f"Service '{ctx.service}' executes read query against table '{target_table}' at line {node.lineno}",
+                                    confidence=0.9,
+                                    attributes={
+                                        "model": matched_model,
+                                        "table": target_table,
+                                        "line": node.lineno,
+                                        "evidence_classification": "query_callsite",
+                                    },
+                                )
+                            )
+                    elif method_name in write_methods:
+                        sig = (svc_id, tbl_id, "writes_to")
+                        if sig not in existing_rel_sigs:
+                            existing_rel_sigs.add(sig)
+                            relationships.append(
+                                NormalizedRelationship(
+                                    source_id=svc_id,
+                                    target_id=tbl_id,
+                                    rel_type="writes_to",
+                                    evidence=f"Service '{ctx.service}' executes write query against table '{target_table}' at line {node.lineno}",
+                                    confidence=0.9,
+                                    attributes={
+                                        "model": matched_model,
+                                        "table": target_table,
+                                        "line": node.lineno,
+                                        "evidence_classification": "query_callsite",
+                                    },
+                                )
+                            )
 
         return AdapterScanResult(
             entities=entities,

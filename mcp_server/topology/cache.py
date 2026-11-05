@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import hashlib
 from pathlib import Path
+import threading
 from typing import Any
 
 from .models import (
@@ -24,15 +25,15 @@ from .models import (
 
 
 def compute_content_fingerprint(content: str | bytes | Path) -> str:
-    """Computes a fast 16-character SHA-256 fingerprint of file content."""
+    """Computes a full 64-character SHA-256 cryptographic digest of file content."""
     if isinstance(content, Path):
         try:
-            return hashlib.sha256(content.read_bytes()).hexdigest()[:16]
+            return hashlib.sha256(content.read_bytes()).hexdigest()
         except OSError:
             return ""
     if isinstance(content, str):
-        return hashlib.sha256(content.encode("utf-8", errors="ignore")).hexdigest()[:16]
-    return hashlib.sha256(content).hexdigest()[:16]
+        return hashlib.sha256(content.encode("utf-8", errors="ignore")).hexdigest()
+    return hashlib.sha256(content).hexdigest()
 
 
 @dataclass
@@ -54,12 +55,13 @@ class FileCacheEntry:
 
 
 class IncrementalTopologyCache:
-    """Maintains file-level extraction state and aggregated topology snapshots."""
+    """Maintains thread-safe file-level extraction state and immutable published topology snapshots."""
 
     def __init__(self, root: str):
         self.root = root
         self._entries: dict[str, FileCacheEntry] = {}
         self._cached_topology: ServiceTopology | None = None
+        self._lock = threading.RLock()
 
     def is_file_current(
         self,
@@ -73,56 +75,79 @@ class IncrementalTopologyCache:
         If a content_hash is supplied, verifies cryptographic content fingerprint
         to guarantee detection of same-size content modifications.
         """
-        entry = self._entries.get(rel_path)
-        if entry is None:
-            return False
-        if entry.size != size or entry.mtime != mtime:
-            return False
-        if content_hash is not None and entry.content_hash:
-            return entry.content_hash == content_hash
-        return True
+        with self._lock:
+            entry = self._entries.get(rel_path)
+            if entry is None:
+                return False
+            if entry.size != size or entry.mtime != mtime:
+                return False
+            if content_hash is not None and entry.content_hash:
+                return entry.content_hash == content_hash
+            return True
 
     def get_file_entry(self, rel_path: str) -> FileCacheEntry | None:
         """Retrieves cached results for a single file."""
-        return self._entries.get(rel_path)
+        with self._lock:
+            return self._entries.get(rel_path)
 
     def store_file_entry(self, rel_path: str, entry: FileCacheEntry) -> None:
         """Stores or updates cached extraction results for a file."""
-        self._entries[rel_path] = entry
-        self._cached_topology = None  # Invalidate aggregated snapshot
+        with self._lock:
+            self._entries[rel_path] = entry
+            self._cached_topology = None  # Invalidate aggregated snapshot
 
     def invalidate_file(self, rel_path: str) -> None:
         """Explicitly invalidates cache for a specific file."""
-        self._entries.pop(rel_path, None)
-        self._cached_topology = None
+        with self._lock:
+            self._entries.pop(rel_path, None)
+            self._cached_topology = None
 
     def prune_missing(self, current_rel_paths: set[str]) -> bool:
         """Removes entries for deleted files. Returns True if any entries were removed."""
-        cached_paths = set(self._entries.keys())
-        deleted = cached_paths - current_rel_paths
-        if not deleted:
-            return False
-        for path in deleted:
-            self._entries.pop(path, None)
-        self._cached_topology = None
-        return True
+        with self._lock:
+            cached_paths = set(self._entries.keys())
+            deleted = cached_paths - current_rel_paths
+            if not deleted:
+                return False
+            for path in deleted:
+                self._entries.pop(path, None)
+            self._cached_topology = None
+            return True
 
     def get_cached_topology(self) -> ServiceTopology | None:
-        """Returns the in-memory aggregated topology snapshot if valid."""
-        return self._cached_topology
+        """Returns the published immutable aggregated topology snapshot if valid."""
+        with self._lock:
+            return self._cached_topology
 
     def set_cached_topology(self, topology: ServiceTopology) -> None:
         """Stores the aggregated topology snapshot."""
-        self._cached_topology = topology
+        with self._lock:
+            self._cached_topology = topology
+
+    def publish_snapshot(
+        self,
+        entries: dict[str, FileCacheEntry],
+        current_candidate_paths: set[str],
+        topology: ServiceTopology,
+    ) -> None:
+        """Atomically publishes new/updated entries, prunes missing files, and updates snapshot."""
+        with self._lock:
+            self._entries.update(entries)
+            cached_paths = set(self._entries.keys())
+            for deleted in cached_paths - current_candidate_paths:
+                self._entries.pop(deleted, None)
+            self._cached_topology = topology
 
     def all_entries(self) -> list[FileCacheEntry]:
         """Returns all cached file entries."""
-        return list(self._entries.values())
+        with self._lock:
+            return list(self._entries.values())
 
     def clear(self) -> None:
         """Clears all cached state."""
-        self._entries.clear()
-        self._cached_topology = None
+        with self._lock:
+            self._entries.clear()
+            self._cached_topology = None
 
 
 # Global registry of per-root caches

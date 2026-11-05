@@ -147,6 +147,8 @@ class DocumentationImpactDetector:
                         doc_path = self.workspace / doc_rel
                         if not doc_path.exists():
                             status = "missing"
+                        elif doc_rel in changed_files:
+                            status = "reviewed"
                         else:
                             status = "needs_update"
 
@@ -160,8 +162,9 @@ class DocumentationImpactDetector:
                                 suggested_sections=list(rule.get("suggested_sections", [])),
                             )
                         else:
-                            # Upgrade priority if already present
                             existing = matched_items[doc_rel]
+                            if doc_rel in changed_files:
+                                existing.status = "reviewed"
                             if priority == "mandatory":
                                 existing.priority = "mandatory"
                             for sec in rule.get("suggested_sections", []):

@@ -73,12 +73,12 @@ class SqlSchemaAdapter(TopologyAdapter):
                 )
             )
 
-            # Service owns / manages this table
+            # Service migrates / defines schema for this table
             relationships.append(
                 NormalizedRelationship(
                     source_id=svc_id,
                     target_id=table_id,
-                    rel_type="writes_to",
+                    rel_type="migrates",
                     evidence=f"Service '{ctx.service}' defines schema for table '{table_name}'",
                     confidence=0.9,
                     attributes={
