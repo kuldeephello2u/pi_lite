@@ -100,7 +100,7 @@ print("Created worktree at:", result.worktree_path)
 
 Pi Lite strictly forbids force-deletion (`git worktree remove --force` and `git branch -D` are prohibited).
 
-When `safe_remove_worktree()` is called, it evaluates five safety rules before removing any folder:
+When `safe_remove_worktree()` is called, it evaluates four safety checks before removing any folder:
 
 1. **Active CWD Rule**:
    Refuses removal (`REFUSED_ACTIVE_CWD`) if the worktree matches the current process working directory or any explicitly supplied active worktree directories (`active_cwds`).
@@ -110,8 +110,8 @@ When `safe_remove_worktree()` is called, it evaluates five safety rules before r
    Checks `git merge-base --is-ancestor HEAD <target_branch>`. If the branch has commits that have not been merged into `main`, refuses removal (`REFUSED_UNMERGED_BRANCH`) so unmerged work is preserved.
 4. **Active Reader Lease Rule**:
    Attempts a non-blocking exclusive lock (`fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)`) against generation lock files for the database route. If active reader leases (`LOCK_SH`) or writer locks are held, refuses removal (`REFUSED_ACTIVE_LEASE`) while strictly preserving lockfile inodes.
-5. **Clean Removal**:
-   Only when all 4 rules pass will Pi Lite remove the worktree folder and safely delete the fully merged branch (`git branch -d`).
+5. **Clean Removal (Outcome)**:
+   Only when all 4 safety checks pass will Pi Lite remove the worktree folder and safely delete the fully merged branch (`git branch -d`).
 
 ```python
 from mcp_server.worktree_manager import safe_remove_worktree
