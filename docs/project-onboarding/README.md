@@ -50,7 +50,7 @@ Add the `pi_lite` MCP server to your MCP configuration file (e.g. `~/.gemini/ant
 
 > [!IMPORTANT]
 > **Explicit Workspace Argument vs. Fallback Resolution**:
-> Agents must always specify the target repository explicitly via the `workspace` tool parameter on every invocation. Relying on fallback mechanisms (`~/.pi_lite/active_root`, `/tmp/.pi_lite/active_root`, `PI_LITE_ROOT`, `os.getcwd()`) risks querying a previously active or wrong repository. Do not hardcode a static `PI_LITE_ROOT` environment variable when working across multiple repositories.
+> For tools that accept a `workspace` parameter (e.g. `analyze_impact`, `trace_dependencies`, `task_started`), agents should pass the target repository explicitly. For ambient tools without a `workspace` parameter (`search_graph`, `query_graph`), queries target the server's resolved active workspace (configured via `~/.pi_lite/active_root` or per-project MCP instances). Do not pass unadvertised arguments to tools whose schema does not declare them.
 
 ### 4. How do I generate and verify its graph database?
 Run the CBM indexer against your target repository root:

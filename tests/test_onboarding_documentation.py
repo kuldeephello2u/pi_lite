@@ -45,10 +45,14 @@ def test_core_onboarding_documents_exist():
 
 
 def test_internal_markdown_links_resolve():
-    """Proves that all relative markdown links in docs/project-onboarding/ resolve to existing files."""
+    """Proves that all relative markdown links in docs/project-onboarding/ and SKILL.md resolve to existing files."""
     link_pattern = re.compile(r"\[.*?\]\((?!http|mailto)(.*?)\)")
 
-    for md_file in ONBOARDING_DIR.rglob("*.md"):
+    files_to_check = list(ONBOARDING_DIR.rglob("*.md"))
+    if SKILL_FILE.exists():
+        files_to_check.append(SKILL_FILE)
+
+    for md_file in files_to_check:
         content = md_file.read_text(encoding="utf-8")
         links = link_pattern.findall(content)
         for link in links:

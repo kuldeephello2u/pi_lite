@@ -89,4 +89,4 @@ Do **not** completely abandon standard shell search tools. They remain the right
 ---
 
 ## 6. Onboarding New Projects
-For end-to-end guidance on connecting an unfamiliar codebase, setting up CBM indexing, and configuring workspace resolution, refer to the [Pi Lite Project Onboarding Guide](../../docs/project-onboarding/README.md).
+For end-to-end guidance on connecting an unfamiliar codebase, setting up CBM indexing, and configuring workspace resolution, refer to the [Pi Lite Project Onboarding Guide](../../../docs/project-onboarding/README.md).

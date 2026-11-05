@@ -31,12 +31,10 @@ trace_dependencies(symbol="AuthController.login", depth=2)
 
 ### Step 3: Test Runner Mapping (Jest / Vitest)
 > [!NOTE]
-> Automated command formatting in `test_selector.py` is currently tailored for Python (`pytest`). However, the list of affected test files (`plan.selected_test_files`) and the confidence tier evaluation are completely language-agnostic.
->
-> Pass the selected test files directly to Jest or Vitest:
+> The built-in `test_selector.py` engine is specialized for Python repositories using `pytest` conventions (`test_*.py`). For TypeScript projects, agents identify affected source callers via `analyze_impact` and invoke Jest or Vitest directly:
 
 ```bash
-# Execute selected test files via Jest:
+# Execute tests for impacted modules via Jest:
 npx jest src/controllers/__tests__/auth.test.ts src/middleware/__tests__/auth_guard.test.ts
 
 # Or via Vitest:
@@ -66,7 +64,7 @@ search_graph(name_pattern="PaymentProcessor.*")
 
 ### Step 3: Go Test Runner Mapping
 > [!NOTE]
-> For Go repositories, resolve the impacted packages or test files from `plan.selected_test_files` and invoke `go test`:
+> For Go repositories, identify impacted packages from `analyze_impact` callers and invoke `go test`:
 
 ```bash
 # Run focused package tests for impacted files:

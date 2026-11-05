@@ -55,7 +55,7 @@ Pi Lite's test selector (`test_selector.py`) maps source files to test files usi
    * Any node whose file path contains `test_*.py` is added as an impacted test.
    * For non-test caller nodes (e.g. `app/controllers/user_controller.py`), searches for that caller's direct test (`tests/test_user_controller.py`).
 3. **Domain Integration Pairing**:
-   If the modified file belongs to a core domain module (security, auth, regulatory, billing), Pi Lite automatically pairs key end-to-end integration test suites (e.g. `tests/test_universal_agent_os_e2e.py`).
+   The engine checks if the modified file path matches configured domain heuristics (e.g. keywords like `security`, `auth`, `regulatory`, `pipeline`). If matched, it pairs specific project integration test suites. Note: This relies on configured domain heuristics, not a universal integration-test discovery engine.
 
 ---
 
@@ -75,7 +75,7 @@ impact_data = {
     ]
 }
 
-# 2. Resolve impact-directed test plan
+# 2. Resolve impact-directed test plan (Python / pytest)
 plan = resolve_impact_directed_tests(
     target_file="app/auth/service.py",
     impact_data=impact_data,
@@ -94,16 +94,22 @@ print("Pytest Command:", plan.pytest_command)
 
 ---
 
-## 5. Non-Python Test Runners & Automation Boundaries
+## 5. Language Scope & Automation Boundaries
 
-> [!IMPORTANT]
-> **Language Boundary: Graph-Level Discovery vs. Test Runner Automation**
-> - **AST Indexing & Blast Radius Resolution**: Fully automated and language-agnostic across **Python, TypeScript, JavaScript, Go, and Rust**. Pi Lite reliably identifies modified symbols, traces callers, computes risk scores, and extracts affected test files (`plan.selected_test_files`) across all supported languages.
-> - **Automated Test Runner Invocation**: Built-in test execution automation in `test_selector.py` is currently implemented **specifically for Python with `pytest`** (`plan.pytest_command`).
-> - **Other Languages (Jest, Vitest, Go, Cargo)**: Automated runner adapters for non-Python test frameworks are roadmap extensions. For JavaScript/TypeScript, Go, and Rust projects, agents and developers retrieve the resolved test file paths from `plan.selected_test_files` and invoke the appropriate test CLI command manually.
+The table below delineates the exact scope of Pi Lite's test automation across supported languages:
+
+| Capability | Actual Scope |
+|---|---|
+| **CBM AST Indexing** | Python, TypeScript, JavaScript, Go, Rust |
+| **Built-in Test Selector (`test_selector.py`)** | Python / pytest (`test_*.py` conventions) |
+| **Non-Python Test Discovery** | Manual graph analysis (`analyze_impact`, `trace_dependencies`) or project-specific integration |
+| **Jest, Vitest, Go, Cargo Execution** | Manual CLI commands; automated runner adapters not yet implemented |
+
+> [!NOTE]
+> `test_selector.py` is purpose-built for Python environments using `pytest`. For non-Python codebases (TypeScript, Go, Rust), agents should query `analyze_impact` to identify impacted source caller files and invoke package-level test commands.
 
 ### JavaScript / TypeScript Projects (Jest / Vitest)
-Pass the resolved test file paths to your package test runner:
+Inspect impacted caller files from `analyze_impact` and invoke your test runner manually:
 ```bash
 # Example using Jest:
 npx jest src/services/__tests__/service.test.ts src/middleware/__tests__/auth_gate.test.ts
