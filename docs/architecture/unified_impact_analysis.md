@@ -1,9 +1,9 @@
 # Unified Impact Analysis & Project Intelligence Specification
 
-- **Status**: Implemented / Active
+- **Status**: Implemented / Certified (Phase 7 Final Release)
 - **Date**: 2026-11-06
 - **Subsystem**: Pi Lite Unified Impact Engine (`mcp_server/impact/`)
-- **Version**: Phase 6A
+- **Version**: Phase 7 Certified
 
 ---
 
@@ -149,7 +149,8 @@ The unified report returned by `analyze_unified_impact` is structured as follows
       "relationship": "writes_to",
       "confidence": 1.0,
       "tier": "confirmed_direct",
-      "model_class": "PaymentTransaction"
+      "model_class": "PaymentTransaction",
+      "inference_method": "explicit_orm_declaration"
     }
   ],
   "impacted_code": {
@@ -199,4 +200,41 @@ The unified report returned by `analyze_unified_impact` is structured as follows
    - `analyze_unified_impact(files, symbols, max_depth, include_docs, include_db, include_topology, workspace)` provides the consolidated cross-layer X-ray view.
 3. **Pluggable Architecture**:
    - Additional providers (e.g. `K8sDeploymentImpactProvider`, `OpenAPIContractImpactProvider`) can be registered into `UnifiedImpactEngine` without modifying existing query contracts.
+
+---
+
+## 7. Inference Method Provenance & Evidentiary Integrity
+
+To provide complete auditability for AI agents and human operators, every database entity and relationship carries an explicit `inference_method` provenance tag:
+
+- `explicit_orm_declaration`: Extracted from explicit class attribute declarations (e.g. SQLAlchemy `__tablename__ = "orders"` or Django `class Meta: db_table = "orders"`). Assigned `confirmed_direct` tier with confidence `1.0`.
+- `direct_schema_evidence`: Extracted from SQL DDL migrations or raw schema files (`CREATE TABLE orders (...)`). Assigned `confirmed_direct` tier with confidence `1.0`.
+- `query_callsite`: Discovered in AST queries (e.g. `session.query(Order)` or `db.table("orders")`). Assigned `confirmed_direct` tier with confidence `0.90`.
+- `naming_heuristic`: Inferred via pluralization or case normalization heuristics (e.g. `PaymentTransaction` -> `payment_transactions`). Assigned `inferred_contract` tier with degraded confidence `0.50` and never promoted to confirmed facts.
+
+---
+
+## 8. Resource Budgets & Dual Latency Benchmark Profiles
+
+### A. Strict Traversal & Budget Policies
+1. **Target Retention Guarantee**: Target entities (`hop_distance == 0`) are guaranteed retention under all resource budget limits.
+2. **Direct Dependency Prioritization**: Direct dependencies (`hop_distance == 1`) are retained next, ordered deterministically by severity rank and confidence score.
+3. **Budget Truncation Warnings**:
+   - If direct dependencies exceed `max_entities`, the budget is strictly capped and the engine emits `DIRECT_DEPENDENCIES_TRUNCATED` with exact entity counts.
+   - Edge traversal limits (`max_edges`) operate independently from entity budgets, retaining edges between preserved nodes and emitting `EDGES_BUDGET_EXCEEDED` when capped.
+
+### B. Dual Latency Benchmark Standards
+Automated benchmarks (`scripts/benchmark_unified_impact.py`) evaluate performance under two complementary conditions across 100 warm iterations:
+
+1. **Steady-State Latency (Controlled Garbage Collection)**:
+   Measures pure computational algorithm throughput with cyclic memory pressure flushed via `gc.collect()` before execution:
+   - p50: ~7.68 ms
+   - p95: ~7.90 ms
+   - p99: ~8.26 ms (Target: < 10 ms)
+
+2. **Operational Latency (Active Python Generational GC)**:
+   Measures real-world agent operating conditions with background generational GC enabled:
+   - p50: ~7.53 ms
+   - p95: ~8.32 ms
+   - p99: ~11.83 ms (Target: < 20 ms)
 

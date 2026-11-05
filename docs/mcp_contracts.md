@@ -132,6 +132,45 @@ Scope: `service`
 
 Expected data includes related deployments, routes, RPCs, and topics.
 
+### `analyze_unified_impact`
+
+Consolidate multi-domain structural blast radius across code AST callers, HTTP routes, gRPC RPCs, message broker pub/sub topics, database tables/ORM models, and required documentation sync.
+
+Input:
+
+```json
+{
+  "files": ["src/service/handler.py"],
+  "symbols": ["process_order"],
+  "max_depth": 3,
+  "max_entities": 250,
+  "max_edges": 500,
+  "provider_timeout_seconds": 4.0,
+  "include_docs": true,
+  "include_db": true,
+  "include_topology": true,
+  "include_code": true,
+  "workspace": "/path/to/repo"
+}
+```
+
+Scope: `repo`
+
+Expected data includes:
+- `target_files`: list of target file paths analyzed.
+- `target_symbols`: list of target symbols analyzed.
+- `risk_score`: normalized composite risk score (0.0 to 1.0).
+- `risk_level`: classification (`low`, `medium`, `high`, `critical`).
+- `impacted_services`: enclosing and downstream service boundaries.
+- `impacted_routes`: HTTP routes and RPC endpoints exposed or affected.
+- `impacted_topics`: message broker event destinations (`publishes_to`, `consumes_from`).
+- `impacted_databases`: database tables and ORM models, including `inference_method` provenance (`explicit_orm_declaration`, `direct_schema_evidence`, `query_callsite`, or `naming_heuristic`).
+- `impacted_code`: direct callers, dependent symbols, and affected test suites.
+- `impacted_docs`: documentation files requiring synchronization with urgency checklist.
+- `graph_edges`: directional cross-layer dependency relationships.
+- `warnings`: diagnostic cutoff notices (e.g. `DIRECT_DEPENDENCIES_TRUNCATED`, `EDGES_BUDGET_EXCEEDED`, `MANDATORY_DOC_DRIFT`).
+- `metrics`: duration, provider execution status, and latency accounting.
+
 ## Runtime And Diagnostic Tools
 
 These tools support connection setup, runtime health, and operational visibility.
@@ -201,6 +240,26 @@ Set the active Git branch context for graph/worldview selection.
 ### `record_outcome`
 
 Record optional observability feedback about whether a suggested check or insight was useful.
+
+### `postflight_batch`
+
+Record a unified batch of outcome events (`edit_completed`, `tests_run`, `commit_created`, `task_completed`) in a single round-trip, evaluating documentation impact against modified working tree files and generating synchronization checklists.
+
+Input:
+
+```json
+{
+  "files_changed": 1,
+  "tests_passed": true,
+  "agent": "antigravity",
+  "task_id": "optional-task-id",
+  "workspace": "/path/to/repo"
+}
+```
+
+Scope: `repo`
+
+Expected data includes event persistence status and optional `documentation_impact` checklist (`needs_update`, `mandatory`, `recommended`).
 
 ## Future Friendly Aliases
 

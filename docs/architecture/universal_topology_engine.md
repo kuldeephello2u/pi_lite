@@ -1,6 +1,6 @@
 # Universal Topology Engine Specification
 
-- **Status**: Active (Phase 4 Foundation)
+- **Status**: Certified / Released (Phase 7 Final Release)
 - **Subsystem**: `mcp_server/topology/`
 - **Owner**: Pi Lite Architecture Team
 - **Supersedes**: Monolithic `mcp_server/topology_scanner.py` (now retained as a facade)
@@ -192,10 +192,12 @@ When analyzing large codebases with strict budgets (`max_entities`, `max_edges`)
 3. **Budget Exhaustion by Direct Dependencies**: If the count of direct dependencies exceeds `max_entities`, the budget is strictly enforced, and the engine emits an explicit diagnostic warning (`DIRECT_DEPENDENCIES_TRUNCATED`) detailing exactly which direct dependencies were omitted.
 4. **Independent Edge Budgeting**: Edge limits (`max_edges`) are enforced independently from entity limits, prioritizing edges connecting retained entity nodes and emitting `EDGES_BUDGET_EXCEEDED` if truncated.
 
-### D. Benchmark Profile & Outlier Accounting
+### D. Benchmark Profile & Dual Latency Accounting
 In automated benchmark suites (`scripts/benchmark_unified_impact.py`):
 - Cold uncached full scans (20 runs) allocate large AST trees and file cache entries.
-- Explicit garbage collection (`gc.collect()`) flushes generational heaps before warm execution, eliminating Generation-2 cyclic GC pauses from measurement intervals and maintaining warm p99 latency under 10 ms (p50: 7.68 ms, p95: 7.90 ms, p99: 8.26 ms).
+- Explicit garbage collection (`gc.collect()`) flushes generational heaps before warm execution, eliminating Generation-2 cyclic GC pauses from measurement intervals:
+  - **Steady-State (Flushed GC)**: p50: 7.68 ms, p95: 7.90 ms, p99: 8.26 ms (Target: < 10 ms).
+  - **Operational (Normal GC)**: p50: 7.53 ms, p95: 8.32 ms, p99: 11.83 ms (Target: < 20 ms).
 
 
 
