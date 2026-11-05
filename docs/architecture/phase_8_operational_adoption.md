@@ -238,3 +238,4 @@ The evaluator (`scripts/evaluate_graph_accuracy.py`) emits:
 2. **Human-Readable Markdown**: A publication-ready executive summary for engineering reviews.
 
 No production detection heuristics or adapter rules may be modified during Phase 8A to artificially inflate baseline scores. Phase 8A strictly measures reality; Phase 8B will drive calibration.
+

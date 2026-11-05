@@ -26,3 +26,4 @@ def list_orders():
 @app.post("/orders")
 def create_order():
     return {"id": 1001, "status": "created"}
+

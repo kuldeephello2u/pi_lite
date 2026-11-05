@@ -5,3 +5,4 @@ export function verifyToken(token: string): boolean {
 export function signToken(userId: string): string {
   return `signed-${userId}-${Date.now()}`;
 }
+

@@ -15,3 +15,4 @@ func StartPaymentConsumer() {
 
 	log.Println("Payment consumer listening on orders.created")
 }
+

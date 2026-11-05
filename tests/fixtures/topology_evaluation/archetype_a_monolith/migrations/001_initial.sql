@@ -17,3 +17,4 @@ CREATE TABLE orders (
     user_id INTEGER NOT NULL REFERENCES users(id),
     total_amount DOUBLE PRECISION NOT NULL
 );
+

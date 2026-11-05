@@ -6,3 +6,4 @@ DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://app_user:secret_pass@loca
 
 engine = create_engine(DATABASE_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+

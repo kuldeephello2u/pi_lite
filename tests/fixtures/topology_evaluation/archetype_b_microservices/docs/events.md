@@ -6,3 +6,4 @@
 - **Consumers**:
   - `payment_service` (consumer group: `payment-workers`)
   - `notification_service` (consumer group: `notification-dispatchers`)
+

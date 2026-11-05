@@ -11,3 +11,4 @@ CREATE TABLE audit_logs (
     account_id INTEGER NOT NULL REFERENCES accounts(id),
     action VARCHAR(50) NOT NULL
 );
+

@@ -22,3 +22,4 @@ class Order(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     total_amount = Column(Float, nullable=False)
     user = relationship("User", back_populates="orders")
+

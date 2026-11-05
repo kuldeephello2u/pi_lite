@@ -19,3 +19,4 @@ def place_order(user_id: int, total: float):
         return order
     finally:
         session.close()
+

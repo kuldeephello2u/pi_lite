@@ -25,3 +25,4 @@ def get_order(id: int):
         return {"id": id, "item": order.item}
     finally:
         session.close()
+

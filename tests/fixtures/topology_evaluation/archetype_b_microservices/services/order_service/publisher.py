@@ -8,3 +8,4 @@ producer = KafkaProducer(
 
 def publish_order_created(order_id: int, amount: float):
     producer.send("orders.created", {"order_id": order_id, "amount": amount})
+

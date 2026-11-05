@@ -7,3 +7,4 @@ export async function startNotificationConsumer() {
   await consumer.connect();
   await consumer.subscribe({ topic: "orders.created", fromBeginning: true });
 }
+

@@ -8,3 +8,4 @@ class Order(Base):
     id = Column(Integer, primary_key=True)
     item = Column(String(100), nullable=False)
     amount = Column(Float, nullable=False)
+

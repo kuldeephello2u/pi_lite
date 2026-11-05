@@ -16,3 +16,4 @@ class AuditLog(Base):
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False)
     action = Column(String(50), nullable=False)
     account = relationship("Account", back_populates="logs")
+

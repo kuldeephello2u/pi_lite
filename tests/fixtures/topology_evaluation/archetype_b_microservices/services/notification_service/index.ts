@@ -7,3 +7,4 @@ app.get("/notifications", (req, res) => {
 });
 
 export default app;
+
