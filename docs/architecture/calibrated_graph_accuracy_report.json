@@ -1,10 +1,10 @@
 [
   {
     "evaluation_version": "1.0",
-    "timestamp": "2026-11-05T21:34:22Z",
+    "timestamp": "2026-11-05T21:40:42Z",
     "repository_archetype": "monolith",
     "dataset_tier": "calibration",
-    "repository_commit": "a055e6a9a585fa0642a49e892ff232133dd04006",
+    "repository_commit": "b994480be571425313671230ea433d77ed459767",
     "scanner_version": "pi-lite-universal-v1",
     "metrics": {
       "service_boundaries": {
@@ -112,18 +112,18 @@
     },
     "latency_breakdown": {
       "operational_profile": {
-        "engine_ms": 20.59,
-        "translation_ms": 0.25,
-        "serialization_ms": 0.62,
+        "engine_ms": 15.25,
+        "translation_ms": 0.22,
+        "serialization_ms": 0.5,
         "correlation_ms": 0.0,
-        "total_mcp_ms": 21.46
+        "total_mcp_ms": 15.98
       },
       "steady_state_profile": {
-        "engine_ms": 13.27,
-        "translation_ms": 0.26,
-        "serialization_ms": 0.65,
+        "engine_ms": 10.84,
+        "translation_ms": 0.22,
+        "serialization_ms": 0.52,
         "correlation_ms": 0.01,
-        "total_mcp_ms": 14.18
+        "total_mcp_ms": 11.6
       }
     },
     "diagnostics": {
@@ -156,10 +156,10 @@
   },
   {
     "evaluation_version": "1.0",
-    "timestamp": "2026-11-05T21:34:23Z",
+    "timestamp": "2026-11-05T21:40:43Z",
     "repository_archetype": "microservices",
     "dataset_tier": "calibration",
-    "repository_commit": "a055e6a9a585fa0642a49e892ff232133dd04006",
+    "repository_commit": "b994480be571425313671230ea433d77ed459767",
     "scanner_version": "pi-lite-universal-v1",
     "metrics": {
       "service_boundaries": {
@@ -267,18 +267,18 @@
     },
     "latency_breakdown": {
       "operational_profile": {
-        "engine_ms": 13.54,
-        "translation_ms": 0.16,
-        "serialization_ms": 0.47,
+        "engine_ms": 11.12,
+        "translation_ms": 0.14,
+        "serialization_ms": 0.33,
         "correlation_ms": 0.0,
-        "total_mcp_ms": 14.16
+        "total_mcp_ms": 11.59
       },
       "steady_state_profile": {
-        "engine_ms": 13.45,
-        "translation_ms": 0.15,
-        "serialization_ms": 0.43,
+        "engine_ms": 11.39,
+        "translation_ms": 0.14,
+        "serialization_ms": 0.36,
         "correlation_ms": 0.01,
-        "total_mcp_ms": 14.05
+        "total_mcp_ms": 11.89
       }
     },
     "diagnostics": {
@@ -289,10 +289,10 @@
   },
   {
     "evaluation_version": "1.0",
-    "timestamp": "2026-11-05T21:34:24Z",
+    "timestamp": "2026-11-05T21:40:43Z",
     "repository_archetype": "modular_monorepo",
     "dataset_tier": "regression",
-    "repository_commit": "a055e6a9a585fa0642a49e892ff232133dd04006",
+    "repository_commit": "b994480be571425313671230ea433d77ed459767",
     "scanner_version": "pi-lite-universal-v1",
     "metrics": {
       "service_boundaries": {
@@ -400,18 +400,18 @@
     },
     "latency_breakdown": {
       "operational_profile": {
-        "engine_ms": 12.97,
-        "translation_ms": 0.18,
-        "serialization_ms": 0.53,
+        "engine_ms": 10.45,
+        "translation_ms": 0.16,
+        "serialization_ms": 0.39,
         "correlation_ms": 0.0,
-        "total_mcp_ms": 13.68
+        "total_mcp_ms": 11.0
       },
       "steady_state_profile": {
-        "engine_ms": 13.14,
-        "translation_ms": 0.19,
-        "serialization_ms": 0.52,
+        "engine_ms": 10.85,
+        "translation_ms": 0.17,
+        "serialization_ms": 0.42,
         "correlation_ms": 0.01,
-        "total_mcp_ms": 13.86
+        "total_mcp_ms": 11.45
       }
     },
     "diagnostics": {
@@ -444,10 +444,10 @@
   },
   {
     "evaluation_version": "1.0",
-    "timestamp": "2026-11-05T21:34:25Z",
+    "timestamp": "2026-11-05T21:40:44Z",
     "repository_archetype": "polyglot_platform",
     "dataset_tier": "holdout",
-    "repository_commit": "a055e6a9a585fa0642a49e892ff232133dd04006",
+    "repository_commit": "b994480be571425313671230ea433d77ed459767",
     "scanner_version": "pi-lite-universal-v1",
     "metrics": {
       "service_boundaries": {
@@ -557,18 +557,18 @@
     },
     "latency_breakdown": {
       "operational_profile": {
-        "engine_ms": 14.51,
-        "translation_ms": 0.11,
-        "serialization_ms": 0.3,
+        "engine_ms": 12.01,
+        "translation_ms": 0.09,
+        "serialization_ms": 0.25,
         "correlation_ms": 0.0,
-        "total_mcp_ms": 14.92
+        "total_mcp_ms": 12.35
       },
       "steady_state_profile": {
-        "engine_ms": 14.1,
-        "translation_ms": 0.09,
-        "serialization_ms": 0.29,
+        "engine_ms": 12.4,
+        "translation_ms": 0.1,
+        "serialization_ms": 0.25,
         "correlation_ms": 0.01,
-        "total_mcp_ms": 14.49
+        "total_mcp_ms": 12.77
       }
     },
     "diagnostics": {

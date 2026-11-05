@@ -1,6 +1,6 @@
 # Pi Lite Graph Accuracy & Ground-Truth Evaluation Report
 
-**Generated**: 2026-11-05 21:34:25 UTC
+**Generated**: 2026-11-05 21:40:44 UTC
 **Scanner Engine**: `UniversalTopologyEngine` (Phase 8A Evaluation)
 
 ## 1. Multi-Archetype Accuracy Matrix
@@ -16,14 +16,14 @@
 
 | Archetype | Profile | Engine Latency | Path Translation | Serialization | Correlation Hooks | Total MCP Latency |
 |---|---|:---:|:---:|:---:|:---:|:---:|
-| `monolith` | Operational | 20.59 ms | 0.25 ms | 0.62 ms | 0.0 ms | **21.46 ms** |
-| `monolith` | Steady-State | 13.27 ms | 0.26 ms | 0.65 ms | 0.01 ms | **14.18 ms** |
-| `microservices` | Operational | 13.54 ms | 0.16 ms | 0.47 ms | 0.0 ms | **14.16 ms** |
-| `microservices` | Steady-State | 13.45 ms | 0.15 ms | 0.43 ms | 0.01 ms | **14.05 ms** |
-| `modular_monorepo` | Operational | 12.97 ms | 0.18 ms | 0.53 ms | 0.0 ms | **13.68 ms** |
-| `modular_monorepo` | Steady-State | 13.14 ms | 0.19 ms | 0.52 ms | 0.01 ms | **13.86 ms** |
-| `polyglot_platform` | Operational | 14.51 ms | 0.11 ms | 0.3 ms | 0.0 ms | **14.92 ms** |
-| `polyglot_platform` | Steady-State | 14.1 ms | 0.09 ms | 0.29 ms | 0.01 ms | **14.49 ms** |
+| `monolith` | Operational | 15.25 ms | 0.22 ms | 0.5 ms | 0.0 ms | **15.98 ms** |
+| `monolith` | Steady-State | 10.84 ms | 0.22 ms | 0.52 ms | 0.01 ms | **11.6 ms** |
+| `microservices` | Operational | 11.12 ms | 0.14 ms | 0.33 ms | 0.0 ms | **11.59 ms** |
+| `microservices` | Steady-State | 11.39 ms | 0.14 ms | 0.36 ms | 0.01 ms | **11.89 ms** |
+| `modular_monorepo` | Operational | 10.45 ms | 0.16 ms | 0.39 ms | 0.0 ms | **11.0 ms** |
+| `modular_monorepo` | Steady-State | 10.85 ms | 0.17 ms | 0.42 ms | 0.01 ms | **11.45 ms** |
+| `polyglot_platform` | Operational | 12.01 ms | 0.09 ms | 0.25 ms | 0.0 ms | **12.35 ms** |
+| `polyglot_platform` | Steady-State | 12.4 ms | 0.1 ms | 0.25 ms | 0.01 ms | **12.77 ms** |
 
 ## 3. Coverage & Limitations Disclosures
 
