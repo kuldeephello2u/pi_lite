@@ -107,13 +107,32 @@ def test_gate4_refuses_unmerged_branch_cleanup(repo_env):
     assert "not merged" in clean_res.reason.lower()
 
 
-def test_refuses_active_cwd_cleanup(repo_env):
-    """Proves that cleanup refuses to delete a worktree that is currently the active CWD."""
-    create_res = create_worktree(repo_env, "feat/active-task")
+def test_refuses_process_cwd_cleanup(repo_env, monkeypatch):
+    """Proves that cleanup refuses to delete a worktree that is the current process os.getcwd()."""
+    create_res = create_worktree(repo_env, "feat/active-cwd-task")
     assert create_res.success is True
     wt_path = Path(create_res.worktree_path)
 
-    clean_res = safe_remove_worktree(wt_path, active_cwds=[str(wt_path)])
+    monkeypatch.chdir(wt_path)
+    clean_res = safe_remove_worktree(wt_path)
+
+    assert clean_res.success is False
+    assert clean_res.disposition == CleanupDisposition.REFUSED_ACTIVE_CWD
+    assert wt_path.exists()
+
+
+def test_refuses_explicit_active_cwds_and_nested_path_cleanup(repo_env):
+    """
+    Proves that cleanup refuses removal when the worktree or a nested child path
+    inside it is explicitly passed via active_cwds.
+    """
+    create_res = create_worktree(repo_env, "feat/active-explicit-task")
+    assert create_res.success is True
+    wt_path = Path(create_res.worktree_path)
+    nested_dir = wt_path / "src" / "deep"
+    nested_dir.mkdir(parents=True, exist_ok=True)
+
+    clean_res = safe_remove_worktree(wt_path, active_cwds=[str(nested_dir)])
 
     assert clean_res.success is False
     assert clean_res.disposition == CleanupDisposition.REFUSED_ACTIVE_CWD

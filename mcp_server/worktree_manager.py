@@ -227,7 +227,7 @@ def safe_remove_worktree(
 
     Safety Invariants:
     1. Prohibits force deletion (`--force` is strictly forbidden).
-    2. Refuses deletion if worktree is current active working directory.
+    2. Refuses deletion if worktree matches current process CWD or any explicitly supplied active_cwds (including child paths).
     3. Refuses deletion if tracked or untracked changes exist in the worktree.
     4. Refuses deletion if branch is unmerged into target_merge_branch.
     5. Refuses deletion if a reader lease or lockfile is active on the database.
