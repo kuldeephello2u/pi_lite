@@ -5,6 +5,8 @@ venv
 **/target
 **/__pycache__
 .git
+.worktrees
+**/.worktrees
 .xray
 __pycache__
 dist

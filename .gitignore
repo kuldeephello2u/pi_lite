@@ -117,6 +117,10 @@ rust_core/pi_lite_data/
 temp_scan/
 dummy_ws/
 
+# Ephemeral Git Worktrees & Orchestration
+.worktrees/
+**/.worktrees/
+
 # PI Lite Specific Ad-Hoc Scripts
 poc_state_evolution.py
 test_causal.py
@@ -125,8 +129,15 @@ test_logic.py
 test_repo_test.py
 test_v6_upgrades.py
 
-# Workspace Metadata
+# Workspace & Agent Tooling Metadata
 .gemini/
+**/.gemini/
+.claude/
+**/.claude/
+.cursor/
+**/.cursor/
+.system_generated/
+**/.system_generated/
 
 # Compiled Binaries & Build Artifacts
 **/*.exe
@@ -136,6 +147,12 @@ test_v6_upgrades.py
 **/*.a
 pi_server
 pi_lite_core
+
+# Distribution Packages & Archives
+*.zip
+*.tar.gz
+*.tgz
+*.rar
 
 # VS Code Extension & Node.js
 node_modules/
