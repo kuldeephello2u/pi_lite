@@ -28,8 +28,8 @@ This skill guides software engineering agents working on repository development,
 ### When to Use `pi_lite` Graph Search
 - **Locate Indexed Symbols**: Use `search_graph(name_pattern="...")` to find classes, functions, and methods with exact file paths and AST line numbers.
 - **Qualified Method Search**: Use dotted patterns to find class methods:
-  - `CertifiedStateBundle.*` — returns class definition and all declared methods.
-  - `CertifiedStateBundle.assert_payload_matches_offer_config` — locates a specific method.
+  - `UserService.*` — returns class definition and all declared methods.
+  - `OrderProcessor.calculate_tax` — locates a specific method.
 - **Transitive Dependency Traversal**: Use `trace_dependencies(symbol="...", depth=3)` to inspect multi-hop callers, imports, and downstream dependencies.
 - **Precise File Reading**: Once line ranges are identified from graph queries, read only the relevant line spans (e.g. `read_file(Path=..., StartLine=89, EndLine=145)`) rather than reading entire multi-hundred-line files.
 
@@ -85,3 +85,8 @@ Do **not** completely abandon standard shell search tools. They remain the right
 | **Verify module boundaries** | `check_architecture(workspace="<abs_path>")` | Assuming imports are compliant without checking |
 | **Clean up dead code** | `scan_orphans()` | Leaving unreferenced functions behind |
 | **Pre-commit verification** | Run full `pytest tests/` once | Skipping regression tests before final merge |
+
+---
+
+## 6. Onboarding New Projects
+For end-to-end guidance on connecting an unfamiliar codebase, setting up CBM indexing, and configuring workspace resolution, refer to the [Pi Lite Project Onboarding Guide](../../docs/project-onboarding/README.md).
