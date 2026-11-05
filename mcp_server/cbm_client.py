@@ -20,8 +20,16 @@ logger = logging.getLogger("pi_lite.mcp_server.cbm_client")
 _DEFAULT_MAX_CONCURRENCY = 4
 _GLOBAL_PROCESS_SEMAPHORE = asyncio.Semaphore(_DEFAULT_MAX_CONCURRENCY)
 
-CBM_SQLITE_READ_ENABLED = os.environ.get("CBM_SQLITE_READ_ENABLED", "false").lower() in ("true", "1", "yes")
-CBM_SQLITE_SHADOW_ENABLED = os.environ.get("CBM_SQLITE_SHADOW_ENABLED", "false").lower() in ("true", "1", "yes")
+_env_read = os.environ.get("CBM_SQLITE_READ_ENABLED")
+_env_shadow = os.environ.get("CBM_SQLITE_SHADOW_ENABLED")
+
+if _env_read is not None:
+    CBM_SQLITE_READ_ENABLED = _env_read.lower() in ("true", "1", "yes")
+else:
+    # GA Default: SQLite Read Enabled by default, unless shadow mode is explicitly enabled
+    CBM_SQLITE_READ_ENABLED = not (_env_shadow and _env_shadow.lower() in ("true", "1", "yes"))
+
+CBM_SQLITE_SHADOW_ENABLED = (_env_shadow.lower() in ("true", "1", "yes")) if _env_shadow else False
 
 
 def normalize_and_sanitize_path(raw_path: str, target_ws: str | Path | None = None) -> tuple[str, str]:
@@ -194,8 +202,18 @@ class CBMClient:
         project_id = payload.get("project", "")
 
         # Validate Feature-Flag Precedence Matrix
-        read_flag = CBM_SQLITE_READ_ENABLED or kwargs.get("use_sqlite", False)
-        shadow_flag = CBM_SQLITE_SHADOW_ENABLED or kwargs.get("shadow_mode", False)
+        if "use_sqlite" in kwargs:
+            read_flag = bool(kwargs["use_sqlite"])
+        elif kwargs.get("shadow_mode"):
+            read_flag = False
+        else:
+            read_flag = CBM_SQLITE_READ_ENABLED
+
+        if "shadow_mode" in kwargs:
+            shadow_flag = bool(kwargs["shadow_mode"])
+        else:
+            shadow_flag = CBM_SQLITE_SHADOW_ENABLED
+
         if read_flag and shadow_flag:
             raise ValueError(
                 "Unsupported configuration: both CBM_SQLITE_READ_ENABLED and CBM_SQLITE_SHADOW_ENABLED "

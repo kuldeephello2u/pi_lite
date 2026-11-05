@@ -46,7 +46,7 @@ The Direct SQLite Read Adapter provides a sub-millisecond, read-only fast path f
 The feature is controlled via two environment variables:
 
 ```bash
-CBM_SQLITE_READ_ENABLED=false     # Authoritative SQLite fast-path with CLI fallback
+CBM_SQLITE_READ_ENABLED=true      # Authoritative SQLite fast-path with CLI fallback (GA Default)
 CBM_SQLITE_SHADOW_ENABLED=false   # Authoritative CLI with background SQLite shadow comparison
 ```
 
@@ -54,9 +54,9 @@ CBM_SQLITE_SHADOW_ENABLED=false   # Authoritative CLI with background SQLite sha
 
 | `CBM_SQLITE_READ_ENABLED` | `CBM_SQLITE_SHADOW_ENABLED` | Operating Mode | Description |
 |:---:|:---:|---|---|
-| **`false` (default)** | **`false` (default)** | **CLI Baseline** | Default release state. All queries route to CBM CLI subprocesses. SQLite adapter is completely idle. |
+| **`true` (GA default)** | **`false` (default)** | **Authoritative Fast Path** | Default production state. SQLite executes authoritatively (p50: ~11–13 ms). On any error, transparently falls back to CBM CLI. |
+| `false` | `false` | **CLI Baseline** | Opt-out / rollback mode. All queries route to CBM CLI subprocesses. SQLite adapter is completely idle. |
 | `false` | `true` | **Shadow Mode** | CLI executes authoritatively; SQLite executes in parallel to verify 100% semantic parity. Divergences are logged to `ShadowLedger`. |
-| `true` | `false` | **Authoritative Fast Path** | SQLite executes authoritatively (p50: ~11–13 ms). On any error, transparently falls back to CBM CLI. |
 | `true` | `true` | **REJECTED** | Fails closed with `ValueError`. Mutually exclusive configuration to avoid authority ambiguity. |
 
 ---
