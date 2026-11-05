@@ -410,7 +410,7 @@ async def test_unified_impact_engine_cross_layer_stitching(tmp_path):
 
     assert "service(s)" in report.summary
     assert report.risk_score > 0.0
-    assert report.risk_level in ("low", "medium", "high")
+    assert report.risk_level in ("low", "medium", "high", "critical")
     assert report.metrics["duration_ms"] >= 0.0
     assert "code" in report.metrics["providers_executed"]
     assert "topology" in report.metrics["providers_executed"]

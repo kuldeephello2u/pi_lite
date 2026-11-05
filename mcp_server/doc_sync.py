@@ -95,7 +95,7 @@ PI_LITE_DOC_RULES: list[dict[str, Any]] = [
 # Generic rules for working projects analyzed by Pi Lite
 WORKING_PROJECT_DOC_RULES: list[dict[str, Any]] = [
     {
-        "pattern": r"(?:models|schema|entities|migrations)/.*|\.(?:sql)$",
+        "pattern": r"(?:models?|schema|entities|migrations)(?:/|\..*)|\.(?:sql)$",
         "docs": [
             ("README.md", "Project Overview", "recommended", "Data models or schemas changed"),
             ("docs/database.md", "Database Architecture", "recommended", "Database models or tables altered"),
@@ -104,7 +104,7 @@ WORKING_PROJECT_DOC_RULES: list[dict[str, Any]] = [
         "suggested_sections": ["Data Models", "Database Schema", "Entity Relationships"],
     },
     {
-        "pattern": r"(?:api|routes|controllers|handlers)/.*",
+        "pattern": r"(?:api|routes?|controllers?|handlers?)(?:/|\..*)",
         "docs": [
             ("README.md", "Project Overview", "recommended", "Public API endpoints modified"),
             ("docs/api.md", "API Reference", "recommended", "Endpoint signatures altered"),

@@ -597,6 +597,9 @@ async def analyze_unified_impact(
     file: str | None = None,
     symbol: str | None = None,
     max_depth: int = 3,
+    max_entities: int = 250,
+    max_edges: int = 500,
+    provider_timeout_seconds: float = 4.0,
     include_docs: bool = True,
     include_db: bool = True,
     include_topology: bool = True,
@@ -635,6 +638,9 @@ async def analyze_unified_impact(
         symbols=eff_symbols,
         workspace_root=root,
         max_depth=max_depth,
+        max_entities=max_entities,
+        max_edges=max_edges,
+        provider_timeout_seconds=provider_timeout_seconds,
         include_docs=include_docs,
         include_db=include_db,
         include_topology=include_topology,
@@ -650,8 +656,12 @@ async def analyze_unified_impact(
     report_dict = translator.translate_object_paths(report.to_dict())
 
     actions = []
-    if report.risk_level == "high":
+    if report.risk_level in ("high", "critical"):
         actions.append("High blast radius detected: review impacted API routes and database tables before modifying.")
+    if report.is_partial:
+        actions.append("Partial analysis returned due to provider degradation: inspect warnings.")
+    if report.truncated:
+        actions.append("Impact graph truncated to resource budget: narrow target query.")
     if any(w.get("code") == "MANDATORY_DOC_DRIFT" for w in report.warnings):
         actions.append("Mandatory documentation out of sync: update required docs in change set.")
 

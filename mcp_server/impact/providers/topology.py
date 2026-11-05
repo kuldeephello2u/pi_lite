@@ -7,12 +7,13 @@ from typing import Any
 
 from ..models import (
     ConfidenceTier,
+    ImpactSeverity,
     ImpactedEntity,
     ImpactWarning,
     UnifiedImpactEdge,
     UnifiedImpactQuery,
 )
-from .base import ImpactProvider, ProviderResult
+from .base import ImpactProvider, ProviderResult, ProviderStatus
 from ...topology_scanner import scan_service_topology
 from ...topology.service_identity import ServiceIdentityResolver
 
@@ -38,6 +39,7 @@ class TopologyImpactProvider(ImpactProvider):
         entities: list[ImpactedEntity] = []
         edges: list[UnifiedImpactEdge] = []
         warnings: list[ImpactWarning] = []
+        status = ProviderStatus.SUCCESS.value
 
         root = Path(query.workspace_root).resolve()
         resolver = ServiceIdentityResolver()
@@ -53,10 +55,10 @@ class TopologyImpactProvider(ImpactProvider):
                     ImpactWarning(
                         code="TOPOLOGY_SCAN_FAILED",
                         message=f"Topology extraction failed: {e}",
-                        severity="warning",
+                        severity="error",
                     )
                 )
-                return ProviderResult(warnings=warnings)
+                return ProviderResult(status=ProviderStatus.FAILED.value, warnings=warnings)
 
         clean_target_files = {f.replace("\\", "/").strip("./") for f in query.files}
         target_symbols_lower = {s.lower() for s in query.symbols}
@@ -85,8 +87,12 @@ class TopologyImpactProvider(ImpactProvider):
                         path=file_path,
                         confidence=res.confidence,
                         tier=tier_val,
+                        severity=ImpactSeverity.MEDIUM.value,
                         reason=f"Encloses changed file {file_path}",
+                        evidence=res.evidence or f"Directory marker resolution in {file_path}",
+                        classification="service_boundary",
                         direct_or_transitive="direct",
+                        hop_distance=1,
                         metadata={
                             "deployable": res.deployable,
                             "tier": res.tier,
@@ -101,6 +107,10 @@ class TopologyImpactProvider(ImpactProvider):
                         relationship="runs",
                         confidence=res.confidence,
                         tier=tier_val,
+                        severity=ImpactSeverity.MEDIUM.value,
+                        evidence="Service directory containment",
+                        classification="service_containment",
+                        hop_distance=1,
                     )
                 )
 
@@ -120,6 +130,7 @@ class TopologyImpactProvider(ImpactProvider):
                 confidence = 1.0 if file_match else 0.50
                 tier = ConfidenceTier.CONFIRMED_DIRECT.value if file_match else ConfidenceTier.INFERRED_CONTRACT.value
                 reason = f"Defined in changed file {route_file}" if file_match else f"Path contains target symbol keyword"
+                severity = ImpactSeverity.CRITICAL.value if method in ("POST", "PUT", "DELETE", "PATCH") else ImpactSeverity.HIGH.value
 
                 entities.append(
                     ImpactedEntity(
@@ -129,8 +140,12 @@ class TopologyImpactProvider(ImpactProvider):
                         path=route_file,
                         confidence=confidence,
                         tier=tier,
+                        severity=severity,
                         reason=reason,
+                        evidence=f"{framework} route decorator in {route_file}" if file_match else f"Keyword heuristic match on {path}",
+                        classification="direct_http_route" if file_match else "inferred_http_route",
                         direct_or_transitive="direct" if file_match else "transitive",
+                        hop_distance=1,
                         metadata={
                             "method": method,
                             "path": path,
@@ -146,6 +161,10 @@ class TopologyImpactProvider(ImpactProvider):
                         relationship="exposes",
                         confidence=confidence,
                         tier=tier,
+                        severity=severity,
+                        evidence=f"Route declaration in {route_file}",
+                        classification="endpoint_exposure",
+                        hop_distance=1,
                     )
                 )
 
@@ -171,8 +190,12 @@ class TopologyImpactProvider(ImpactProvider):
                         path=rpc_file,
                         confidence=confidence,
                         tier=tier,
+                        severity=ImpactSeverity.HIGH.value,
                         reason=f"Defined in {rpc_file}",
+                        evidence=f"Proto RPC specification in {rpc_file}",
+                        classification="rpc_contract",
                         direct_or_transitive="direct" if file_match else "transitive",
+                        hop_distance=1,
                         metadata=rpc_item,
                     )
                 )
@@ -183,6 +206,10 @@ class TopologyImpactProvider(ImpactProvider):
                         relationship="exposes",
                         confidence=confidence,
                         tier=tier,
+                        severity=ImpactSeverity.HIGH.value,
+                        evidence=f"Proto declaration in {rpc_file}",
+                        classification="rpc_exposure",
+                        hop_distance=1,
                     )
                 )
 
@@ -201,6 +228,7 @@ class TopologyImpactProvider(ImpactProvider):
                 confidence = 1.0 if file_match else 0.50
                 tier = ConfidenceTier.CONFIRMED_DIRECT.value if file_match else ConfidenceTier.INFERRED_CONTRACT.value
                 rel_type = "publishes_to" if role in ("producer", "publish") else "consumes_from"
+                severity = ImpactSeverity.HIGH.value if role in ("producer", "publish") else ImpactSeverity.MEDIUM.value
 
                 entities.append(
                     ImpactedEntity(
@@ -210,8 +238,12 @@ class TopologyImpactProvider(ImpactProvider):
                         path=topic_file,
                         confidence=confidence,
                         tier=tier,
+                        severity=severity,
                         reason=f"Message topic {role} in {topic_file}",
+                        evidence=f"{protocol} {role} callsite in {topic_file}",
+                        classification="broker_topic",
                         direct_or_transitive="direct" if file_match else "transitive",
+                        hop_distance=1,
                         metadata=topic_item,
                     )
                 )
@@ -222,10 +254,15 @@ class TopologyImpactProvider(ImpactProvider):
                         relationship=rel_type,
                         confidence=confidence,
                         tier=tier,
+                        severity=severity,
+                        evidence=f"{role} registration in {topic_file}",
+                        classification="topic_binding",
+                        hop_distance=1,
                     )
                 )
 
         return ProviderResult(
+            status=status,
             entities=entities,
             edges=edges,
             warnings=warnings,

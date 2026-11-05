@@ -1,11 +1,12 @@
 """Normalized data models and contracts for Unified Impact Analysis (Phase 6).
 
 Defines query contracts, multi-layer impacted entities, directional edges,
-confidence tiers, uncertainty preservation rules, and the unified report structure.
+confidence tiers, uncertainty preservation rules, severity classification,
+and the unified report structure.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
@@ -20,13 +21,24 @@ class ConfidenceTier(str, Enum):
     UNRESOLVED = "unresolved"                    # Fallback / unmapped root path (0.20)
 
 
+class ImpactSeverity(str, Enum):
+    """Impact severity independent of relationship existence confidence."""
+    CRITICAL = "critical"  # Live schema write, auth endpoint, payment transaction
+    HIGH = "high"          # Direct caller, exposed public route, published broker topic
+    MEDIUM = "medium"      # Service boundary, internal route, schema read, doc sync
+    LOW = "low"            # Unchanged reference, test case, optional doc
+
+
 @dataclass
 class UnifiedImpactQuery:
-    """Target request parameters for cross-layer impact analysis."""
+    """Target request parameters for cross-layer impact analysis with explicit resource budgets."""
     files: list[str] = field(default_factory=list)
     symbols: list[str] = field(default_factory=list)
     workspace_root: str = "."
     max_depth: int = 3
+    max_entities: int = 250
+    max_edges: int = 500
+    provider_timeout_seconds: float = 4.0
     include_docs: bool = True
     include_db: bool = True
     include_topology: bool = True
@@ -43,8 +55,12 @@ class ImpactedEntity:
     path: str
     confidence: float = 1.0
     tier: str = ConfidenceTier.CONFIRMED_DIRECT.value
+    severity: str = ImpactSeverity.MEDIUM.value
     reason: str = ""
+    evidence: str = ""
+    classification: str = "direct_ast"
     direct_or_transitive: str = "direct"  # "direct" | "transitive"
+    hop_distance: int = 0
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -55,8 +71,12 @@ class ImpactedEntity:
             "path": self.path,
             "confidence": self.confidence,
             "tier": self.tier,
+            "severity": self.severity,
             "reason": self.reason,
+            "evidence": self.evidence,
+            "classification": self.classification,
             "direct_or_transitive": self.direct_or_transitive,
+            "hop_distance": self.hop_distance,
             "metadata": self.metadata,
         }
 
@@ -69,6 +89,10 @@ class UnifiedImpactEdge:
     relationship: str  # "calls" | "exposes" | "reads_from" | "writes_to" | "maps_to" | "foreign_key_to" | "documents" | "runs" | "connects_to"
     confidence: float = 1.0
     tier: str = ConfidenceTier.CONFIRMED_DIRECT.value
+    severity: str = ImpactSeverity.MEDIUM.value
+    evidence: str = ""
+    classification: str = ""
+    hop_distance: int = 1
     attributes: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -78,6 +102,10 @@ class UnifiedImpactEdge:
             "relationship": self.relationship,
             "confidence": self.confidence,
             "tier": self.tier,
+            "severity": self.severity,
+            "evidence": self.evidence,
+            "classification": self.classification,
+            "hop_distance": self.hop_distance,
             "attributes": self.attributes,
         }
 
@@ -101,7 +129,7 @@ class ImpactWarning:
 
 @dataclass
 class UnifiedImpactReport:
-    """Aggregated, multi-layer blast radius analysis report."""
+    """Aggregated, multi-layer blast radius analysis report with partial failure support."""
     target_files: list[str]
     target_symbols: list[str]
     impacted_services: list[dict[str, Any]] = field(default_factory=list)
@@ -112,8 +140,13 @@ class UnifiedImpactReport:
     graph_edges: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[dict[str, Any]] = field(default_factory=list)
     risk_score: float = 0.0
-    risk_level: str = "low"  # "low" | "medium" | "high"
+    risk_level: str = "low"  # "low" | "medium" | "high" | "critical"
+    risk_assessment: dict[str, Any] = field(default_factory=dict)
     summary: str = ""
+    is_partial: bool = False
+    truncated: bool = False
+    providers_completed: list[str] = field(default_factory=list)
+    providers_failed: list[str] = field(default_factory=list)
     metrics: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -123,6 +156,11 @@ class UnifiedImpactReport:
             "summary": self.summary,
             "risk_score": self.risk_score,
             "risk_level": self.risk_level,
+            "risk_assessment": self.risk_assessment,
+            "is_partial": self.is_partial,
+            "truncated": self.truncated,
+            "providers_completed": self.providers_completed,
+            "providers_failed": self.providers_failed,
             "impacted_services": self.impacted_services,
             "impacted_routes": self.impacted_routes,
             "impacted_databases": self.impacted_databases,
@@ -132,4 +170,3 @@ class UnifiedImpactReport:
             "warnings": self.warnings,
             "metrics": self.metrics,
         }
-
