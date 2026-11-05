@@ -13,7 +13,7 @@
   "properties": {
     "schema_version": {
       "type": "string",
-      "enum": ["1.0"]
+      "enum": ["1.0", "1.1"]
     },
     "evaluation_type": {
       "type": "string",
@@ -28,7 +28,8 @@
         "total_runs",
         "tasks_evaluated",
         "groups",
-        "runs_per_task_per_group"
+        "runs_per_task_per_group",
+        "execution_mode"
       ],
       "properties": {
         "total_runs": { "type": "integer", "minimum": 1 },
@@ -40,7 +41,11 @@
           "type": "array",
           "items": { "type": "string" }
         },
-        "runs_per_task_per_group": { "type": "integer", "minimum": 1 }
+        "runs_per_task_per_group": { "type": "integer", "minimum": 1 },
+        "execution_mode": {
+          "type": "string",
+          "enum": ["simulated", "live_agent", "trace_replayed"]
+        }
       }
     },
     "task_results": {
@@ -75,7 +80,9 @@
               "missed_dependency_delta": { "type": "number" },
               "doc_compliance_delta": { "type": "number" },
               "latency_speedup_ratio": { "type": ["number", "null"] },
-              "token_delta": { "type": ["number", "null"] }
+              "latency_all_runs_speedup": { "type": ["number", "null"] },
+              "token_delta": { "type": ["number", "null"] },
+              "cost_reduction_rate": { "type": ["number", "null"] }
             }
           }
         }
@@ -90,14 +97,85 @@
           "task_id",
           "group",
           "iteration",
+          "execution_mode",
           "pre_edit_impact",
-          "execution_outcome"
+          "execution_outcome",
+          "token_accounting",
+          "latency_accounting"
         ],
         "properties": {
           "run_id": { "type": "string" },
           "task_id": { "type": "string" },
           "group": { "type": "string", "enum": ["group_a_control", "group_b_unified"] },
           "iteration": { "type": "integer" },
+          "execution_mode": {
+            "type": "string",
+            "enum": ["simulated", "live_agent", "trace_replayed"]
+          },
+          "starting_commit": { "type": "string" },
+          "model": {
+            "type": "object",
+            "properties": {
+              "model_id": { "type": "string" },
+              "temperature": { "type": "number" },
+              "max_tokens": { "type": "integer" }
+            }
+          },
+          "agent_prompt": { "type": "string" },
+          "available_tools": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "tool_calls": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["tool_name", "latency_ms"],
+              "properties": {
+                "tool_name": { "type": "string" },
+                "args": { "type": "object" },
+                "response_summary": { "type": "string" },
+                "latency_ms": { "type": "number" }
+              }
+            }
+          },
+          "git_diff": { "type": "string" },
+          "tests_pre_change": {
+            "type": "object",
+            "properties": {
+              "passed": { "type": "integer" },
+              "failed": { "type": "integer" },
+              "errors": { "type": "integer" }
+            }
+          },
+          "tests_post_change": {
+            "type": "object",
+            "properties": {
+              "passed": { "type": "integer" },
+              "failed": { "type": "integer" },
+              "errors": { "type": "integer" }
+            }
+          },
+          "token_accounting": {
+            "type": "object",
+            "required": ["input_tokens", "output_tokens", "total_tokens", "tool_call_count", "estimated_cost_usd"],
+            "properties": {
+              "input_tokens": { "type": "integer" },
+              "output_tokens": { "type": "integer" },
+              "total_tokens": { "type": "integer" },
+              "tool_call_count": { "type": "integer" },
+              "estimated_cost_usd": { "type": "number" }
+            }
+          },
+          "latency_accounting": {
+            "type": "object",
+            "required": ["investigation_seconds", "execution_seconds", "total_elapsed_seconds"],
+            "properties": {
+              "investigation_seconds": { "type": "number" },
+              "execution_seconds": { "type": "number" },
+              "total_elapsed_seconds": { "type": "number" }
+            }
+          },
           "pre_edit_impact": {
             "type": "object",
             "required": ["predicted_entities", "tp", "fp", "fn", "precision", "recall", "f1"],
@@ -119,16 +197,15 @@
             "type": "object",
             "required": [
               "completed",
+              "failure_reason",
               "regressions",
               "missed_dependencies",
               "docs_updated",
-              "mandatory_docs_satisfied",
-              "investigation_seconds",
-              "total_seconds",
-              "tokens"
+              "mandatory_docs_satisfied"
             ],
             "properties": {
               "completed": { "type": "boolean" },
+              "failure_reason": { "type": ["string", "null"] },
               "regressions": { "type": "integer" },
               "missed_dependencies": {
                 "type": "array",
@@ -138,10 +215,7 @@
                 "type": "array",
                 "items": { "type": "string" }
               },
-              "mandatory_docs_satisfied": { "type": "boolean" },
-              "investigation_seconds": { "type": "number" },
-              "total_seconds": { "type": "number" },
-              "tokens": { "type": "integer" }
+              "mandatory_docs_satisfied": { "type": "boolean" }
             }
           }
         }
@@ -171,9 +245,18 @@
         "documentation_compliance_rate": { "type": "number", "minimum": 0, "maximum": 1 },
         "avg_investigation_seconds": { "type": "number" },
         "avg_completion_seconds": { "type": "number" },
-        "avg_tokens": { "type": "number" }
+        "avg_tokens": { "type": "number" },
+        "avg_successful_seconds": { "type": ["number", "null"] },
+        "all_runs_avg_seconds": { "type": "number" },
+        "all_runs_median_seconds": { "type": "number" },
+        "all_runs_p95_seconds": { "type": "number" },
+        "avg_input_tokens": { "type": "number" },
+        "avg_output_tokens": { "type": "number" },
+        "avg_total_tokens": { "type": "number" },
+        "avg_tool_calls": { "type": "number" },
+        "cost_per_successful_task_usd": { "type": ["number", "null"] },
+        "time_per_successful_task_seconds": { "type": ["number", "null"] }
       }
     }
   }
 }
-

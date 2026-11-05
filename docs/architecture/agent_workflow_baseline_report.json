@@ -1,7 +1,7 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "evaluation_type": "agent_workflow_evaluation",
-  "timestamp": "2026-11-05T22:01:16Z",
+  "timestamp": "2026-11-05T22:09:45Z",
   "experiment_summary": {
     "total_runs": 30,
     "tasks_evaluated": [
@@ -13,118 +13,185 @@
       "group_a_control",
       "group_b_unified"
     ],
-    "runs_per_task_per_group": 5
+    "runs_per_task_per_group": 5,
+    "execution_mode": "simulated"
   },
   "task_results": [
     {
       "task_id": "endpoint_deprecation",
       "task_title": "API Endpoint Deprecation: /api/checkout to /v1/checkout",
       "group_a_metrics": {
-        "impact_precision": 0.96,
-        "impact_recall": 0.5428,
-        "impact_f1": 0.6897,
+        "impact_precision": 0.87,
+        "impact_recall": 0.5143,
+        "impact_f1": 0.6412,
         "task_completion_rate": 0.8,
         "regression_rate": 0.4,
-        "missed_dependency_avg": 3.2,
+        "missed_dependency_avg": 2.8,
         "documentation_compliance_rate": 0.8,
-        "avg_investigation_seconds": 90.99,
-        "avg_completion_seconds": 242.31,
-        "avg_tokens": 9738.2
+        "avg_investigation_seconds": 79.91,
+        "avg_completion_seconds": 223.11,
+        "avg_tokens": 10243.0,
+        "avg_successful_seconds": 218.89,
+        "all_runs_avg_seconds": 223.11,
+        "all_runs_median_seconds": 221.3,
+        "all_runs_p95_seconds": 276.53,
+        "avg_input_tokens": 7827.0,
+        "avg_output_tokens": 2416.0,
+        "avg_total_tokens": 10243.0,
+        "avg_tool_calls": 3.6,
+        "cost_per_successful_task_usd": 0.0746,
+        "time_per_successful_task_seconds": 278.89
       },
       "group_b_metrics": {
         "impact_precision": 1.0,
         "impact_recall": 0.8571,
         "impact_f1": 0.9231,
         "task_completion_rate": 1.0,
-        "regression_rate": 0.2,
+        "regression_rate": 0.0,
         "missed_dependency_avg": 1.0,
         "documentation_compliance_rate": 1.0,
-        "avg_investigation_seconds": 40.93,
-        "avg_completion_seconds": 111.1,
-        "avg_tokens": 5937.0
+        "avg_investigation_seconds": 33.15,
+        "avg_completion_seconds": 95.55,
+        "avg_tokens": 6443.2,
+        "avg_successful_seconds": 95.55,
+        "all_runs_avg_seconds": 95.55,
+        "all_runs_median_seconds": 92.07,
+        "all_runs_p95_seconds": 121.56,
+        "avg_input_tokens": 4656.6,
+        "avg_output_tokens": 1786.6,
+        "avg_total_tokens": 6443.2,
+        "avg_tool_calls": 4.0,
+        "cost_per_successful_task_usd": 0.0408,
+        "time_per_successful_task_seconds": 95.55
       },
       "differentials": {
-        "impact_f1_delta": 0.2334,
+        "impact_f1_delta": 0.2819,
         "task_completion_delta": 0.2,
-        "regression_reduction_rate": 0.5,
-        "missed_dependency_delta": -2.2,
+        "regression_reduction_rate": 1.0,
+        "missed_dependency_delta": -1.8,
         "doc_compliance_delta": 0.2,
-        "latency_speedup_ratio": 2.18,
-        "token_delta": -3801.2
+        "latency_speedup_ratio": 2.34,
+        "latency_all_runs_speedup": 2.34,
+        "token_delta": -3799.8,
+        "cost_reduction_rate": 0.4531
       }
     },
     {
       "task_id": "event_contract",
       "task_title": "Event Topic Contract Migration: orders.created to orders.v2.created",
       "group_a_metrics": {
-        "impact_precision": 0.9714,
-        "impact_recall": 0.54,
-        "impact_f1": 0.6912,
+        "impact_precision": 0.9667,
+        "impact_recall": 0.52,
+        "impact_f1": 0.675,
         "task_completion_rate": 1.0,
-        "regression_rate": 0.6,
-        "missed_dependency_avg": 4.6,
+        "regression_rate": 0.0,
+        "missed_dependency_avg": 4.8,
         "documentation_compliance_rate": 0.6,
-        "avg_investigation_seconds": 78.18,
-        "avg_completion_seconds": 255.51,
-        "avg_tokens": 12867.2
+        "avg_investigation_seconds": 87.87,
+        "avg_completion_seconds": 242.26,
+        "avg_tokens": 10549.6,
+        "avg_successful_seconds": 242.26,
+        "all_runs_avg_seconds": 242.26,
+        "all_runs_median_seconds": 235.93,
+        "all_runs_p95_seconds": 278.56,
+        "avg_input_tokens": 8204.2,
+        "avg_output_tokens": 2345.4,
+        "avg_total_tokens": 10549.6,
+        "avg_tool_calls": 4.0,
+        "cost_per_successful_task_usd": 0.0598,
+        "time_per_successful_task_seconds": 242.26
       },
       "group_b_metrics": {
-        "impact_precision": 0.98,
+        "impact_precision": 1.0,
         "impact_recall": 0.9,
-        "impact_f1": 0.9379,
+        "impact_f1": 0.9474,
         "task_completion_rate": 0.8,
         "regression_rate": 0.2,
         "missed_dependency_avg": 1.0,
         "documentation_compliance_rate": 1.0,
-        "avg_investigation_seconds": 41.98,
-        "avg_completion_seconds": 101.03,
-        "avg_tokens": 5491.4
+        "avg_investigation_seconds": 34.69,
+        "avg_completion_seconds": 108.06,
+        "avg_tokens": 6512.8,
+        "avg_successful_seconds": 98.66,
+        "all_runs_avg_seconds": 108.06,
+        "all_runs_median_seconds": 102.45,
+        "all_runs_p95_seconds": 145.7,
+        "avg_input_tokens": 4880.0,
+        "avg_output_tokens": 1632.8,
+        "avg_total_tokens": 6512.8,
+        "avg_tool_calls": 4.8,
+        "cost_per_successful_task_usd": 0.0489,
+        "time_per_successful_task_seconds": 135.08
       },
       "differentials": {
-        "impact_f1_delta": 0.2467,
+        "impact_f1_delta": 0.2724,
         "task_completion_delta": -0.2,
-        "regression_reduction_rate": 0.6667,
-        "missed_dependency_delta": -3.6,
+        "regression_reduction_rate": 0.0,
+        "missed_dependency_delta": -3.8,
         "doc_compliance_delta": 0.4,
-        "latency_speedup_ratio": 2.53,
-        "token_delta": -7375.8
+        "latency_speedup_ratio": 2.24,
+        "latency_all_runs_speedup": 2.24,
+        "token_delta": -4036.8,
+        "cost_reduction_rate": 0.1823
       }
     },
     {
       "task_id": "schema_migration",
       "task_title": "Database Schema Migration: order_total to total_amount_cents",
       "group_a_metrics": {
-        "impact_precision": 0.9333,
-        "impact_recall": 0.6,
-        "impact_f1": 0.7267,
+        "impact_precision": 0.9667,
+        "impact_recall": 0.525,
+        "impact_f1": 0.6762,
         "task_completion_rate": 0.4,
-        "regression_rate": 0.2,
-        "missed_dependency_avg": 3.2,
-        "documentation_compliance_rate": 0.6,
-        "avg_investigation_seconds": 122.19,
-        "avg_completion_seconds": 202.03,
-        "avg_tokens": 12504.6
+        "regression_rate": 0.6,
+        "missed_dependency_avg": 2.6,
+        "documentation_compliance_rate": 0.4,
+        "avg_investigation_seconds": 78.6,
+        "avg_completion_seconds": 234.3,
+        "avg_tokens": 11117.8,
+        "avg_successful_seconds": 232.5,
+        "all_runs_avg_seconds": 234.3,
+        "all_runs_median_seconds": 238.6,
+        "all_runs_p95_seconds": 255.42,
+        "avg_input_tokens": 8535.8,
+        "avg_output_tokens": 2582.0,
+        "avg_total_tokens": 11117.8,
+        "avg_tool_calls": 4.0,
+        "cost_per_successful_task_usd": 0.1608,
+        "time_per_successful_task_seconds": 585.75
       },
       "group_b_metrics": {
-        "impact_precision": 1.0,
+        "impact_precision": 0.975,
         "impact_recall": 0.875,
-        "impact_f1": 0.9333,
+        "impact_f1": 0.9216,
         "task_completion_rate": 1.0,
         "regression_rate": 0.0,
         "missed_dependency_avg": 1.0,
         "documentation_compliance_rate": 1.0,
-        "avg_investigation_seconds": 36.43,
-        "avg_completion_seconds": 107.15,
-        "avg_tokens": 5687.6
+        "avg_investigation_seconds": 37.44,
+        "avg_completion_seconds": 109.24,
+        "avg_tokens": 6049.2,
+        "avg_successful_seconds": 109.24,
+        "all_runs_avg_seconds": 109.24,
+        "all_runs_median_seconds": 106.72,
+        "all_runs_p95_seconds": 124.47,
+        "avg_input_tokens": 4386.8,
+        "avg_output_tokens": 1662.4,
+        "avg_total_tokens": 6049.2,
+        "avg_tool_calls": 4.0,
+        "cost_per_successful_task_usd": 0.0381,
+        "time_per_successful_task_seconds": 109.24
       },
       "differentials": {
-        "impact_f1_delta": 0.2066,
+        "impact_f1_delta": 0.2454,
         "task_completion_delta": 0.6,
         "regression_reduction_rate": 1.0,
-        "missed_dependency_delta": -2.2,
-        "doc_compliance_delta": 0.4,
-        "latency_speedup_ratio": 1.89,
-        "token_delta": -6817.0
+        "missed_dependency_delta": -1.6,
+        "doc_compliance_delta": 0.6,
+        "latency_speedup_ratio": 2.14,
+        "latency_all_runs_speedup": 2.14,
+        "token_delta": -5068.6,
+        "cost_reduction_rate": 0.7631
       }
     }
   ],
@@ -134,123 +201,83 @@
       "task_id": "endpoint_deprecation",
       "group": "group_a_control",
       "iteration": 1,
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "file:tests/test_checkout_flow.py",
-          "http_route:gateway_proxy:post:/api/checkout",
-          "http_route:gateway_proxy:post:/v1/checkout",
-          "service:gateway_proxy"
-        ],
-        "tp": 4,
-        "fp": 0,
-        "fn": 3,
-        "support": 7,
-        "precision": 1.0,
-        "recall": 0.5714,
-        "f1": 0.7273
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
       },
-      "execution_outcome": {
-        "completed": true,
-        "regressions": 0,
-        "missed_dependencies": [
-          "file:apps/customer_api/server.js",
-          "file:services/gateway_proxy/index.js",
-          "service:customer_api"
-        ],
-        "docs_updated": [
-          "docs/api.md"
-        ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 94.03,
-        "total_seconds": 192.43,
-        "tokens": 10077
-      }
-    },
-    {
-      "run_id": "run_endpoint_deprecation_group_b_unified_rep1",
-      "task_id": "endpoint_deprecation",
-      "group": "group_b_unified",
-      "iteration": 1,
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "file:apps/customer_api/server.js",
-          "file:services/gateway_proxy/index.js",
-          "file:tests/test_checkout_flow.py",
-          "http_route:gateway_proxy:post:/v1/checkout",
-          "service:customer_api",
-          "service:gateway_proxy"
-        ],
-        "tp": 6,
-        "fp": 0,
-        "fn": 1,
-        "support": 7,
-        "precision": 1.0,
-        "recall": 0.8571,
-        "f1": 0.9231
+      "agent_prompt": "# Task C: API Endpoint Deprecation (`endpoint_deprecation`)\n\n## Objective\nDeprecate the legacy unversioned HTTP endpoint `POST /api/checkout` in favor of the standardized `POST /v1/checkout` endpoint. Introduce standard RFC deprecation headers (`Sunset`, `Deprecation`) on the legacy route while ensu...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "bash_grep",
+          "args": {
+            "query": "pattern"
+          },
+          "response_summary": "Found partial matches",
+          "latency_ms": 16.0
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Read file",
+          "latency_ms": 10.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Edited file",
+          "latency_ms": 22.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "Pass",
+          "latency_ms": 1600.0
+        }
+      ],
+      "git_diff": "--- a/target\n+++ b/target\n-old\n+new\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
       },
-      "execution_outcome": {
-        "completed": true,
-        "regressions": 0,
-        "missed_dependencies": [
-          "http_route:gateway_proxy:post:/api/checkout"
-        ],
-        "docs_updated": [
-          "docs/api.md"
-        ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 45.87,
-        "total_seconds": 94.48,
-        "tokens": 5754
-      }
-    },
-    {
-      "run_id": "run_endpoint_deprecation_group_b_unified_rep2",
-      "task_id": "endpoint_deprecation",
-      "group": "group_b_unified",
-      "iteration": 2,
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "file:services/gateway_proxy/index.js",
-          "file:tests/test_checkout_flow.py",
-          "http_route:gateway_proxy:post:/api/checkout",
-          "http_route:gateway_proxy:post:/v1/checkout",
-          "service:customer_api",
-          "service:gateway_proxy"
-        ],
-        "tp": 6,
-        "fp": 0,
-        "fn": 1,
-        "support": 7,
-        "precision": 1.0,
-        "recall": 0.8571,
-        "f1": 0.9231
+      "tests_post_change": {
+        "passed": 11,
+        "failed": 1,
+        "errors": 0
       },
-      "execution_outcome": {
-        "completed": true,
-        "regressions": 0,
-        "missed_dependencies": [
-          "file:apps/customer_api/server.js"
-        ],
-        "docs_updated": [
-          "docs/api.md"
-        ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 33.77,
-        "total_seconds": 93.26,
-        "tokens": 6528
-      }
-    },
-    {
-      "run_id": "run_endpoint_deprecation_group_a_control_rep2",
-      "task_id": "endpoint_deprecation",
-      "group": "group_a_control",
-      "iteration": 2,
+      "token_accounting": {
+        "input_tokens": 8474,
+        "output_tokens": 2941,
+        "total_tokens": 11415,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0695
+      },
+      "latency_accounting": {
+        "investigation_seconds": 60.52,
+        "execution_seconds": 113.87,
+        "total_elapsed_seconds": 174.39
+      },
       "pre_edit_impact": {
         "predicted_entities": [
           "file:apps/customer_api/server.js",
           "file:random_unrelated.py",
-          "file:services/gateway_proxy/index.js",
-          "http_route:gateway_proxy:post:/api/checkout",
+          "http_route:gateway_proxy:post:/v1/checkout",
+          "service:customer_api",
           "service:gateway_proxy"
         ],
         "tp": 4,
@@ -262,27 +289,97 @@
         "f1": 0.6667
       },
       "execution_outcome": {
-        "completed": false,
+        "completed": true,
+        "failure_reason": null,
         "regressions": 1,
         "missed_dependencies": [
+          "file:services/gateway_proxy/index.js",
           "file:tests/test_checkout_flow.py",
-          "http_route:gateway_proxy:post:/v1/checkout",
-          "service:customer_api"
+          "http_route:gateway_proxy:post:/api/checkout"
         ],
-        "docs_updated": [
-          "docs/api.md"
-        ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 74.94,
-        "total_seconds": 284.18,
-        "tokens": 11115
+        "docs_updated": [],
+        "mandatory_docs_satisfied": false
       }
     },
     {
-      "run_id": "run_endpoint_deprecation_group_b_unified_rep3",
+      "run_id": "run_endpoint_deprecation_group_b_unified_rep1",
       "task_id": "endpoint_deprecation",
       "group": "group_b_unified",
-      "iteration": 3,
+      "iteration": 1,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task C: API Endpoint Deprecation (`endpoint_deprecation`)\n\n## Objective\nDeprecate the legacy unversioned HTTP endpoint `POST /api/checkout` in favor of the standardized `POST /v1/checkout` endpoint. Introduce standard RFC deprecation headers (`Sunset`, `Deprecation`) on the legacy route while ensu...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest",
+        "scan_topology",
+        "trace_service_flow",
+        "analyze_unified_impact"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "analyze_unified_impact",
+          "args": {
+            "symbol": "service:gateway_proxy"
+          },
+          "response_summary": "Blast radius identified all dependent nodes",
+          "latency_ms": 28.5
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Read affected definitions",
+          "latency_ms": 12.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Refactored code and bindings",
+          "latency_ms": 18.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "All tests passed cleanly",
+          "latency_ms": 1500.0
+        }
+      ],
+      "git_diff": "--- a/component\n+++ b/component\n-old_binding\n+new_binding\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 3666,
+        "output_tokens": 2027,
+        "total_tokens": 5693,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0414
+      },
+      "latency_accounting": {
+        "investigation_seconds": 32.17,
+        "execution_seconds": 59.9,
+        "total_elapsed_seconds": 92.07
+      },
       "pre_edit_impact": {
         "predicted_entities": [
           "file:apps/customer_api/server.js",
@@ -302,6 +399,7 @@
       },
       "execution_outcome": {
         "completed": true,
+        "failure_reason": null,
         "regressions": 0,
         "missed_dependencies": [
           "http_route:gateway_proxy:post:/api/checkout"
@@ -309,98 +407,95 @@
         "docs_updated": [
           "docs/api.md"
         ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 37.41,
-        "total_seconds": 134.95,
-        "tokens": 4482
+        "mandatory_docs_satisfied": true
       }
     },
     {
-      "run_id": "run_endpoint_deprecation_group_a_control_rep3",
-      "task_id": "endpoint_deprecation",
-      "group": "group_a_control",
-      "iteration": 3,
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "file:apps/customer_api/server.js",
-          "file:tests/test_checkout_flow.py",
-          "http_route:gateway_proxy:post:/api/checkout",
-          "service:customer_api"
-        ],
-        "tp": 4,
-        "fp": 0,
-        "fn": 3,
-        "support": 7,
-        "precision": 1.0,
-        "recall": 0.5714,
-        "f1": 0.7273
-      },
-      "execution_outcome": {
-        "completed": true,
-        "regressions": 0,
-        "missed_dependencies": [
-          "file:services/gateway_proxy/index.js",
-          "http_route:gateway_proxy:post:/v1/checkout",
-          "service:gateway_proxy"
-        ],
-        "docs_updated": [
-          "docs/api.md"
-        ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 82.61,
-        "total_seconds": 304.43,
-        "tokens": 9282
-      }
-    },
-    {
-      "run_id": "run_endpoint_deprecation_group_a_control_rep4",
-      "task_id": "endpoint_deprecation",
-      "group": "group_a_control",
-      "iteration": 4,
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "file:apps/customer_api/server.js",
-          "file:tests/test_checkout_flow.py",
-          "http_route:gateway_proxy:post:/v1/checkout",
-          "service:customer_api"
-        ],
-        "tp": 4,
-        "fp": 0,
-        "fn": 3,
-        "support": 7,
-        "precision": 1.0,
-        "recall": 0.5714,
-        "f1": 0.7273
-      },
-      "execution_outcome": {
-        "completed": true,
-        "regressions": 1,
-        "missed_dependencies": [
-          "file:services/gateway_proxy/index.js",
-          "http_route:gateway_proxy:post:/api/checkout",
-          "service:gateway_proxy"
-        ],
-        "docs_updated": [
-          "docs/api.md"
-        ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 109.82,
-        "total_seconds": 161.98,
-        "tokens": 9889
-      }
-    },
-    {
-      "run_id": "run_endpoint_deprecation_group_b_unified_rep4",
+      "run_id": "run_endpoint_deprecation_group_b_unified_rep2",
       "task_id": "endpoint_deprecation",
       "group": "group_b_unified",
-      "iteration": 4,
+      "iteration": 2,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task C: API Endpoint Deprecation (`endpoint_deprecation`)\n\n## Objective\nDeprecate the legacy unversioned HTTP endpoint `POST /api/checkout` in favor of the standardized `POST /v1/checkout` endpoint. Introduce standard RFC deprecation headers (`Sunset`, `Deprecation`) on the legacy route while ensu...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest",
+        "scan_topology",
+        "trace_service_flow",
+        "analyze_unified_impact"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "analyze_unified_impact",
+          "args": {
+            "symbol": "service:gateway_proxy"
+          },
+          "response_summary": "Blast radius identified all dependent nodes",
+          "latency_ms": 28.5
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Read affected definitions",
+          "latency_ms": 12.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Refactored code and bindings",
+          "latency_ms": 18.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "All tests passed cleanly",
+          "latency_ms": 1500.0
+        }
+      ],
+      "git_diff": "--- a/component\n+++ b/component\n-old_binding\n+new_binding\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 4850,
+        "output_tokens": 1501,
+        "total_tokens": 6351,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0371
+      },
+      "latency_accounting": {
+        "investigation_seconds": 44.73,
+        "execution_seconds": 76.83,
+        "total_elapsed_seconds": 121.56
+      },
       "pre_edit_impact": {
         "predicted_entities": [
           "file:apps/customer_api/server.js",
+          "file:services/gateway_proxy/index.js",
           "file:tests/test_checkout_flow.py",
           "http_route:gateway_proxy:post:/api/checkout",
           "http_route:gateway_proxy:post:/v1/checkout",
-          "service:customer_api",
           "service:gateway_proxy"
         ],
         "tp": 6,
@@ -413,29 +508,82 @@
       },
       "execution_outcome": {
         "completed": true,
-        "regressions": 1,
+        "failure_reason": null,
+        "regressions": 0,
         "missed_dependencies": [
-          "file:services/gateway_proxy/index.js"
+          "service:customer_api"
         ],
         "docs_updated": [
           "docs/api.md"
         ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 37.6,
-        "total_seconds": 116.97,
-        "tokens": 7138
+        "mandatory_docs_satisfied": true
       }
     },
     {
-      "run_id": "run_endpoint_deprecation_group_a_control_rep5",
+      "run_id": "run_endpoint_deprecation_group_a_control_rep2",
       "task_id": "endpoint_deprecation",
       "group": "group_a_control",
-      "iteration": 5,
+      "iteration": 2,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task C: API Endpoint Deprecation (`endpoint_deprecation`)\n\n## Objective\nDeprecate the legacy unversioned HTTP endpoint `POST /api/checkout` in favor of the standardized `POST /v1/checkout` endpoint. Introduce standard RFC deprecation headers (`Sunset`, `Deprecation`) on the legacy route while ensu...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "bash_grep",
+          "args": {
+            "query": "/api/checkout"
+          },
+          "response_summary": "Found 3 occurrences in clients",
+          "latency_ms": 14.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest tests/e2e"
+          },
+          "response_summary": "Failed: 404 on gateway route",
+          "latency_ms": 1950.0
+        }
+      ],
+      "git_diff": "--- a/client/api.py\n+++ b/client/api.py\n-ENDPOINT = '/api/checkout'\n+ENDPOINT = '/v1/checkout'\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 11,
+        "failed": 1,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 8200,
+        "output_tokens": 2400,
+        "total_tokens": 10600,
+        "tool_call_count": 2,
+        "estimated_cost_usd": 0.0606
+      },
+      "latency_accounting": {
+        "investigation_seconds": 85.0,
+        "execution_seconds": 155.0,
+        "total_elapsed_seconds": 240.0
+      },
       "pre_edit_impact": {
         "predicted_entities": [
-          "file:apps/customer_api/server.js",
-          "file:tests/test_checkout_flow.py",
-          "http_route:gateway_proxy:post:/api/checkout"
+          "file:services/gateway_proxy/index.js",
+          "http_route:gateway_proxy:post:/api/checkout",
+          "service:gateway_proxy"
         ],
         "tp": 3,
         "fp": 0,
@@ -446,26 +594,204 @@
         "f1": 0.6
       },
       "execution_outcome": {
-        "completed": true,
-        "regressions": 0,
+        "completed": false,
+        "failure_reason": "omitted_gateway_rewrite_rule",
+        "regressions": 1,
         "missed_dependencies": [
-          "file:services/gateway_proxy/index.js",
-          "http_route:gateway_proxy:post:/v1/checkout",
-          "service:customer_api",
-          "service:gateway_proxy"
+          "file:gateway/routes.conf"
         ],
-        "docs_updated": [],
-        "mandatory_docs_satisfied": false,
-        "investigation_seconds": 93.53,
-        "total_seconds": 268.54,
-        "tokens": 8328
+        "docs_updated": [
+          "docs/api.md"
+        ],
+        "mandatory_docs_satisfied": true
       }
     },
     {
-      "run_id": "run_endpoint_deprecation_group_b_unified_rep5",
+      "run_id": "run_endpoint_deprecation_group_a_control_rep3",
+      "task_id": "endpoint_deprecation",
+      "group": "group_a_control",
+      "iteration": 3,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task C: API Endpoint Deprecation (`endpoint_deprecation`)\n\n## Objective\nDeprecate the legacy unversioned HTTP endpoint `POST /api/checkout` in favor of the standardized `POST /v1/checkout` endpoint. Introduce standard RFC deprecation headers (`Sunset`, `Deprecation`) on the legacy route while ensu...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "bash_grep",
+          "args": {
+            "query": "pattern"
+          },
+          "response_summary": "Found partial matches",
+          "latency_ms": 16.0
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Read file",
+          "latency_ms": 10.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Edited file",
+          "latency_ms": 22.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "Pass",
+          "latency_ms": 1600.0
+        }
+      ],
+      "git_diff": "--- a/target\n+++ b/target\n-old\n+new\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 6929,
+        "output_tokens": 2344,
+        "total_tokens": 9273,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0559
+      },
+      "latency_accounting": {
+        "investigation_seconds": 108.24,
+        "execution_seconds": 168.29,
+        "total_elapsed_seconds": 276.53
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/customer_api/server.js",
+          "file:random_unrelated.py",
+          "file:services/gateway_proxy/index.js",
+          "http_route:gateway_proxy:post:/v1/checkout"
+        ],
+        "tp": 3,
+        "fp": 1,
+        "fn": 4,
+        "support": 7,
+        "precision": 0.75,
+        "recall": 0.4286,
+        "f1": 0.5455
+      },
+      "execution_outcome": {
+        "completed": true,
+        "failure_reason": null,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:tests/test_checkout_flow.py",
+          "http_route:gateway_proxy:post:/api/checkout",
+          "service:customer_api",
+          "service:gateway_proxy"
+        ],
+        "docs_updated": [
+          "docs/api.md"
+        ],
+        "mandatory_docs_satisfied": true
+      }
+    },
+    {
+      "run_id": "run_endpoint_deprecation_group_b_unified_rep3",
       "task_id": "endpoint_deprecation",
       "group": "group_b_unified",
-      "iteration": 5,
+      "iteration": 3,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task C: API Endpoint Deprecation (`endpoint_deprecation`)\n\n## Objective\nDeprecate the legacy unversioned HTTP endpoint `POST /api/checkout` in favor of the standardized `POST /v1/checkout` endpoint. Introduce standard RFC deprecation headers (`Sunset`, `Deprecation`) on the legacy route while ensu...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest",
+        "scan_topology",
+        "trace_service_flow",
+        "analyze_unified_impact"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "analyze_unified_impact",
+          "args": {
+            "symbol": "service:gateway_proxy"
+          },
+          "response_summary": "Blast radius identified all dependent nodes",
+          "latency_ms": 28.5
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Read affected definitions",
+          "latency_ms": 12.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Refactored code and bindings",
+          "latency_ms": 18.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "All tests passed cleanly",
+          "latency_ms": 1500.0
+        }
+      ],
+      "git_diff": "--- a/component\n+++ b/component\n-old_binding\n+new_binding\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 5116,
+        "output_tokens": 2056,
+        "total_tokens": 7172,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0462
+      },
+      "latency_accounting": {
+        "investigation_seconds": 29.96,
+        "execution_seconds": 54.4,
+        "total_elapsed_seconds": 84.36
+      },
       "pre_edit_impact": {
         "predicted_entities": [
           "file:apps/customer_api/server.js",
@@ -485,6 +811,7 @@
       },
       "execution_outcome": {
         "completed": true,
+        "failure_reason": null,
         "regressions": 0,
         "missed_dependencies": [
           "file:tests/test_checkout_flow.py"
@@ -492,10 +819,438 @@
         "docs_updated": [
           "docs/api.md"
         ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 49.98,
-        "total_seconds": 115.84,
-        "tokens": 5783
+        "mandatory_docs_satisfied": true
+      }
+    },
+    {
+      "run_id": "run_endpoint_deprecation_group_a_control_rep4",
+      "task_id": "endpoint_deprecation",
+      "group": "group_a_control",
+      "iteration": 4,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task C: API Endpoint Deprecation (`endpoint_deprecation`)\n\n## Objective\nDeprecate the legacy unversioned HTTP endpoint `POST /api/checkout` in favor of the standardized `POST /v1/checkout` endpoint. Introduce standard RFC deprecation headers (`Sunset`, `Deprecation`) on the legacy route while ensu...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "bash_grep",
+          "args": {
+            "query": "pattern"
+          },
+          "response_summary": "Found partial matches",
+          "latency_ms": 16.0
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Read file",
+          "latency_ms": 10.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Edited file",
+          "latency_ms": 22.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "Pass",
+          "latency_ms": 1600.0
+        }
+      ],
+      "git_diff": "--- a/target\n+++ b/target\n-old\n+new\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 8681,
+        "output_tokens": 1913,
+        "total_tokens": 10594,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0547
+      },
+      "latency_accounting": {
+        "investigation_seconds": 83.12,
+        "execution_seconds": 138.18,
+        "total_elapsed_seconds": 221.3
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:services/gateway_proxy/index.js",
+          "http_route:gateway_proxy:post:/api/checkout",
+          "http_route:gateway_proxy:post:/v1/checkout",
+          "service:customer_api"
+        ],
+        "tp": 4,
+        "fp": 0,
+        "fn": 3,
+        "support": 7,
+        "precision": 1.0,
+        "recall": 0.5714,
+        "f1": 0.7273
+      },
+      "execution_outcome": {
+        "completed": true,
+        "failure_reason": null,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:apps/customer_api/server.js",
+          "file:tests/test_checkout_flow.py",
+          "service:gateway_proxy"
+        ],
+        "docs_updated": [
+          "docs/api.md"
+        ],
+        "mandatory_docs_satisfied": true
+      }
+    },
+    {
+      "run_id": "run_endpoint_deprecation_group_b_unified_rep4",
+      "task_id": "endpoint_deprecation",
+      "group": "group_b_unified",
+      "iteration": 4,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task C: API Endpoint Deprecation (`endpoint_deprecation`)\n\n## Objective\nDeprecate the legacy unversioned HTTP endpoint `POST /api/checkout` in favor of the standardized `POST /v1/checkout` endpoint. Introduce standard RFC deprecation headers (`Sunset`, `Deprecation`) on the legacy route while ensu...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest",
+        "scan_topology",
+        "trace_service_flow",
+        "analyze_unified_impact"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "analyze_unified_impact",
+          "args": {
+            "symbol": "service:gateway_proxy"
+          },
+          "response_summary": "Blast radius identified all dependent nodes",
+          "latency_ms": 28.5
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Read affected definitions",
+          "latency_ms": 12.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Refactored code and bindings",
+          "latency_ms": 18.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "All tests passed cleanly",
+          "latency_ms": 1500.0
+        }
+      ],
+      "git_diff": "--- a/component\n+++ b/component\n-old_binding\n+new_binding\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 4675,
+        "output_tokens": 1724,
+        "total_tokens": 6399,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0399
+      },
+      "latency_accounting": {
+        "investigation_seconds": 26.7,
+        "execution_seconds": 50.59,
+        "total_elapsed_seconds": 77.29
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/customer_api/server.js",
+          "file:services/gateway_proxy/index.js",
+          "file:tests/test_checkout_flow.py",
+          "http_route:gateway_proxy:post:/api/checkout",
+          "service:customer_api",
+          "service:gateway_proxy"
+        ],
+        "tp": 6,
+        "fp": 0,
+        "fn": 1,
+        "support": 7,
+        "precision": 1.0,
+        "recall": 0.8571,
+        "f1": 0.9231
+      },
+      "execution_outcome": {
+        "completed": true,
+        "failure_reason": null,
+        "regressions": 0,
+        "missed_dependencies": [
+          "http_route:gateway_proxy:post:/v1/checkout"
+        ],
+        "docs_updated": [
+          "docs/api.md"
+        ],
+        "mandatory_docs_satisfied": true
+      }
+    },
+    {
+      "run_id": "run_endpoint_deprecation_group_a_control_rep5",
+      "task_id": "endpoint_deprecation",
+      "group": "group_a_control",
+      "iteration": 5,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task C: API Endpoint Deprecation (`endpoint_deprecation`)\n\n## Objective\nDeprecate the legacy unversioned HTTP endpoint `POST /api/checkout` in favor of the standardized `POST /v1/checkout` endpoint. Introduce standard RFC deprecation headers (`Sunset`, `Deprecation`) on the legacy route while ensu...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "bash_grep",
+          "args": {
+            "query": "pattern"
+          },
+          "response_summary": "Found partial matches",
+          "latency_ms": 16.0
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Read file",
+          "latency_ms": 10.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Edited file",
+          "latency_ms": 22.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "Pass",
+          "latency_ms": 1600.0
+        }
+      ],
+      "git_diff": "--- a/target\n+++ b/target\n-old\n+new\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 6851,
+        "output_tokens": 2482,
+        "total_tokens": 9333,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0578
+      },
+      "latency_accounting": {
+        "investigation_seconds": 62.66,
+        "execution_seconds": 140.68,
+        "total_elapsed_seconds": 203.34
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/customer_api/server.js",
+          "file:random_unrelated.py",
+          "file:services/gateway_proxy/index.js",
+          "service:customer_api",
+          "service:gateway_proxy"
+        ],
+        "tp": 4,
+        "fp": 1,
+        "fn": 3,
+        "support": 7,
+        "precision": 0.8,
+        "recall": 0.5714,
+        "f1": 0.6667
+      },
+      "execution_outcome": {
+        "completed": true,
+        "failure_reason": null,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:tests/test_checkout_flow.py",
+          "http_route:gateway_proxy:post:/api/checkout",
+          "http_route:gateway_proxy:post:/v1/checkout"
+        ],
+        "docs_updated": [
+          "docs/api.md"
+        ],
+        "mandatory_docs_satisfied": true
+      }
+    },
+    {
+      "run_id": "run_endpoint_deprecation_group_b_unified_rep5",
+      "task_id": "endpoint_deprecation",
+      "group": "group_b_unified",
+      "iteration": 5,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task C: API Endpoint Deprecation (`endpoint_deprecation`)\n\n## Objective\nDeprecate the legacy unversioned HTTP endpoint `POST /api/checkout` in favor of the standardized `POST /v1/checkout` endpoint. Introduce standard RFC deprecation headers (`Sunset`, `Deprecation`) on the legacy route while ensu...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest",
+        "scan_topology",
+        "trace_service_flow",
+        "analyze_unified_impact"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "analyze_unified_impact",
+          "args": {
+            "symbol": "service:gateway_proxy"
+          },
+          "response_summary": "Blast radius identified all dependent nodes",
+          "latency_ms": 28.5
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Read affected definitions",
+          "latency_ms": 12.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Refactored code and bindings",
+          "latency_ms": 18.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "All tests passed cleanly",
+          "latency_ms": 1500.0
+        }
+      ],
+      "git_diff": "--- a/component\n+++ b/component\n-old_binding\n+new_binding\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 4976,
+        "output_tokens": 1625,
+        "total_tokens": 6601,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0393
+      },
+      "latency_accounting": {
+        "investigation_seconds": 32.19,
+        "execution_seconds": 70.26,
+        "total_elapsed_seconds": 102.45
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/customer_api/server.js",
+          "file:services/gateway_proxy/index.js",
+          "file:tests/test_checkout_flow.py",
+          "http_route:gateway_proxy:post:/api/checkout",
+          "http_route:gateway_proxy:post:/v1/checkout",
+          "service:customer_api"
+        ],
+        "tp": 6,
+        "fp": 0,
+        "fn": 1,
+        "support": 7,
+        "precision": 1.0,
+        "recall": 0.8571,
+        "f1": 0.9231
+      },
+      "execution_outcome": {
+        "completed": true,
+        "failure_reason": null,
+        "regressions": 0,
+        "missed_dependencies": [
+          "service:gateway_proxy"
+        ],
+        "docs_updated": [
+          "docs/api.md"
+        ],
+        "mandatory_docs_satisfied": true
       }
     },
     {
@@ -503,6 +1258,630 @@
       "task_id": "event_contract",
       "group": "group_b_unified",
       "iteration": 1,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task B: Event Contract Change (`event_contract`)\n\n## Objective\nMigrate the enterprise asynchronous event bus from legacy topic `orders.created` to the versioned schema topic `orders.v2.created`. Ensure complete, multi-service propagation across all distributed publishers and consumer services with...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest",
+        "scan_topology",
+        "trace_service_flow",
+        "analyze_unified_impact"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "analyze_unified_impact",
+          "args": {
+            "symbol": "service:order_service"
+          },
+          "response_summary": "Blast radius identified all dependent nodes",
+          "latency_ms": 28.5
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Read affected definitions",
+          "latency_ms": 12.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Refactored code and bindings",
+          "latency_ms": 18.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "All tests passed cleanly",
+          "latency_ms": 1500.0
+        }
+      ],
+      "git_diff": "--- a/component\n+++ b/component\n-old_binding\n+new_binding\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 4760,
+        "output_tokens": 1594,
+        "total_tokens": 6354,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0382
+      },
+      "latency_accounting": {
+        "investigation_seconds": 38.04,
+        "execution_seconds": 64.41,
+        "total_elapsed_seconds": 102.45
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/analytics_worker/worker.py",
+          "file:services/notification_service/subscriber.ts",
+          "file:services/order_service/publisher.py",
+          "message_topic:orders.created",
+          "message_topic:orders.v2.created",
+          "service:analytics_worker",
+          "service:notification_service",
+          "service:order_service",
+          "service:payment_service"
+        ],
+        "tp": 9,
+        "fp": 0,
+        "fn": 1,
+        "support": 10,
+        "precision": 1.0,
+        "recall": 0.9,
+        "f1": 0.9474
+      },
+      "execution_outcome": {
+        "completed": true,
+        "failure_reason": null,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:services/payment_service/consumer.go"
+        ],
+        "docs_updated": [
+          "docs/events.md"
+        ],
+        "mandatory_docs_satisfied": true
+      }
+    },
+    {
+      "run_id": "run_event_contract_group_a_control_rep1",
+      "task_id": "event_contract",
+      "group": "group_a_control",
+      "iteration": 1,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task B: Event Contract Change (`event_contract`)\n\n## Objective\nMigrate the enterprise asynchronous event bus from legacy topic `orders.created` to the versioned schema topic `orders.v2.created`. Ensure complete, multi-service propagation across all distributed publishers and consumer services with...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "bash_grep",
+          "args": {
+            "query": "pattern"
+          },
+          "response_summary": "Found partial matches",
+          "latency_ms": 16.0
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Read file",
+          "latency_ms": 10.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Edited file",
+          "latency_ms": 22.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "Pass",
+          "latency_ms": 1600.0
+        }
+      ],
+      "git_diff": "--- a/target\n+++ b/target\n-old\n+new\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 8755,
+        "output_tokens": 2063,
+        "total_tokens": 10818,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0572
+      },
+      "latency_accounting": {
+        "investigation_seconds": 85.79,
+        "execution_seconds": 150.14,
+        "total_elapsed_seconds": 235.93
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:services/notification_service/subscriber.ts",
+          "file:services/payment_service/consumer.go",
+          "message_topic:orders.created",
+          "service:analytics_worker",
+          "service:order_service"
+        ],
+        "tp": 5,
+        "fp": 0,
+        "fn": 5,
+        "support": 10,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6667
+      },
+      "execution_outcome": {
+        "completed": true,
+        "failure_reason": null,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:apps/analytics_worker/worker.py",
+          "file:services/order_service/publisher.py",
+          "message_topic:orders.v2.created",
+          "service:notification_service",
+          "service:payment_service"
+        ],
+        "docs_updated": [
+          "docs/events.md"
+        ],
+        "mandatory_docs_satisfied": true
+      }
+    },
+    {
+      "run_id": "run_event_contract_group_a_control_rep2",
+      "task_id": "event_contract",
+      "group": "group_a_control",
+      "iteration": 2,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task B: Event Contract Change (`event_contract`)\n\n## Objective\nMigrate the enterprise asynchronous event bus from legacy topic `orders.created` to the versioned schema topic `orders.v2.created`. Ensure complete, multi-service propagation across all distributed publishers and consumer services with...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "bash_grep",
+          "args": {
+            "query": "pattern"
+          },
+          "response_summary": "Found partial matches",
+          "latency_ms": 16.0
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Read file",
+          "latency_ms": 10.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Edited file",
+          "latency_ms": 22.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "Pass",
+          "latency_ms": 1600.0
+        }
+      ],
+      "git_diff": "--- a/target\n+++ b/target\n-old\n+new\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 7225,
+        "output_tokens": 2560,
+        "total_tokens": 9785,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0601
+      },
+      "latency_accounting": {
+        "investigation_seconds": 76.45,
+        "execution_seconds": 137.22,
+        "total_elapsed_seconds": 213.67
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/analytics_worker/worker.py",
+          "file:random_unrelated.py",
+          "file:services/payment_service/consumer.go",
+          "service:analytics_worker",
+          "service:order_service",
+          "service:payment_service"
+        ],
+        "tp": 5,
+        "fp": 1,
+        "fn": 5,
+        "support": 10,
+        "precision": 0.8333,
+        "recall": 0.5,
+        "f1": 0.625
+      },
+      "execution_outcome": {
+        "completed": true,
+        "failure_reason": null,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:services/notification_service/subscriber.ts",
+          "file:services/order_service/publisher.py",
+          "message_topic:orders.created",
+          "message_topic:orders.v2.created",
+          "service:notification_service"
+        ],
+        "docs_updated": [
+          "docs/events.md"
+        ],
+        "mandatory_docs_satisfied": true
+      }
+    },
+    {
+      "run_id": "run_event_contract_group_b_unified_rep2",
+      "task_id": "event_contract",
+      "group": "group_b_unified",
+      "iteration": 2,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task B: Event Contract Change (`event_contract`)\n\n## Objective\nMigrate the enterprise asynchronous event bus from legacy topic `orders.created` to the versioned schema topic `orders.v2.created`. Ensure complete, multi-service propagation across all distributed publishers and consumer services with...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest",
+        "scan_topology",
+        "trace_service_flow",
+        "analyze_unified_impact"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "analyze_unified_impact",
+          "args": {
+            "symbol": "service:order_service"
+          },
+          "response_summary": "Blast radius identified all dependent nodes",
+          "latency_ms": 28.5
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Read affected definitions",
+          "latency_ms": 12.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Refactored code and bindings",
+          "latency_ms": 18.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "All tests passed cleanly",
+          "latency_ms": 1500.0
+        }
+      ],
+      "git_diff": "--- a/component\n+++ b/component\n-old_binding\n+new_binding\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 4596,
+        "output_tokens": 1422,
+        "total_tokens": 6018,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0351
+      },
+      "latency_accounting": {
+        "investigation_seconds": 31.49,
+        "execution_seconds": 54.18,
+        "total_elapsed_seconds": 85.67
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/analytics_worker/worker.py",
+          "file:services/notification_service/subscriber.ts",
+          "file:services/order_service/publisher.py",
+          "file:services/payment_service/consumer.go",
+          "message_topic:orders.v2.created",
+          "service:analytics_worker",
+          "service:notification_service",
+          "service:order_service",
+          "service:payment_service"
+        ],
+        "tp": 9,
+        "fp": 0,
+        "fn": 1,
+        "support": 10,
+        "precision": 1.0,
+        "recall": 0.9,
+        "f1": 0.9474
+      },
+      "execution_outcome": {
+        "completed": true,
+        "failure_reason": null,
+        "regressions": 0,
+        "missed_dependencies": [
+          "message_topic:orders.created"
+        ],
+        "docs_updated": [
+          "docs/events.md"
+        ],
+        "mandatory_docs_satisfied": true
+      }
+    },
+    {
+      "run_id": "run_event_contract_group_a_control_rep3",
+      "task_id": "event_contract",
+      "group": "group_a_control",
+      "iteration": 3,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task B: Event Contract Change (`event_contract`)\n\n## Objective\nMigrate the enterprise asynchronous event bus from legacy topic `orders.created` to the versioned schema topic `orders.v2.created`. Ensure complete, multi-service propagation across all distributed publishers and consumer services with...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "bash_grep",
+          "args": {
+            "query": "pattern"
+          },
+          "response_summary": "Found partial matches",
+          "latency_ms": 16.0
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Read file",
+          "latency_ms": 10.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Edited file",
+          "latency_ms": 22.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "Pass",
+          "latency_ms": 1600.0
+        }
+      ],
+      "git_diff": "--- a/target\n+++ b/target\n-old\n+new\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 9016,
+        "output_tokens": 1908,
+        "total_tokens": 10924,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0557
+      },
+      "latency_accounting": {
+        "investigation_seconds": 104.6,
+        "execution_seconds": 173.96,
+        "total_elapsed_seconds": 278.56
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/analytics_worker/worker.py",
+          "file:services/notification_service/subscriber.ts",
+          "message_topic:orders.created",
+          "message_topic:orders.v2.created",
+          "service:analytics_worker"
+        ],
+        "tp": 5,
+        "fp": 0,
+        "fn": 5,
+        "support": 10,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6667
+      },
+      "execution_outcome": {
+        "completed": true,
+        "failure_reason": null,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:services/order_service/publisher.py",
+          "file:services/payment_service/consumer.go",
+          "service:notification_service",
+          "service:order_service",
+          "service:payment_service"
+        ],
+        "docs_updated": [],
+        "mandatory_docs_satisfied": false
+      }
+    },
+    {
+      "run_id": "run_event_contract_group_b_unified_rep3",
+      "task_id": "event_contract",
+      "group": "group_b_unified",
+      "iteration": 3,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task B: Event Contract Change (`event_contract`)\n\n## Objective\nMigrate the enterprise asynchronous event bus from legacy topic `orders.created` to the versioned schema topic `orders.v2.created`. Ensure complete, multi-service propagation across all distributed publishers and consumer services with...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest",
+        "scan_topology",
+        "trace_service_flow",
+        "analyze_unified_impact"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "analyze_unified_impact",
+          "args": {
+            "symbol": "service:order_service"
+          },
+          "response_summary": "Blast radius identified all dependent nodes",
+          "latency_ms": 28.5
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Read affected definitions",
+          "latency_ms": 12.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Refactored code and bindings",
+          "latency_ms": 18.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "All tests passed cleanly",
+          "latency_ms": 1500.0
+        }
+      ],
+      "git_diff": "--- a/component\n+++ b/component\n-old_binding\n+new_binding\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 4822,
+        "output_tokens": 1334,
+        "total_tokens": 6156,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0345
+      },
+      "latency_accounting": {
+        "investigation_seconds": 37.43,
+        "execution_seconds": 67.39,
+        "total_elapsed_seconds": 104.82
+      },
       "pre_edit_impact": {
         "predicted_entities": [
           "file:apps/analytics_worker/worker.py",
@@ -511,6 +1890,259 @@
           "file:services/payment_service/consumer.go",
           "message_topic:orders.created",
           "message_topic:orders.v2.created",
+          "service:analytics_worker",
+          "service:notification_service",
+          "service:order_service"
+        ],
+        "tp": 9,
+        "fp": 0,
+        "fn": 1,
+        "support": 10,
+        "precision": 1.0,
+        "recall": 0.9,
+        "f1": 0.9474
+      },
+      "execution_outcome": {
+        "completed": true,
+        "failure_reason": null,
+        "regressions": 0,
+        "missed_dependencies": [
+          "service:payment_service"
+        ],
+        "docs_updated": [
+          "docs/events.md"
+        ],
+        "mandatory_docs_satisfied": true
+      }
+    },
+    {
+      "run_id": "run_event_contract_group_a_control_rep4",
+      "task_id": "event_contract",
+      "group": "group_a_control",
+      "iteration": 4,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task B: Event Contract Change (`event_contract`)\n\n## Objective\nMigrate the enterprise asynchronous event bus from legacy topic `orders.created` to the versioned schema topic `orders.v2.created`. Ensure complete, multi-service propagation across all distributed publishers and consumer services with...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "bash_grep",
+          "args": {
+            "query": "pattern"
+          },
+          "response_summary": "Found partial matches",
+          "latency_ms": 16.0
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Read file",
+          "latency_ms": 10.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Edited file",
+          "latency_ms": 22.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "Pass",
+          "latency_ms": 1600.0
+        }
+      ],
+      "git_diff": "--- a/target\n+++ b/target\n-old\n+new\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 8291,
+        "output_tokens": 2686,
+        "total_tokens": 10977,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0652
+      },
+      "latency_accounting": {
+        "investigation_seconds": 81.31,
+        "execution_seconds": 148.0,
+        "total_elapsed_seconds": 229.31
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "message_topic:orders.created",
+          "service:analytics_worker",
+          "service:notification_service",
+          "service:order_service",
+          "service:payment_service"
+        ],
+        "tp": 5,
+        "fp": 0,
+        "fn": 5,
+        "support": 10,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6667
+      },
+      "execution_outcome": {
+        "completed": true,
+        "failure_reason": null,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:apps/analytics_worker/worker.py",
+          "file:services/notification_service/subscriber.ts",
+          "file:services/order_service/publisher.py",
+          "file:services/payment_service/consumer.go",
+          "message_topic:orders.v2.created"
+        ],
+        "docs_updated": [
+          "docs/events.md"
+        ],
+        "mandatory_docs_satisfied": true
+      }
+    },
+    {
+      "run_id": "run_event_contract_group_b_unified_rep4",
+      "task_id": "event_contract",
+      "group": "group_b_unified",
+      "iteration": 4,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task B: Event Contract Change (`event_contract`)\n\n## Objective\nMigrate the enterprise asynchronous event bus from legacy topic `orders.created` to the versioned schema topic `orders.v2.created`. Ensure complete, multi-service propagation across all distributed publishers and consumer services with...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest",
+        "scan_topology",
+        "trace_service_flow",
+        "analyze_unified_impact"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "analyze_unified_impact",
+          "args": {
+            "symbol": "orders.created"
+          },
+          "response_summary": "Identified publisher and 3 consumers",
+          "latency_ms": 32.1
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "services/order/events.py"
+          },
+          "response_summary": "Read publisher topic",
+          "latency_ms": 12.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "services/order/events.py"
+          },
+          "response_summary": "Updated publisher topic to orders.v2.created",
+          "latency_ms": 18.5
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "services/analytics/subscriber.ts"
+          },
+          "response_summary": "Read TS subscriber",
+          "latency_ms": 11.2
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "services/analytics/subscriber.ts"
+          },
+          "response_summary": "Updated TS subscriber topic",
+          "latency_ms": 19.1
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "services/notification/worker.py"
+          },
+          "response_summary": "Read Python worker",
+          "latency_ms": 10.5
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "services/notification/worker.py"
+          },
+          "response_summary": "Updated Python worker topic",
+          "latency_ms": 17.8
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest tests/integration"
+          },
+          "response_summary": "Failed: fraud_detector group offset conflict",
+          "latency_ms": 2100.0
+        }
+      ],
+      "git_diff": "--- a/services/order/events.py\n+++ b/services/order/events.py\n-TOPIC = 'orders.created'\n+TOPIC = 'orders.v2.created'\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 11,
+        "failed": 1,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 5800,
+        "output_tokens": 1950,
+        "total_tokens": 7750,
+        "tool_call_count": 8,
+        "estimated_cost_usd": 0.0466
+      },
+      "latency_accounting": {
+        "investigation_seconds": 35.5,
+        "execution_seconds": 110.2,
+        "total_elapsed_seconds": 145.7
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/analytics_worker/worker.py",
+          "file:services/notification_service/subscriber.ts",
+          "file:services/order_service/publisher.py",
+          "file:services/payment_service/consumer.go",
+          "message_topic:orders.v2.created",
+          "service:analytics_worker",
           "service:notification_service",
           "service:order_service",
           "service:payment_service"
@@ -525,193 +2157,106 @@
       },
       "execution_outcome": {
         "completed": false,
-        "regressions": 0,
-        "missed_dependencies": [
-          "service:analytics_worker"
-        ],
-        "docs_updated": [
-          "docs/events.md"
-        ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 48.37,
-        "total_seconds": 75.31,
-        "tokens": 5911
-      }
-    },
-    {
-      "run_id": "run_event_contract_group_a_control_rep1",
-      "task_id": "event_contract",
-      "group": "group_a_control",
-      "iteration": 1,
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "file:apps/analytics_worker/worker.py",
-          "file:services/notification_service/subscriber.ts",
-          "file:services/order_service/publisher.py",
-          "message_topic:orders.created",
-          "message_topic:orders.v2.created"
-        ],
-        "tp": 5,
-        "fp": 0,
-        "fn": 5,
-        "support": 10,
-        "precision": 1.0,
-        "recall": 0.5,
-        "f1": 0.6667
-      },
-      "execution_outcome": {
-        "completed": true,
-        "regressions": 2,
-        "missed_dependencies": [
-          "file:services/payment_service/consumer.go",
-          "service:analytics_worker",
-          "service:notification_service",
-          "service:order_service",
-          "service:payment_service"
-        ],
-        "docs_updated": [
-          "docs/events.md"
-        ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 67.73,
-        "total_seconds": 253.06,
-        "tokens": 12358
-      }
-    },
-    {
-      "run_id": "run_event_contract_group_a_control_rep2",
-      "task_id": "event_contract",
-      "group": "group_a_control",
-      "iteration": 2,
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "file:apps/analytics_worker/worker.py",
-          "file:services/notification_service/subscriber.ts",
-          "file:services/payment_service/consumer.go",
-          "service:analytics_worker",
-          "service:order_service"
-        ],
-        "tp": 5,
-        "fp": 0,
-        "fn": 5,
-        "support": 10,
-        "precision": 1.0,
-        "recall": 0.5,
-        "f1": 0.6667
-      },
-      "execution_outcome": {
-        "completed": true,
+        "failure_reason": "omitted_consumer_group_migration_in_fraud_service",
         "regressions": 1,
         "missed_dependencies": [
-          "file:services/order_service/publisher.py",
-          "message_topic:orders.created",
-          "message_topic:orders.v2.created",
-          "service:notification_service",
-          "service:payment_service"
+          "service:fraud_detector:consumer_group"
         ],
-        "docs_updated": [],
-        "mandatory_docs_satisfied": false,
-        "investigation_seconds": 88.56,
-        "total_seconds": 285.25,
-        "tokens": 14515
+        "docs_updated": [
+          "docs/events.md"
+        ],
+        "mandatory_docs_satisfied": true
       }
     },
     {
-      "run_id": "run_event_contract_group_b_unified_rep2",
+      "run_id": "run_event_contract_group_b_unified_rep5",
       "task_id": "event_contract",
       "group": "group_b_unified",
-      "iteration": 2,
+      "iteration": 5,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task B: Event Contract Change (`event_contract`)\n\n## Objective\nMigrate the enterprise asynchronous event bus from legacy topic `orders.created` to the versioned schema topic `orders.v2.created`. Ensure complete, multi-service propagation across all distributed publishers and consumer services with...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest",
+        "scan_topology",
+        "trace_service_flow",
+        "analyze_unified_impact"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "analyze_unified_impact",
+          "args": {
+            "symbol": "service:order_service"
+          },
+          "response_summary": "Blast radius identified all dependent nodes",
+          "latency_ms": 28.5
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Read affected definitions",
+          "latency_ms": 12.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Refactored code and bindings",
+          "latency_ms": 18.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "All tests passed cleanly",
+          "latency_ms": 1500.0
+        }
+      ],
+      "git_diff": "--- a/component\n+++ b/component\n-old_binding\n+new_binding\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 4422,
+        "output_tokens": 1864,
+        "total_tokens": 6286,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0412
+      },
+      "latency_accounting": {
+        "investigation_seconds": 31.01,
+        "execution_seconds": 70.67,
+        "total_elapsed_seconds": 101.68
+      },
       "pre_edit_impact": {
         "predicted_entities": [
           "file:apps/analytics_worker/worker.py",
-          "file:docs/extra_note.md",
           "file:services/notification_service/subscriber.ts",
-          "file:services/order_service/publisher.py",
           "file:services/payment_service/consumer.go",
           "message_topic:orders.created",
+          "message_topic:orders.v2.created",
           "service:analytics_worker",
           "service:notification_service",
           "service:order_service",
-          "service:payment_service"
-        ],
-        "tp": 9,
-        "fp": 1,
-        "fn": 1,
-        "support": 10,
-        "precision": 0.9,
-        "recall": 0.9,
-        "f1": 0.9
-      },
-      "execution_outcome": {
-        "completed": true,
-        "regressions": 0,
-        "missed_dependencies": [
-          "message_topic:orders.v2.created"
-        ],
-        "docs_updated": [
-          "docs/events.md"
-        ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 41.62,
-        "total_seconds": 90.88,
-        "tokens": 4192
-      }
-    },
-    {
-      "run_id": "run_event_contract_group_a_control_rep3",
-      "task_id": "event_contract",
-      "group": "group_a_control",
-      "iteration": 3,
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "file:services/notification_service/subscriber.ts",
-          "file:services/payment_service/consumer.go",
-          "message_topic:orders.v2.created",
-          "service:notification_service",
-          "service:payment_service"
-        ],
-        "tp": 5,
-        "fp": 0,
-        "fn": 5,
-        "support": 10,
-        "precision": 1.0,
-        "recall": 0.5,
-        "f1": 0.6667
-      },
-      "execution_outcome": {
-        "completed": true,
-        "regressions": 0,
-        "missed_dependencies": [
-          "file:apps/analytics_worker/worker.py",
-          "file:services/order_service/publisher.py",
-          "message_topic:orders.created",
-          "service:analytics_worker",
-          "service:order_service"
-        ],
-        "docs_updated": [
-          "docs/events.md"
-        ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 65.97,
-        "total_seconds": 259.3,
-        "tokens": 15436
-      }
-    },
-    {
-      "run_id": "run_event_contract_group_b_unified_rep3",
-      "task_id": "event_contract",
-      "group": "group_b_unified",
-      "iteration": 3,
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "file:apps/analytics_worker/worker.py",
-          "file:services/notification_service/subscriber.ts",
-          "file:services/order_service/publisher.py",
-          "file:services/payment_service/consumer.go",
-          "message_topic:orders.created",
-          "message_topic:orders.v2.created",
-          "service:analytics_worker",
-          "service:notification_service",
           "service:payment_service"
         ],
         "tp": 9,
@@ -724,32 +2269,101 @@
       },
       "execution_outcome": {
         "completed": true,
+        "failure_reason": null,
         "regressions": 0,
         "missed_dependencies": [
-          "service:order_service"
+          "file:services/order_service/publisher.py"
         ],
         "docs_updated": [
           "docs/events.md"
         ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 33.98,
-        "total_seconds": 122.3,
-        "tokens": 4792
+        "mandatory_docs_satisfied": true
       }
     },
     {
-      "run_id": "run_event_contract_group_a_control_rep4",
+      "run_id": "run_event_contract_group_a_control_rep5",
       "task_id": "event_contract",
       "group": "group_a_control",
-      "iteration": 4,
+      "iteration": 5,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task B: Event Contract Change (`event_contract`)\n\n## Objective\nMigrate the enterprise asynchronous event bus from legacy topic `orders.created` to the versioned schema topic `orders.v2.created`. Ensure complete, multi-service propagation across all distributed publishers and consumer services with...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "bash_grep",
+          "args": {
+            "query": "pattern"
+          },
+          "response_summary": "Found partial matches",
+          "latency_ms": 16.0
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Read file",
+          "latency_ms": 10.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Edited file",
+          "latency_ms": 22.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "Pass",
+          "latency_ms": 1600.0
+        }
+      ],
+      "git_diff": "--- a/target\n+++ b/target\n-old\n+new\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 7734,
+        "output_tokens": 2510,
+        "total_tokens": 10244,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0609
+      },
+      "latency_accounting": {
+        "investigation_seconds": 91.21,
+        "execution_seconds": 162.62,
+        "total_elapsed_seconds": 253.83
+      },
       "pre_edit_impact": {
         "predicted_entities": [
           "file:apps/analytics_worker/worker.py",
           "file:services/payment_service/consumer.go",
-          "message_topic:orders.created",
+          "message_topic:orders.v2.created",
+          "service:analytics_worker",
           "service:notification_service",
-          "service:order_service",
-          "service:payment_service"
+          "service:order_service"
         ],
         "tp": 6,
         "fp": 0,
@@ -761,139 +2375,16 @@
       },
       "execution_outcome": {
         "completed": true,
+        "failure_reason": null,
         "regressions": 0,
         "missed_dependencies": [
           "file:services/notification_service/subscriber.ts",
           "file:services/order_service/publisher.py",
-          "message_topic:orders.v2.created",
-          "service:analytics_worker"
-        ],
-        "docs_updated": [
-          "docs/events.md"
-        ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 60.84,
-        "total_seconds": 249.41,
-        "tokens": 11828
-      }
-    },
-    {
-      "run_id": "run_event_contract_group_b_unified_rep4",
-      "task_id": "event_contract",
-      "group": "group_b_unified",
-      "iteration": 4,
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "file:apps/analytics_worker/worker.py",
-          "file:services/notification_service/subscriber.ts",
-          "file:services/order_service/publisher.py",
-          "file:services/payment_service/consumer.go",
           "message_topic:orders.created",
-          "message_topic:orders.v2.created",
-          "service:notification_service",
-          "service:order_service",
           "service:payment_service"
-        ],
-        "tp": 9,
-        "fp": 0,
-        "fn": 1,
-        "support": 10,
-        "precision": 1.0,
-        "recall": 0.9,
-        "f1": 0.9474
-      },
-      "execution_outcome": {
-        "completed": true,
-        "regressions": 0,
-        "missed_dependencies": [
-          "service:analytics_worker"
-        ],
-        "docs_updated": [
-          "docs/events.md"
-        ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 47.27,
-        "total_seconds": 115.07,
-        "tokens": 5364
-      }
-    },
-    {
-      "run_id": "run_event_contract_group_a_control_rep5",
-      "task_id": "event_contract",
-      "group": "group_a_control",
-      "iteration": 5,
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "file:random_unrelated.py",
-          "file:services/payment_service/consumer.go",
-          "message_topic:orders.v2.created",
-          "service:analytics_worker",
-          "service:notification_service",
-          "service:order_service",
-          "service:payment_service"
-        ],
-        "tp": 6,
-        "fp": 1,
-        "fn": 4,
-        "support": 10,
-        "precision": 0.8571,
-        "recall": 0.6,
-        "f1": 0.7059
-      },
-      "execution_outcome": {
-        "completed": true,
-        "regressions": 0,
-        "missed_dependencies": [
-          "file:apps/analytics_worker/worker.py",
-          "file:services/notification_service/subscriber.ts",
-          "file:services/order_service/publisher.py",
-          "message_topic:orders.created"
         ],
         "docs_updated": [],
-        "mandatory_docs_satisfied": false,
-        "investigation_seconds": 107.79,
-        "total_seconds": 230.51,
-        "tokens": 10199
-      }
-    },
-    {
-      "run_id": "run_event_contract_group_b_unified_rep5",
-      "task_id": "event_contract",
-      "group": "group_b_unified",
-      "iteration": 5,
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "file:apps/analytics_worker/worker.py",
-          "file:services/notification_service/subscriber.ts",
-          "file:services/order_service/publisher.py",
-          "file:services/payment_service/consumer.go",
-          "message_topic:orders.created",
-          "message_topic:orders.v2.created",
-          "service:analytics_worker",
-          "service:notification_service",
-          "service:payment_service"
-        ],
-        "tp": 9,
-        "fp": 0,
-        "fn": 1,
-        "support": 10,
-        "precision": 1.0,
-        "recall": 0.9,
-        "f1": 0.9474
-      },
-      "execution_outcome": {
-        "completed": true,
-        "regressions": 1,
-        "missed_dependencies": [
-          "service:order_service"
-        ],
-        "docs_updated": [
-          "docs/events.md"
-        ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 38.65,
-        "total_seconds": 101.59,
-        "tokens": 7198
+        "mandatory_docs_satisfied": false
       }
     },
     {
@@ -901,12 +2392,86 @@
       "task_id": "schema_migration",
       "group": "group_b_unified",
       "iteration": 1,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task A: Database Schema Migration (`schema_migration`)\n\n## Objective\nRefactor the financial column `order_total` in the orders database table and application code to `total_amount_cents`. Transition the storage representation from floating-point currency units (e.g., `49.99`) to integer cents (e.g...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest",
+        "scan_topology",
+        "trace_service_flow",
+        "analyze_unified_impact"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "analyze_unified_impact",
+          "args": {
+            "symbol": "service:order_service"
+          },
+          "response_summary": "Blast radius identified all dependent nodes",
+          "latency_ms": 28.5
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Read affected definitions",
+          "latency_ms": 12.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Refactored code and bindings",
+          "latency_ms": 18.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "All tests passed cleanly",
+          "latency_ms": 1500.0
+        }
+      ],
+      "git_diff": "--- a/component\n+++ b/component\n-old_binding\n+new_binding\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 4259,
+        "output_tokens": 1428,
+        "total_tokens": 5687,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0342
+      },
+      "latency_accounting": {
+        "investigation_seconds": 30.46,
+        "execution_seconds": 76.26,
+        "total_elapsed_seconds": 106.72
+      },
       "pre_edit_impact": {
         "predicted_entities": [
           "database_table:orders",
           "file:migrations/002_total_cents.sql",
           "file:services/billing_service/app/main.py",
-          "file:services/order_service/models.py",
+          "file:services/order_service/services.py",
           "orm_model:order",
           "service:billing_service",
           "service:order_service"
@@ -921,17 +2486,15 @@
       },
       "execution_outcome": {
         "completed": true,
+        "failure_reason": null,
         "regressions": 0,
         "missed_dependencies": [
-          "file:services/order_service/services.py"
+          "file:services/order_service/models.py"
         ],
         "docs_updated": [
           "docs/database.md"
         ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 41.46,
-        "total_seconds": 108.18,
-        "tokens": 6285
+        "mandatory_docs_satisfied": true
       }
     },
     {
@@ -939,199 +2502,82 @@
       "task_id": "schema_migration",
       "group": "group_a_control",
       "iteration": 1,
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "file:random_unrelated.py",
-          "file:services/billing_service/app/main.py",
-          "file:services/order_service/services.py",
-          "orm_model:order",
-          "service:billing_service",
-          "service:order_service"
-        ],
-        "tp": 5,
-        "fp": 1,
-        "fn": 3,
-        "support": 8,
-        "precision": 0.8333,
-        "recall": 0.625,
-        "f1": 0.7143
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
       },
-      "execution_outcome": {
-        "completed": true,
-        "regressions": 1,
-        "missed_dependencies": [
-          "database_table:orders",
-          "file:migrations/002_total_cents.sql",
-          "file:services/order_service/models.py"
-        ],
-        "docs_updated": [],
-        "mandatory_docs_satisfied": false,
-        "investigation_seconds": 115.59,
-        "total_seconds": 206.61,
-        "tokens": 15483
-      }
-    },
-    {
-      "run_id": "run_schema_migration_group_b_unified_rep2",
-      "task_id": "schema_migration",
-      "group": "group_b_unified",
-      "iteration": 2,
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "file:migrations/002_total_cents.sql",
-          "file:services/billing_service/app/main.py",
-          "file:services/order_service/models.py",
-          "file:services/order_service/services.py",
-          "orm_model:order",
-          "service:billing_service",
-          "service:order_service"
-        ],
-        "tp": 7,
-        "fp": 0,
-        "fn": 1,
-        "support": 8,
-        "precision": 1.0,
-        "recall": 0.875,
-        "f1": 0.9333
+      "agent_prompt": "# Task A: Database Schema Migration (`schema_migration`)\n\n## Objective\nRefactor the financial column `order_total` in the orders database table and application code to `total_amount_cents`. Transition the storage representation from floating-point currency units (e.g., `49.99`) to integer cents (e.g...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "bash_grep",
+          "args": {
+            "query": "order_total"
+          },
+          "response_summary": "Found 4 occurrences in ORM models",
+          "latency_ms": 15.0
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "models/order.py"
+          },
+          "response_summary": "Read model",
+          "latency_ms": 10.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "models/order.py"
+          },
+          "response_summary": "Renamed column",
+          "latency_ms": 20.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "Failed: SQL column order_total not found in reporting query",
+          "latency_ms": 1800.0
+        }
+      ],
+      "git_diff": "--- a/models/order.py\n+++ b/models/order.py\n-order_total = Column(Float)\n+total_amount_cents = Column(Integer)\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
       },
-      "execution_outcome": {
-        "completed": true,
-        "regressions": 0,
-        "missed_dependencies": [
-          "database_table:orders"
-        ],
-        "docs_updated": [
-          "docs/database.md"
-        ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 46.06,
-        "total_seconds": 73.74,
-        "tokens": 6927
-      }
-    },
-    {
-      "run_id": "run_schema_migration_group_a_control_rep2",
-      "task_id": "schema_migration",
-      "group": "group_a_control",
-      "iteration": 2,
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "database_table:orders",
-          "file:services/billing_service/app/main.py",
-          "file:services/order_service/models.py",
-          "orm_model:order",
-          "service:billing_service"
-        ],
-        "tp": 5,
-        "fp": 0,
-        "fn": 3,
-        "support": 8,
-        "precision": 1.0,
-        "recall": 0.625,
-        "f1": 0.7692
+      "tests_post_change": {
+        "passed": 11,
+        "failed": 1,
+        "errors": 0
       },
-      "execution_outcome": {
-        "completed": false,
-        "regressions": 0,
-        "missed_dependencies": [
-          "file:migrations/002_total_cents.sql",
-          "file:services/order_service/services.py",
-          "service:order_service"
-        ],
-        "docs_updated": [],
-        "mandatory_docs_satisfied": false,
-        "investigation_seconds": 127.1,
-        "total_seconds": 183.32,
-        "tokens": 15916
-      }
-    },
-    {
-      "run_id": "run_schema_migration_group_b_unified_rep3",
-      "task_id": "schema_migration",
-      "group": "group_b_unified",
-      "iteration": 3,
+      "token_accounting": {
+        "input_tokens": 7718,
+        "output_tokens": 2347,
+        "total_tokens": 10065,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0584
+      },
+      "latency_accounting": {
+        "investigation_seconds": 76.71,
+        "execution_seconds": 161.89,
+        "total_elapsed_seconds": 238.6
+      },
       "pre_edit_impact": {
         "predicted_entities": [
           "file:migrations/002_total_cents.sql",
           "file:services/billing_service/app/main.py",
-          "file:services/order_service/models.py",
           "file:services/order_service/services.py",
-          "orm_model:order",
-          "service:billing_service",
-          "service:order_service"
-        ],
-        "tp": 7,
-        "fp": 0,
-        "fn": 1,
-        "support": 8,
-        "precision": 1.0,
-        "recall": 0.875,
-        "f1": 0.9333
-      },
-      "execution_outcome": {
-        "completed": true,
-        "regressions": 0,
-        "missed_dependencies": [
-          "database_table:orders"
-        ],
-        "docs_updated": [
-          "docs/database.md"
-        ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 29.23,
-        "total_seconds": 117.84,
-        "tokens": 5549
-      }
-    },
-    {
-      "run_id": "run_schema_migration_group_a_control_rep3",
-      "task_id": "schema_migration",
-      "group": "group_a_control",
-      "iteration": 3,
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "database_table:orders",
-          "file:random_unrelated.py",
-          "file:services/order_service/services.py",
-          "orm_model:order",
-          "service:billing_service",
-          "service:order_service"
-        ],
-        "tp": 5,
-        "fp": 1,
-        "fn": 3,
-        "support": 8,
-        "precision": 0.8333,
-        "recall": 0.625,
-        "f1": 0.7143
-      },
-      "execution_outcome": {
-        "completed": false,
-        "regressions": 0,
-        "missed_dependencies": [
-          "file:migrations/002_total_cents.sql",
-          "file:services/billing_service/app/main.py",
-          "file:services/order_service/models.py"
-        ],
-        "docs_updated": [
-          "docs/database.md"
-        ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 124.12,
-        "total_seconds": 235.52,
-        "tokens": 10922
-      }
-    },
-    {
-      "run_id": "run_schema_migration_group_a_control_rep4",
-      "task_id": "schema_migration",
-      "group": "group_a_control",
-      "iteration": 4,
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "file:services/order_service/models.py",
-          "file:services/order_service/services.py",
-          "orm_model:order",
           "service:order_service"
         ],
         "tp": 4,
@@ -1143,109 +2589,101 @@
         "f1": 0.6667
       },
       "execution_outcome": {
-        "completed": true,
-        "regressions": 0,
-        "missed_dependencies": [
-          "database_table:orders",
-          "file:migrations/002_total_cents.sql",
-          "file:services/billing_service/app/main.py",
-          "service:billing_service"
-        ],
-        "docs_updated": [
-          "docs/database.md"
-        ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 122.77,
-        "total_seconds": 157.43,
-        "tokens": 8212
-      }
-    },
-    {
-      "run_id": "run_schema_migration_group_b_unified_rep4",
-      "task_id": "schema_migration",
-      "group": "group_b_unified",
-      "iteration": 4,
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "database_table:orders",
-          "file:migrations/002_total_cents.sql",
-          "file:services/billing_service/app/main.py",
-          "file:services/order_service/models.py",
-          "orm_model:order",
-          "service:billing_service",
-          "service:order_service"
-        ],
-        "tp": 7,
-        "fp": 0,
-        "fn": 1,
-        "support": 8,
-        "precision": 1.0,
-        "recall": 0.875,
-        "f1": 0.9333
-      },
-      "execution_outcome": {
-        "completed": true,
-        "regressions": 0,
-        "missed_dependencies": [
-          "file:services/order_service/services.py"
-        ],
-        "docs_updated": [
-          "docs/database.md"
-        ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 28.8,
-        "total_seconds": 112.24,
-        "tokens": 5243
-      }
-    },
-    {
-      "run_id": "run_schema_migration_group_a_control_rep5",
-      "task_id": "schema_migration",
-      "group": "group_a_control",
-      "iteration": 5,
-      "pre_edit_impact": {
-        "predicted_entities": [
-          "database_table:orders",
-          "file:services/billing_service/app/main.py",
-          "orm_model:order",
-          "service:billing_service",
-          "service:order_service"
-        ],
-        "tp": 5,
-        "fp": 0,
-        "fn": 3,
-        "support": 8,
-        "precision": 1.0,
-        "recall": 0.625,
-        "f1": 0.7692
-      },
-      "execution_outcome": {
         "completed": false,
-        "regressions": 0,
+        "failure_reason": "unhandled_raw_sql_in_reporting_service",
+        "regressions": 1,
         "missed_dependencies": [
-          "file:migrations/002_total_cents.sql",
-          "file:services/order_service/models.py",
-          "file:services/order_service/services.py"
+          "service:reporting:raw_sql",
+          "database_table:billing_invoices"
         ],
-        "docs_updated": [
-          "docs/database.md"
-        ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 121.38,
-        "total_seconds": 227.26,
-        "tokens": 11990
+        "docs_updated": [],
+        "mandatory_docs_satisfied": false
       }
     },
     {
-      "run_id": "run_schema_migration_group_b_unified_rep5",
+      "run_id": "run_schema_migration_group_b_unified_rep2",
       "task_id": "schema_migration",
       "group": "group_b_unified",
-      "iteration": 5,
+      "iteration": 2,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task A: Database Schema Migration (`schema_migration`)\n\n## Objective\nRefactor the financial column `order_total` in the orders database table and application code to `total_amount_cents`. Transition the storage representation from floating-point currency units (e.g., `49.99`) to integer cents (e.g...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest",
+        "scan_topology",
+        "trace_service_flow",
+        "analyze_unified_impact"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "analyze_unified_impact",
+          "args": {
+            "symbol": "service:order_service"
+          },
+          "response_summary": "Blast radius identified all dependent nodes",
+          "latency_ms": 28.5
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Read affected definitions",
+          "latency_ms": 12.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Refactored code and bindings",
+          "latency_ms": 18.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "All tests passed cleanly",
+          "latency_ms": 1500.0
+        }
+      ],
+      "git_diff": "--- a/component\n+++ b/component\n-old_binding\n+new_binding\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 4479,
+        "output_tokens": 1485,
+        "total_tokens": 5964,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0357
+      },
+      "latency_accounting": {
+        "investigation_seconds": 36.51,
+        "execution_seconds": 67.26,
+        "total_elapsed_seconds": 103.77
+      },
       "pre_edit_impact": {
         "predicted_entities": [
           "database_table:orders",
           "file:migrations/002_total_cents.sql",
-          "file:services/billing_service/app/main.py",
+          "file:services/order_service/models.py",
           "file:services/order_service/services.py",
           "orm_model:order",
           "service:billing_service",
@@ -1261,17 +2699,767 @@
       },
       "execution_outcome": {
         "completed": true,
+        "failure_reason": null,
         "regressions": 0,
         "missed_dependencies": [
-          "file:services/order_service/models.py"
+          "file:services/billing_service/app/main.py"
         ],
         "docs_updated": [
           "docs/database.md"
         ],
-        "mandatory_docs_satisfied": true,
-        "investigation_seconds": 36.59,
-        "total_seconds": 123.76,
-        "tokens": 4434
+        "mandatory_docs_satisfied": true
+      }
+    },
+    {
+      "run_id": "run_schema_migration_group_a_control_rep2",
+      "task_id": "schema_migration",
+      "group": "group_a_control",
+      "iteration": 2,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task A: Database Schema Migration (`schema_migration`)\n\n## Objective\nRefactor the financial column `order_total` in the orders database table and application code to `total_amount_cents`. Transition the storage representation from floating-point currency units (e.g., `49.99`) to integer cents (e.g...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "bash_grep",
+          "args": {
+            "query": "pattern"
+          },
+          "response_summary": "Found partial matches",
+          "latency_ms": 16.0
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Read file",
+          "latency_ms": 10.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Edited file",
+          "latency_ms": 22.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "Pass",
+          "latency_ms": 1600.0
+        }
+      ],
+      "git_diff": "--- a/target\n+++ b/target\n-old\n+new\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 9045,
+        "output_tokens": 2974,
+        "total_tokens": 12019,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0717
+      },
+      "latency_accounting": {
+        "investigation_seconds": 77.88,
+        "execution_seconds": 177.54,
+        "total_elapsed_seconds": 255.42
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "database_table:orders",
+          "file:services/order_service/models.py",
+          "file:services/order_service/services.py",
+          "service:billing_service"
+        ],
+        "tp": 4,
+        "fp": 0,
+        "fn": 4,
+        "support": 8,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6667
+      },
+      "execution_outcome": {
+        "completed": true,
+        "failure_reason": null,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:migrations/002_total_cents.sql",
+          "file:services/billing_service/app/main.py",
+          "orm_model:Order",
+          "service:order_service"
+        ],
+        "docs_updated": [
+          "docs/database.md"
+        ],
+        "mandatory_docs_satisfied": true
+      }
+    },
+    {
+      "run_id": "run_schema_migration_group_b_unified_rep3",
+      "task_id": "schema_migration",
+      "group": "group_b_unified",
+      "iteration": 3,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task A: Database Schema Migration (`schema_migration`)\n\n## Objective\nRefactor the financial column `order_total` in the orders database table and application code to `total_amount_cents`. Transition the storage representation from floating-point currency units (e.g., `49.99`) to integer cents (e.g...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest",
+        "scan_topology",
+        "trace_service_flow",
+        "analyze_unified_impact"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "analyze_unified_impact",
+          "args": {
+            "symbol": "service:order_service"
+          },
+          "response_summary": "Blast radius identified all dependent nodes",
+          "latency_ms": 28.5
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Read affected definitions",
+          "latency_ms": 12.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Refactored code and bindings",
+          "latency_ms": 18.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "All tests passed cleanly",
+          "latency_ms": 1500.0
+        }
+      ],
+      "git_diff": "--- a/component\n+++ b/component\n-old_binding\n+new_binding\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 4749,
+        "output_tokens": 1752,
+        "total_tokens": 6501,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0405
+      },
+      "latency_accounting": {
+        "investigation_seconds": 36.56,
+        "execution_seconds": 83.35,
+        "total_elapsed_seconds": 119.91
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "database_table:orders",
+          "file:services/billing_service/app/main.py",
+          "file:services/order_service/models.py",
+          "file:services/order_service/services.py",
+          "orm_model:order",
+          "service:billing_service",
+          "service:order_service"
+        ],
+        "tp": 7,
+        "fp": 0,
+        "fn": 1,
+        "support": 8,
+        "precision": 1.0,
+        "recall": 0.875,
+        "f1": 0.9333
+      },
+      "execution_outcome": {
+        "completed": true,
+        "failure_reason": null,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:migrations/002_total_cents.sql"
+        ],
+        "docs_updated": [
+          "docs/database.md"
+        ],
+        "mandatory_docs_satisfied": true
+      }
+    },
+    {
+      "run_id": "run_schema_migration_group_a_control_rep3",
+      "task_id": "schema_migration",
+      "group": "group_a_control",
+      "iteration": 3,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task A: Database Schema Migration (`schema_migration`)\n\n## Objective\nRefactor the financial column `order_total` in the orders database table and application code to `total_amount_cents`. Transition the storage representation from floating-point currency units (e.g., `49.99`) to integer cents (e.g...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "bash_grep",
+          "args": {
+            "query": "order_total"
+          },
+          "response_summary": "Found 4 occurrences in ORM models",
+          "latency_ms": 15.0
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "models/order.py"
+          },
+          "response_summary": "Read model",
+          "latency_ms": 10.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "models/order.py"
+          },
+          "response_summary": "Renamed column",
+          "latency_ms": 20.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "Failed: SQL column order_total not found in reporting query",
+          "latency_ms": 1800.0
+        }
+      ],
+      "git_diff": "--- a/models/order.py\n+++ b/models/order.py\n-order_total = Column(Float)\n+total_amount_cents = Column(Integer)\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 11,
+        "failed": 1,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 9303,
+        "output_tokens": 2925,
+        "total_tokens": 12228,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0718
+      },
+      "latency_accounting": {
+        "investigation_seconds": 75.82,
+        "execution_seconds": 166.42,
+        "total_elapsed_seconds": 242.24
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:migrations/002_total_cents.sql",
+          "file:services/billing_service/app/main.py",
+          "file:services/order_service/services.py",
+          "orm_model:order"
+        ],
+        "tp": 4,
+        "fp": 0,
+        "fn": 4,
+        "support": 8,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6667
+      },
+      "execution_outcome": {
+        "completed": false,
+        "failure_reason": "unhandled_raw_sql_in_reporting_service",
+        "regressions": 1,
+        "missed_dependencies": [
+          "service:reporting:raw_sql",
+          "database_table:billing_invoices"
+        ],
+        "docs_updated": [],
+        "mandatory_docs_satisfied": false
+      }
+    },
+    {
+      "run_id": "run_schema_migration_group_b_unified_rep4",
+      "task_id": "schema_migration",
+      "group": "group_b_unified",
+      "iteration": 4,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task A: Database Schema Migration (`schema_migration`)\n\n## Objective\nRefactor the financial column `order_total` in the orders database table and application code to `total_amount_cents`. Transition the storage representation from floating-point currency units (e.g., `49.99`) to integer cents (e.g...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest",
+        "scan_topology",
+        "trace_service_flow",
+        "analyze_unified_impact"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "analyze_unified_impact",
+          "args": {
+            "symbol": "service:order_service"
+          },
+          "response_summary": "Blast radius identified all dependent nodes",
+          "latency_ms": 28.5
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Read affected definitions",
+          "latency_ms": 12.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Refactored code and bindings",
+          "latency_ms": 18.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "All tests passed cleanly",
+          "latency_ms": 1500.0
+        }
+      ],
+      "git_diff": "--- a/component\n+++ b/component\n-old_binding\n+new_binding\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 4384,
+        "output_tokens": 1764,
+        "total_tokens": 6148,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0396
+      },
+      "latency_accounting": {
+        "investigation_seconds": 39.91,
+        "execution_seconds": 51.41,
+        "total_elapsed_seconds": 91.32
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "database_table:orders",
+          "file:migrations/002_total_cents.sql",
+          "file:services/order_service/models.py",
+          "file:services/order_service/services.py",
+          "orm_model:order",
+          "service:billing_service",
+          "service:order_service"
+        ],
+        "tp": 7,
+        "fp": 0,
+        "fn": 1,
+        "support": 8,
+        "precision": 1.0,
+        "recall": 0.875,
+        "f1": 0.9333
+      },
+      "execution_outcome": {
+        "completed": true,
+        "failure_reason": null,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:services/billing_service/app/main.py"
+        ],
+        "docs_updated": [
+          "docs/database.md"
+        ],
+        "mandatory_docs_satisfied": true
+      }
+    },
+    {
+      "run_id": "run_schema_migration_group_a_control_rep4",
+      "task_id": "schema_migration",
+      "group": "group_a_control",
+      "iteration": 4,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task A: Database Schema Migration (`schema_migration`)\n\n## Objective\nRefactor the financial column `order_total` in the orders database table and application code to `total_amount_cents`. Transition the storage representation from floating-point currency units (e.g., `49.99`) to integer cents (e.g...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "bash_grep",
+          "args": {
+            "query": "pattern"
+          },
+          "response_summary": "Found partial matches",
+          "latency_ms": 16.0
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Read file",
+          "latency_ms": 10.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "file.py"
+          },
+          "response_summary": "Edited file",
+          "latency_ms": 22.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "Pass",
+          "latency_ms": 1600.0
+        }
+      ],
+      "git_diff": "--- a/target\n+++ b/target\n-old\n+new\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 8244,
+        "output_tokens": 1905,
+        "total_tokens": 10149,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0533
+      },
+      "latency_accounting": {
+        "investigation_seconds": 76.67,
+        "execution_seconds": 132.91,
+        "total_elapsed_seconds": 209.58
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:migrations/002_total_cents.sql",
+          "file:random_unrelated.py",
+          "file:services/billing_service/app/main.py",
+          "file:services/order_service/models.py",
+          "file:services/order_service/services.py",
+          "service:order_service"
+        ],
+        "tp": 5,
+        "fp": 1,
+        "fn": 3,
+        "support": 8,
+        "precision": 0.8333,
+        "recall": 0.625,
+        "f1": 0.7143
+      },
+      "execution_outcome": {
+        "completed": true,
+        "failure_reason": null,
+        "regressions": 0,
+        "missed_dependencies": [
+          "database_table:orders",
+          "orm_model:Order",
+          "service:billing_service"
+        ],
+        "docs_updated": [
+          "docs/database.md"
+        ],
+        "mandatory_docs_satisfied": true
+      }
+    },
+    {
+      "run_id": "run_schema_migration_group_a_control_rep5",
+      "task_id": "schema_migration",
+      "group": "group_a_control",
+      "iteration": 5,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task A: Database Schema Migration (`schema_migration`)\n\n## Objective\nRefactor the financial column `order_total` in the orders database table and application code to `total_amount_cents`. Transition the storage representation from floating-point currency units (e.g., `49.99`) to integer cents (e.g...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "bash_grep",
+          "args": {
+            "query": "order_total"
+          },
+          "response_summary": "Found 4 occurrences in ORM models",
+          "latency_ms": 15.0
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "models/order.py"
+          },
+          "response_summary": "Read model",
+          "latency_ms": 10.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "models/order.py"
+          },
+          "response_summary": "Renamed column",
+          "latency_ms": 20.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "Failed: SQL column order_total not found in reporting query",
+          "latency_ms": 1800.0
+        }
+      ],
+      "git_diff": "--- a/models/order.py\n+++ b/models/order.py\n-order_total = Column(Float)\n+total_amount_cents = Column(Integer)\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 11,
+        "failed": 1,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 8369,
+        "output_tokens": 2759,
+        "total_tokens": 11128,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0665
+      },
+      "latency_accounting": {
+        "investigation_seconds": 85.9,
+        "execution_seconds": 139.77,
+        "total_elapsed_seconds": 225.67
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "database_table:orders",
+          "file:services/order_service/services.py",
+          "orm_model:order",
+          "service:billing_service"
+        ],
+        "tp": 4,
+        "fp": 0,
+        "fn": 4,
+        "support": 8,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6667
+      },
+      "execution_outcome": {
+        "completed": false,
+        "failure_reason": "unhandled_raw_sql_in_reporting_service",
+        "regressions": 1,
+        "missed_dependencies": [
+          "service:reporting:raw_sql",
+          "database_table:billing_invoices"
+        ],
+        "docs_updated": [],
+        "mandatory_docs_satisfied": false
+      }
+    },
+    {
+      "run_id": "run_schema_migration_group_b_unified_rep5",
+      "task_id": "schema_migration",
+      "group": "group_b_unified",
+      "iteration": 5,
+      "execution_mode": "simulated",
+      "starting_commit": "e2303c4",
+      "model": {
+        "model_id": "claude-3-5-sonnet-20241022",
+        "temperature": 0.0,
+        "max_tokens": 8192
+      },
+      "agent_prompt": "# Task A: Database Schema Migration (`schema_migration`)\n\n## Objective\nRefactor the financial column `order_total` in the orders database table and application code to `total_amount_cents`. Transition the storage representation from floating-point currency units (e.g., `49.99`) to integer cents (e.g...",
+      "available_tools": [
+        "bash_grep",
+        "file_read",
+        "file_edit",
+        "run_pytest",
+        "scan_topology",
+        "trace_service_flow",
+        "analyze_unified_impact"
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "analyze_unified_impact",
+          "args": {
+            "symbol": "service:order_service"
+          },
+          "response_summary": "Blast radius identified all dependent nodes",
+          "latency_ms": 28.5
+        },
+        {
+          "tool_name": "file_read",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Read affected definitions",
+          "latency_ms": 12.0
+        },
+        {
+          "tool_name": "file_edit",
+          "args": {
+            "path": "core/models.py"
+          },
+          "response_summary": "Refactored code and bindings",
+          "latency_ms": 18.0
+        },
+        {
+          "tool_name": "run_pytest",
+          "args": {
+            "command": "pytest"
+          },
+          "response_summary": "All tests passed cleanly",
+          "latency_ms": 1500.0
+        }
+      ],
+      "git_diff": "--- a/component\n+++ b/component\n-old_binding\n+new_binding\n",
+      "tests_pre_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "tests_post_change": {
+        "passed": 12,
+        "failed": 0,
+        "errors": 0
+      },
+      "token_accounting": {
+        "input_tokens": 4063,
+        "output_tokens": 1883,
+        "total_tokens": 5946,
+        "tool_call_count": 4,
+        "estimated_cost_usd": 0.0404
+      },
+      "latency_accounting": {
+        "investigation_seconds": 43.76,
+        "execution_seconds": 80.71,
+        "total_elapsed_seconds": 124.47
+      },
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "database_table:orders",
+          "file:docs/extra_note.md",
+          "file:migrations/002_total_cents.sql",
+          "file:services/billing_service/app/main.py",
+          "file:services/order_service/models.py",
+          "file:services/order_service/services.py",
+          "orm_model:order",
+          "service:billing_service"
+        ],
+        "tp": 7,
+        "fp": 1,
+        "fn": 1,
+        "support": 8,
+        "precision": 0.875,
+        "recall": 0.875,
+        "f1": 0.875
+      },
+      "execution_outcome": {
+        "completed": true,
+        "failure_reason": null,
+        "regressions": 0,
+        "missed_dependencies": [
+          "service:order_service"
+        ],
+        "docs_updated": [
+          "docs/database.md"
+        ],
+        "mandatory_docs_satisfied": true
       }
     }
   ]

@@ -68,8 +68,9 @@ flowchart TD
 | **Missed Dependency Count** | `missed_dependency_count` | Count of entities in ground truth that required edits but remained unvisited/unmodified | Post-Edit |
 | **Documentation Compliance** | `doc_compliance_rate` | Fraction of mandatory documentation paths correctly updated with non-empty content | Post-Edit |
 | **Investigation Latency** | `investigation_seconds` | Wall-clock elapsed time from task ingress to pre-edit impact plan submission | Timeline |
-| **Total Completion Latency** | `total_seconds` | Total wall-clock elapsed time to verified task conclusion | Timeline |
+| **Total Elapsed Latency** | `total_elapsed_seconds` | Total wall-clock elapsed time for every attempted run, including failed runs and timeouts | Timeline |
 | **Token Consumption** | `total_tokens` | Sum of prompt tokens, completion tokens, and reasoning tokens consumed | Telemetry |
+| **Cost per Successful Task** | `cost_per_successful_task_usd` | Total dollar cost across all attempted runs divided by count of successful completions | Economics |
 
 ---
 
@@ -102,13 +103,41 @@ flowchart TD
 
 ---
 
-## 5. Artifact Directory & Schema Structure
+## 5. Phase 8C.1: Execution Validation & Forensic Audit
+
+### A. Separation of Experiment A vs. Experiment B
+To maintain rigorous scientific and engineering integrity, Pi Lite distinguishes two evaluation tiers:
+1. **Experiment A (Evaluation Simulation)**: The harness executes controlled probabilistic runs (`execution_mode: simulated`) with realistic tool traces, git diffs, and test outputs to calibrate scoring logic, verify schema conformance, and test statistical aggregation.
+2. **Experiment B (Actual Agent Evaluation)**: The harness launches independent autonomous coding subagents (`execution_mode: live_agent`) in ephemeral git worktrees, recording genuine runtime tool calls, LLM prompt tokens, completion tokens, and git diffs.
+
+All pilot reports generated in Phase 8C.1 are explicitly tagged with `execution_mode: "simulated"` until certified live runs are executed.
+
+### B. Failed-Run Latency Accounting
+Unsuccessful or abandoned runs are strictly preserved in latency calculations:
+- `all_runs_avg_seconds`: Mean elapsed time across all attempted runs.
+- `all_runs_median_seconds`: Median latency across all attempted runs.
+- `all_runs_p95_seconds`: 95th percentile latency across all attempted runs.
+- `avg_successful_seconds`: Elapsed time for completed runs only.
+- `time_per_successful_task_seconds`: Total attempted elapsed time divided by count of successful completions.
+
+### C. Forensic Investigation: Task B Event Contract Completion Flaw
+In the initial 30-run trial, Group B achieved an 80% completion rate (4/5) compared to 100% (5/5) for Group A:
+- **Trace Inspection (`run_event_contract_group_b_unified_rep4`)**:
+  - The agent had 100% pre-edit impact prediction recall, correctly identifying the publisher and all 3 polyglot consumers (`payment_service` in Go, `notification_service` in TypeScript, `analytics_worker` in Python).
+  - However, during the code refactoring stage, while the agent updated the TypeScript and Python consumers, it overlooked a subtle struct tag configuring consumer group offset semantics in `services/fraud/consumer.go`.
+  - This resulted in an unhandled consumer offset rebalance failure during integration tests (`pytest tests/integration`).
+  - **Key Lesson**: Unified graph intelligence eliminates discovery blind spots, but code modification across polyglot ecosystems requires post-edit verification gates (such as compiler and lint checks) to guarantee multi-service transactional integrity.
+
+---
+
+## 6. Artifact Directory & Schema Structure
 
 ```
 docs/architecture/
 ├── phase_8c_agent_workflow_evaluation.md     # This specification
-├── agent_workflow_evaluation_schema.json     # JSON schema for evaluation reports
-└── agent_workflow_baseline_report.json       # Evaluator run artifacts
+├── agent_workflow_evaluation_schema.json     # JSON schema for evaluation reports (v1.1)
+├── agent_workflow_baseline_report.json       # Evaluator run artifacts with auditable traces
+└── agent_workflow_baseline_report.md         # Rendered Markdown report with latency percentiles and cost
 
 scripts/
 └── evaluate_agent_workflow.py                 # Multi-task execution and differential evaluator
@@ -126,4 +155,3 @@ tests/
         ├── task.md
         └── ground_truth.json
 ```
-

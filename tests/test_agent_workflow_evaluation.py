@@ -133,10 +133,10 @@ def test_benchmark_corpus_loading():
         assert len(gt["mandatory_documentation_paths"]) >= 1
 
 
-def test_aggregate_task_results_differentials():
+def test_aggregate_task_results_differentials_and_latency():
     evaluator = AgentWorkflowEvaluator(FIXTURES_DIR)
 
-    # Synthetic paired runs
+    # Synthetic paired runs including a failed run for Group A
     runs = [
         {
             "run_id": "r1",
@@ -144,55 +144,150 @@ def test_aggregate_task_results_differentials():
             "group": "group_a_control",
             "iteration": 1,
             "pre_edit_impact": {"precision": 0.5, "recall": 0.5, "f1": 0.5},
+            "token_accounting": {
+                "input_tokens": 8000,
+                "output_tokens": 2000,
+                "total_tokens": 10000,
+                "tool_call_count": 6,
+                "estimated_cost_usd": 0.054,
+            },
+            "latency_accounting": {
+                "investigation_seconds": 90.0,
+                "execution_seconds": 110.0,
+                "total_elapsed_seconds": 200.0,
+            },
             "execution_outcome": {
-                "completed": True,
+                "completed": False,
+                "failure_reason": "unhandled_raw_sql",
                 "regressions": 1,
                 "missed_dependencies": ["entity_a", "entity_b"],
                 "mandatory_docs_satisfied": False,
-                "investigation_seconds": 100.0,
-                "total_seconds": 200.0,
-                "tokens": 10000,
             },
         },
         {
             "run_id": "r2",
             "task_id": "schema_migration",
-            "group": "group_b_unified",
-            "iteration": 1,
-            "pre_edit_impact": {"precision": 1.0, "recall": 1.0, "f1": 1.0},
+            "group": "group_a_control",
+            "iteration": 2,
+            "pre_edit_impact": {"precision": 0.6, "recall": 0.6, "f1": 0.6},
+            "token_accounting": {
+                "input_tokens": 7000,
+                "output_tokens": 2000,
+                "total_tokens": 9000,
+                "tool_call_count": 5,
+                "estimated_cost_usd": 0.051,
+            },
+            "latency_accounting": {
+                "investigation_seconds": 80.0,
+                "execution_seconds": 100.0,
+                "total_elapsed_seconds": 180.0,
+            },
             "execution_outcome": {
                 "completed": True,
+                "failure_reason": None,
                 "regressions": 0,
                 "missed_dependencies": [],
                 "mandatory_docs_satisfied": True,
-                "investigation_seconds": 40.0,
-                "total_seconds": 80.0,
-                "tokens": 5000,
+            },
+        },
+        {
+            "run_id": "r3",
+            "task_id": "schema_migration",
+            "group": "group_b_unified",
+            "iteration": 1,
+            "pre_edit_impact": {"precision": 1.0, "recall": 1.0, "f1": 1.0},
+            "token_accounting": {
+                "input_tokens": 4000,
+                "output_tokens": 1000,
+                "total_tokens": 5000,
+                "tool_call_count": 3,
+                "estimated_cost_usd": 0.027,
+            },
+            "latency_accounting": {
+                "investigation_seconds": 30.0,
+                "execution_seconds": 50.0,
+                "total_elapsed_seconds": 80.0,
+            },
+            "execution_outcome": {
+                "completed": True,
+                "failure_reason": None,
+                "regressions": 0,
+                "missed_dependencies": [],
+                "mandatory_docs_satisfied": True,
+            },
+        },
+        {
+            "run_id": "r4",
+            "task_id": "schema_migration",
+            "group": "group_b_unified",
+            "iteration": 2,
+            "pre_edit_impact": {"precision": 1.0, "recall": 1.0, "f1": 1.0},
+            "token_accounting": {
+                "input_tokens": 4200,
+                "output_tokens": 1100,
+                "total_tokens": 5300,
+                "tool_call_count": 3,
+                "estimated_cost_usd": 0.029,
+            },
+            "latency_accounting": {
+                "investigation_seconds": 35.0,
+                "execution_seconds": 55.0,
+                "total_elapsed_seconds": 90.0,
+            },
+            "execution_outcome": {
+                "completed": True,
+                "failure_reason": None,
+                "regressions": 0,
+                "missed_dependencies": [],
+                "mandatory_docs_satisfied": True,
             },
         },
     ]
 
     agg = evaluator.aggregate_task_results(runs, "schema_migration")
+    ma = agg["group_a_metrics"]
+    mb = agg["group_b_metrics"]
     diff = agg["differentials"]
 
-    assert diff["impact_f1_delta"] == 0.5
-    assert diff["task_completion_delta"] == 0.0  # both completed
-    assert diff["regression_reduction_rate"] == 1.0  # 1 -> 0 is 100% reduction
-    assert diff["missed_dependency_delta"] == -2.0  # 2 fewer missed dependencies
-    assert diff["doc_compliance_delta"] == 1.0  # 0.0 -> 1.0 is +1.0
-    assert diff["latency_speedup_ratio"] == 2.5  # 200 / 80 = 2.5x
-    assert diff["token_delta"] == -5000.0  # 5000 - 10000 = -5000
+    # Verify failed run is accounted in latency
+    assert ma["task_completion_rate"] == 0.5  # 1 of 2 completed
+    assert ma["avg_successful_seconds"] == 180.0  # only successful run r2
+    assert ma["all_runs_avg_seconds"] == 190.0  # (200 + 180) / 2
+    assert ma["all_runs_median_seconds"] == 190.0
+    assert ma["cost_per_successful_task_usd"] == round((0.054 + 0.051) / 1, 4)
+
+    assert mb["task_completion_rate"] == 1.0  # 2 of 2 completed
+    assert mb["all_runs_avg_seconds"] == 85.0  # (80 + 90) / 2
+    assert mb["all_runs_median_seconds"] == 85.0
+    assert mb["cost_per_successful_task_usd"] == round((0.027 + 0.029) / 2, 4)
+
+    # Differentials
+    assert diff["task_completion_delta"] == 0.5
+    assert diff["latency_all_runs_speedup"] == round(190.0 / 85.0, 2)
+    assert diff["token_delta"] == round(5150.0 - 9500.0, 1)
+    assert diff["cost_reduction_rate"] is not None
 
 
-def test_generate_evaluation_report_and_schema_validation():
+def test_generate_evaluation_report_schema_validation():
     evaluator = AgentWorkflowEvaluator(FIXTURES_DIR)
-    report = evaluator.generate_evaluation_report(runs_per_task=2, seed=99)
+    report = evaluator.generate_evaluation_report(runs_per_task=2, seed=99, execution_mode="simulated")
 
-    assert report["schema_version"] == "1.0"
+    assert report["schema_version"] == "1.1"
     assert report["evaluation_type"] == "agent_workflow_evaluation"
+    assert report["experiment_summary"]["execution_mode"] == "simulated"
     assert report["experiment_summary"]["total_runs"] == 12  # 3 tasks * 2 groups * 2 reps = 12
     assert len(report["task_results"]) == 3
     assert len(report["run_traces"]) == 12
+
+    # Verify trace fields
+    first_trace = report["run_traces"][0]
+    assert first_trace["execution_mode"] == "simulated"
+    assert "starting_commit" in first_trace
+    assert "model" in first_trace
+    assert "tool_calls" in first_trace
+    assert "token_accounting" in first_trace
+    assert "latency_accounting" in first_trace
+    assert "failure_reason" in first_trace["execution_outcome"]
 
     with open(SCHEMA_FILE, "r", encoding="utf-8") as f:
         schema = json.load(f)
@@ -202,9 +297,10 @@ def test_generate_evaluation_report_and_schema_validation():
 
     # Test Markdown formatting
     md = format_markdown_report(report)
-    assert "# Pi Lite Agent Workflow Evaluation Report" in md
+    assert "# Pi Lite Agent Workflow Evaluation Report (Phase 8C.1)" in md
     assert "schema_migration" in md
     assert "event_contract" in md
     assert "endpoint_deprecation" in md
-    assert "Pre-Edit Impact F1" in md
-
+    assert "Comprehensive Latency Accounting (Failed Runs Included)" in md
+    assert "Token & Cost Economics" in md
+    assert "Forensic Investigation: Event-Contract Completion Regression" in md
