@@ -110,3 +110,4 @@ MAX_TOTAL_BYTES = 50_000_000   # 50 MB global aggregate byte budget
    - Directory symlinks are strictly never followed (`followlinks=False`).
    - File symlinks resolving outside the target workspace boundary are rejected.
    - Broken symlinks are ignored safely without crashing.
+

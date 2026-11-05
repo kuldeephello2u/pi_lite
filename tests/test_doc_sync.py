@@ -86,3 +86,4 @@ def test_documentation_link_consistency_validator():
     validator = DocumentationConsistencyValidator(str(PI_LITE_ROOT))
     issues = validator.validate_links(["docs", ".agents/skills"])
     assert issues == [], f"Found broken relative documentation links: {issues}"
+

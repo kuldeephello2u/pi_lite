@@ -59,6 +59,7 @@ PI_LITE_DOC_RULES: list[dict[str, Any]] = [
         "docs": [
             ("docs/architecture/universal_topology_engine.md", "Universal Topology Engine Specification", "mandatory", "Core topology engine logic or models changed"),
             ("docs/architecture/topology_engine_ownership.md", "ADR: Topology Engine Ownership", "mandatory", "Architecture decision record alignment"),
+            ("docs/architecture/unified_project_intelligence.md", "ADR: Open-Source Architecture Synthesis", "recommended", "Cross-system architectural alignment"),
             ("docs/microservice_topology.md", "Microservice Topology Guide", "mandatory", "Extraction rules and constraints updated"),
             ("docs/mcp_contracts.md", "MCP Tool Contracts", "recommended", "MCP edge return schemas updated"),
             (".agents/skills/pi-lite-developer/SKILL.md", "Pi Lite Developer Skill", "recommended", "Developer guidance updated"),
