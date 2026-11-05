@@ -26,35 +26,48 @@ def test_compute_metrics_standard():
     assert res["true_positives"] == 8
     assert res["false_positives"] == 2
     assert res["false_negatives"] == 0
+    assert res["support"] == 8
+    assert res["status"] == "evaluated"
 
 
-def test_compute_metrics_zero_result_case():
-    # When neither expected nor discovered, precision, recall, and F1 should be 1.0
-    res = compute_metrics(tp=0, fp=0, fn=0)
-    assert res["precision"] == 1.0
-    assert res["recall"] == 1.0
-    assert res["f1"] == 1.0
+def test_compute_metrics_both_empty():
+    # Both ground truth and predictions empty: zero-support undefined metrics
+    res = compute_metrics(tp=0, fp=0, fn=0, dimension="event_fanout")
+    assert res["support"] == 0
+    assert res["precision"] is None
+    assert res["recall"] is None
+    assert res["f1"] is None
+    assert res["status"] == "not_applicable"
+    assert res["dimension"] == "event_fanout"
 
 
-def test_compute_metrics_false_positives_only():
+def test_compute_metrics_empty_ground_truth():
+    # Empty ground truth (support=0), but predictions were made (pure false positives)
     res = compute_metrics(tp=0, fp=5, fn=0)
+    assert res["support"] == 0
     assert res["precision"] == 0.0
-    assert res["recall"] == 0.0
+    assert res["recall"] is None
     assert res["f1"] == 0.0
+    assert res["status"] == "evaluated"
 
 
-def test_compute_metrics_false_negatives_only():
+def test_compute_metrics_empty_predictions():
+    # Empty predictions, but ground truth items exist (pure false negatives)
     res = compute_metrics(tp=0, fp=0, fn=5)
-    assert res["precision"] == 0.0
+    assert res["support"] == 5
+    assert res["precision"] is None
     assert res["recall"] == 0.0
     assert res["f1"] == 0.0
+    assert res["status"] == "evaluated"
 
 
 def test_compute_metrics_total_miss():
     res = compute_metrics(tp=0, fp=3, fn=2)
+    assert res["support"] == 2
     assert res["precision"] == 0.0
     assert res["recall"] == 0.0
     assert res["f1"] == 0.0
+    assert res["status"] == "evaluated"
 
 
 def test_normalize_route_path_variations():
@@ -101,6 +114,13 @@ async def test_archetype_a_monolith_report_schema_and_diagnostics():
         assert "entity_key" in fn
         assert "expected" in fn
 
+    # Event fanout has zero support in monolith and should be marked not_applicable
+    event_m = report["metrics"]["event_fanout"]
+    assert event_m["status"] == "not_applicable"
+    assert event_m["f1"] is None
+    assert event_m["support"] == 0
+    assert report["metrics"]["database_persistence"]["macro_f1"] == 1.0
+
 
 @pytest.mark.asyncio
 async def test_archetype_b_microservices_report_schema_and_metrics():
@@ -121,6 +141,12 @@ async def test_archetype_b_microservices_report_schema_and_metrics():
     # Service boundaries should find all 3 services
     assert metrics["service_boundaries"]["recall"] == 1.0
     assert metrics["service_boundaries"]["true_positives"] == 3
+
+    # Foreign keys have zero support in microservices and should be marked not_applicable
+    fk_m = metrics["database_persistence"]["foreign_keys"]
+    assert fk_m["status"] == "not_applicable"
+    assert fk_m["f1"] is None
+    assert metrics["database_persistence"]["macro_f1"] == 1.0
 
 
 @pytest.mark.asyncio

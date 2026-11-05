@@ -48,60 +48,71 @@
       "properties": {
         "service_boundaries": {
           "type": "object",
-          "required": ["precision", "recall", "f1", "true_positives", "false_positives", "false_negatives"],
+          "required": ["true_positives", "false_positives", "false_negatives"],
           "properties": {
-            "precision": { "type": "number", "minimum": 0, "maximum": 1 },
-            "recall": { "type": "number", "minimum": 0, "maximum": 1 },
-            "f1": { "type": "number", "minimum": 0, "maximum": 1 },
+            "precision": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "recall": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
             "true_positives": { "type": "integer" },
             "false_positives": { "type": "integer" },
-            "false_negatives": { "type": "integer" }
+            "false_negatives": { "type": "integer" },
+            "support": { "type": "integer" },
+            "status": { "type": "string", "enum": ["evaluated", "not_applicable"] }
           }
         },
         "api_routes": {
           "type": "object",
-          "required": ["precision", "recall", "f1", "true_positives", "false_positives", "false_negatives"],
+          "required": ["true_positives", "false_positives", "false_negatives"],
           "properties": {
-            "precision": { "type": "number", "minimum": 0, "maximum": 1 },
-            "recall": { "type": "number", "minimum": 0, "maximum": 1 },
-            "f1": { "type": "number", "minimum": 0, "maximum": 1 },
+            "precision": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "recall": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
             "true_positives": { "type": "integer" },
             "false_positives": { "type": "integer" },
-            "false_negatives": { "type": "integer" }
+            "false_negatives": { "type": "integer" },
+            "support": { "type": "integer" },
+            "status": { "type": "string", "enum": ["evaluated", "not_applicable"] }
           }
         },
         "database_persistence": {
           "type": "object",
-          "required": ["connections", "mappings", "queries", "foreign_keys", "macro_f1"],
+          "required": ["connections", "mappings", "queries", "foreign_keys"],
           "properties": {
             "connections": { "$ref": "#/$defs/metric_triple" },
             "mappings": { "$ref": "#/$defs/metric_triple" },
             "queries": { "$ref": "#/$defs/metric_triple" },
             "foreign_keys": { "$ref": "#/$defs/metric_triple" },
-            "macro_f1": { "type": "number", "minimum": 0, "maximum": 1 }
+            "macro_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
           }
         },
         "event_fanout": {
           "type": "object",
-          "required": ["precision", "recall", "f1", "true_positives", "false_positives", "false_negatives", "consumer_group_f1"],
+          "required": ["true_positives", "false_positives", "false_negatives"],
           "properties": {
-            "precision": { "type": "number", "minimum": 0, "maximum": 1 },
-            "recall": { "type": "number", "minimum": 0, "maximum": 1 },
-            "f1": { "type": "number", "minimum": 0, "maximum": 1 },
+            "precision": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "recall": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
             "true_positives": { "type": "integer" },
             "false_positives": { "type": "integer" },
             "false_negatives": { "type": "integer" },
-            "consumer_group_f1": { "type": "number", "minimum": 0, "maximum": 1 }
+            "consumer_group_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "support": { "type": "integer" },
+            "status": { "type": "string", "enum": ["evaluated", "not_applicable"] }
           }
         },
         "documentation_drift": {
           "type": "object",
-          "required": ["precision", "recall", "f1", "mandatory_recall"],
+          "required": ["true_positives", "false_positives", "false_negatives", "mandatory_recall"],
           "properties": {
-            "precision": { "type": "number", "minimum": 0, "maximum": 1 },
-            "recall": { "type": "number", "minimum": 0, "maximum": 1 },
-            "f1": { "type": "number", "minimum": 0, "maximum": 1 },
-            "mandatory_recall": { "type": "number", "minimum": 0, "maximum": 1 }
+            "precision": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "recall": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "mandatory_recall": { "type": "number", "minimum": 0, "maximum": 1 },
+            "true_positives": { "type": "integer" },
+            "false_positives": { "type": "integer" },
+            "false_negatives": { "type": "integer" },
+            "support": { "type": "integer" },
+            "status": { "type": "string", "enum": ["evaluated", "not_applicable"] }
           }
         }
       }
@@ -169,14 +180,16 @@
   "$defs": {
     "metric_triple": {
       "type": "object",
-      "required": ["precision", "recall", "f1", "tp", "fp", "fn"],
+      "required": ["tp", "fp", "fn"],
       "properties": {
-        "precision": { "type": "number", "minimum": 0, "maximum": 1 },
-        "recall": { "type": "number", "minimum": 0, "maximum": 1 },
-        "f1": { "type": "number", "minimum": 0, "maximum": 1 },
+        "precision": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "recall": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
         "tp": { "type": "integer" },
         "fp": { "type": "integer" },
-        "fn": { "type": "integer" }
+        "fn": { "type": "integer" },
+        "support": { "type": "integer" },
+        "status": { "type": "string", "enum": ["evaluated", "not_applicable"] }
       }
     },
     "latency_stages": {

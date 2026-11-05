@@ -1,10 +1,10 @@
 [
   {
     "evaluation_version": "1.0",
-    "timestamp": "2026-11-05T21:40:42Z",
+    "timestamp": "2026-11-05T21:50:42Z",
     "repository_archetype": "monolith",
     "dataset_tier": "calibration",
-    "repository_commit": "b994480be571425313671230ea433d77ed459767",
+    "repository_commit": "aa5394c210c0d2d852f8acd78956483c827c2f08",
     "scanner_version": "pi-lite-universal-v1",
     "metrics": {
       "service_boundaries": {
@@ -14,9 +14,11 @@
         "true_positives": 1,
         "false_positives": 0,
         "false_negatives": 0,
+        "support": 1,
         "tp": 1,
         "fp": 0,
-        "fn": 0
+        "fn": 0,
+        "status": "evaluated"
       },
       "api_routes": {
         "precision": 1.0,
@@ -25,9 +27,11 @@
         "true_positives": 6,
         "false_positives": 0,
         "false_negatives": 0,
+        "support": 6,
         "tp": 6,
         "fp": 0,
-        "fn": 0
+        "fn": 0,
+        "status": "evaluated"
       },
       "database_persistence": {
         "connections": {
@@ -37,9 +41,11 @@
           "true_positives": 1,
           "false_positives": 0,
           "false_negatives": 0,
+          "support": 1,
           "tp": 1,
           "fp": 0,
-          "fn": 0
+          "fn": 0,
+          "status": "evaluated"
         },
         "mappings": {
           "precision": 1.0,
@@ -48,9 +54,11 @@
           "true_positives": 3,
           "false_positives": 0,
           "false_negatives": 0,
+          "support": 3,
           "tp": 3,
           "fp": 0,
-          "fn": 0
+          "fn": 0,
+          "status": "evaluated"
         },
         "queries": {
           "precision": 1.0,
@@ -59,9 +67,11 @@
           "true_positives": 3,
           "false_positives": 0,
           "false_negatives": 0,
+          "support": 3,
           "tp": 3,
           "fp": 0,
-          "fn": 0
+          "fn": 0,
+          "status": "evaluated"
         },
         "foreign_keys": {
           "precision": 1.0,
@@ -70,23 +80,27 @@
           "true_positives": 1,
           "false_positives": 0,
           "false_negatives": 0,
+          "support": 1,
           "tp": 1,
           "fp": 0,
-          "fn": 0
+          "fn": 0,
+          "status": "evaluated"
         },
         "macro_f1": 1.0
       },
       "event_fanout": {
-        "precision": 1.0,
-        "recall": 1.0,
-        "f1": 1.0,
+        "precision": null,
+        "recall": null,
+        "f1": null,
         "true_positives": 0,
         "false_positives": 0,
         "false_negatives": 0,
+        "support": 0,
         "tp": 0,
         "fp": 0,
         "fn": 0,
-        "consumer_group_f1": 1.0
+        "status": "not_applicable",
+        "consumer_group_f1": null
       },
       "documentation_drift": {
         "precision": 0.25,
@@ -95,9 +109,11 @@
         "true_positives": 1,
         "false_positives": 3,
         "false_negatives": 0,
+        "support": 1,
         "tp": 1,
         "fp": 3,
         "fn": 0,
+        "status": "evaluated",
         "mandatory_recall": 1.0
       }
     },
@@ -112,18 +128,18 @@
     },
     "latency_breakdown": {
       "operational_profile": {
-        "engine_ms": 15.25,
+        "engine_ms": 15.39,
         "translation_ms": 0.22,
         "serialization_ms": 0.5,
         "correlation_ms": 0.0,
-        "total_mcp_ms": 15.98
+        "total_mcp_ms": 16.12
       },
       "steady_state_profile": {
-        "engine_ms": 10.84,
-        "translation_ms": 0.22,
-        "serialization_ms": 0.52,
+        "engine_ms": 12.4,
+        "translation_ms": 0.26,
+        "serialization_ms": 0.58,
         "correlation_ms": 0.01,
-        "total_mcp_ms": 11.6
+        "total_mcp_ms": 13.25
       }
     },
     "diagnostics": {
@@ -156,10 +172,10 @@
   },
   {
     "evaluation_version": "1.0",
-    "timestamp": "2026-11-05T21:40:43Z",
+    "timestamp": "2026-11-05T21:50:43Z",
     "repository_archetype": "microservices",
     "dataset_tier": "calibration",
-    "repository_commit": "b994480be571425313671230ea433d77ed459767",
+    "repository_commit": "aa5394c210c0d2d852f8acd78956483c827c2f08",
     "scanner_version": "pi-lite-universal-v1",
     "metrics": {
       "service_boundaries": {
@@ -169,9 +185,11 @@
         "true_positives": 3,
         "false_positives": 0,
         "false_negatives": 0,
+        "support": 3,
         "tp": 3,
         "fp": 0,
-        "fn": 0
+        "fn": 0,
+        "status": "evaluated"
       },
       "api_routes": {
         "precision": 1.0,
@@ -180,9 +198,11 @@
         "true_positives": 4,
         "false_positives": 0,
         "false_negatives": 0,
+        "support": 4,
         "tp": 4,
         "fp": 0,
-        "fn": 0
+        "fn": 0,
+        "status": "evaluated"
       },
       "database_persistence": {
         "connections": {
@@ -192,9 +212,11 @@
           "true_positives": 3,
           "false_positives": 0,
           "false_negatives": 0,
+          "support": 3,
           "tp": 3,
           "fp": 0,
-          "fn": 0
+          "fn": 0,
+          "status": "evaluated"
         },
         "mappings": {
           "precision": 1.0,
@@ -203,9 +225,11 @@
           "true_positives": 1,
           "false_positives": 0,
           "false_negatives": 0,
+          "support": 1,
           "tp": 1,
           "fp": 0,
-          "fn": 0
+          "fn": 0,
+          "status": "evaluated"
         },
         "queries": {
           "precision": 1.0,
@@ -214,20 +238,24 @@
           "true_positives": 2,
           "false_positives": 0,
           "false_negatives": 0,
+          "support": 2,
           "tp": 2,
           "fp": 0,
-          "fn": 0
+          "fn": 0,
+          "status": "evaluated"
         },
         "foreign_keys": {
-          "precision": 1.0,
-          "recall": 1.0,
-          "f1": 1.0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
           "true_positives": 0,
           "false_positives": 0,
           "false_negatives": 0,
+          "support": 0,
           "tp": 0,
           "fp": 0,
-          "fn": 0
+          "fn": 0,
+          "status": "not_applicable"
         },
         "macro_f1": 1.0
       },
@@ -238,9 +266,11 @@
         "true_positives": 3,
         "false_positives": 0,
         "false_negatives": 0,
+        "support": 3,
         "tp": 3,
         "fp": 0,
         "fn": 0,
+        "status": "evaluated",
         "consumer_group_f1": 0.6667
       },
       "documentation_drift": {
@@ -250,9 +280,11 @@
         "true_positives": 2,
         "false_positives": 0,
         "false_negatives": 0,
+        "support": 2,
         "tp": 2,
         "fp": 0,
         "fn": 0,
+        "status": "evaluated",
         "mandatory_recall": 1.0
       }
     },
@@ -267,18 +299,18 @@
     },
     "latency_breakdown": {
       "operational_profile": {
-        "engine_ms": 11.12,
-        "translation_ms": 0.14,
-        "serialization_ms": 0.33,
+        "engine_ms": 12.8,
+        "translation_ms": 0.15,
+        "serialization_ms": 0.39,
         "correlation_ms": 0.0,
-        "total_mcp_ms": 11.59
+        "total_mcp_ms": 13.34
       },
       "steady_state_profile": {
-        "engine_ms": 11.39,
+        "engine_ms": 12.2,
         "translation_ms": 0.14,
         "serialization_ms": 0.36,
         "correlation_ms": 0.01,
-        "total_mcp_ms": 11.89
+        "total_mcp_ms": 12.71
       }
     },
     "diagnostics": {
@@ -289,10 +321,10 @@
   },
   {
     "evaluation_version": "1.0",
-    "timestamp": "2026-11-05T21:40:43Z",
+    "timestamp": "2026-11-05T21:50:43Z",
     "repository_archetype": "modular_monorepo",
     "dataset_tier": "regression",
-    "repository_commit": "b994480be571425313671230ea433d77ed459767",
+    "repository_commit": "aa5394c210c0d2d852f8acd78956483c827c2f08",
     "scanner_version": "pi-lite-universal-v1",
     "metrics": {
       "service_boundaries": {
@@ -302,9 +334,11 @@
         "true_positives": 2,
         "false_positives": 0,
         "false_negatives": 0,
+        "support": 2,
         "tp": 2,
         "fp": 0,
-        "fn": 0
+        "fn": 0,
+        "status": "evaluated"
       },
       "api_routes": {
         "precision": 1.0,
@@ -313,9 +347,11 @@
         "true_positives": 4,
         "false_positives": 0,
         "false_negatives": 0,
+        "support": 4,
         "tp": 4,
         "fp": 0,
-        "fn": 0
+        "fn": 0,
+        "status": "evaluated"
       },
       "database_persistence": {
         "connections": {
@@ -325,9 +361,11 @@
           "true_positives": 1,
           "false_positives": 0,
           "false_negatives": 0,
+          "support": 1,
           "tp": 1,
           "fp": 0,
-          "fn": 0
+          "fn": 0,
+          "status": "evaluated"
         },
         "mappings": {
           "precision": 1.0,
@@ -336,20 +374,24 @@
           "true_positives": 2,
           "false_positives": 0,
           "false_negatives": 0,
+          "support": 2,
           "tp": 2,
           "fp": 0,
-          "fn": 0
+          "fn": 0,
+          "status": "evaluated"
         },
         "queries": {
-          "precision": 1.0,
-          "recall": 1.0,
-          "f1": 1.0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
           "true_positives": 0,
           "false_positives": 0,
           "false_negatives": 0,
+          "support": 0,
           "tp": 0,
           "fp": 0,
-          "fn": 0
+          "fn": 0,
+          "status": "not_applicable"
         },
         "foreign_keys": {
           "precision": 1.0,
@@ -358,9 +400,11 @@
           "true_positives": 1,
           "false_positives": 0,
           "false_negatives": 0,
+          "support": 1,
           "tp": 1,
           "fp": 0,
-          "fn": 0
+          "fn": 0,
+          "status": "evaluated"
         },
         "macro_f1": 1.0
       },
@@ -371,10 +415,12 @@
         "true_positives": 1,
         "false_positives": 0,
         "false_negatives": 0,
+        "support": 1,
         "tp": 1,
         "fp": 0,
         "fn": 0,
-        "consumer_group_f1": 1.0
+        "status": "evaluated",
+        "consumer_group_f1": null
       },
       "documentation_drift": {
         "precision": 0.25,
@@ -383,9 +429,11 @@
         "true_positives": 1,
         "false_positives": 3,
         "false_negatives": 0,
+        "support": 1,
         "tp": 1,
         "fp": 3,
         "fn": 0,
+        "status": "evaluated",
         "mandatory_recall": 1.0
       }
     },
@@ -400,18 +448,18 @@
     },
     "latency_breakdown": {
       "operational_profile": {
-        "engine_ms": 10.45,
-        "translation_ms": 0.16,
-        "serialization_ms": 0.39,
+        "engine_ms": 10.15,
+        "translation_ms": 0.17,
+        "serialization_ms": 0.38,
         "correlation_ms": 0.0,
-        "total_mcp_ms": 11.0
+        "total_mcp_ms": 10.71
       },
       "steady_state_profile": {
-        "engine_ms": 10.85,
-        "translation_ms": 0.17,
-        "serialization_ms": 0.42,
+        "engine_ms": 11.96,
+        "translation_ms": 0.18,
+        "serialization_ms": 0.44,
         "correlation_ms": 0.01,
-        "total_mcp_ms": 11.45
+        "total_mcp_ms": 12.6
       }
     },
     "diagnostics": {
@@ -444,10 +492,10 @@
   },
   {
     "evaluation_version": "1.0",
-    "timestamp": "2026-11-05T21:40:44Z",
+    "timestamp": "2026-11-05T21:50:44Z",
     "repository_archetype": "polyglot_platform",
     "dataset_tier": "holdout",
-    "repository_commit": "b994480be571425313671230ea433d77ed459767",
+    "repository_commit": "aa5394c210c0d2d852f8acd78956483c827c2f08",
     "scanner_version": "pi-lite-universal-v1",
     "metrics": {
       "service_boundaries": {
@@ -457,9 +505,11 @@
         "true_positives": 3,
         "false_positives": 0,
         "false_negatives": 0,
+        "support": 3,
         "tp": 3,
         "fp": 0,
-        "fn": 0
+        "fn": 0,
+        "status": "evaluated"
       },
       "api_routes": {
         "precision": 1.0,
@@ -468,9 +518,11 @@
         "true_positives": 4,
         "false_positives": 0,
         "false_negatives": 0,
+        "support": 4,
         "tp": 4,
         "fp": 0,
-        "fn": 0
+        "fn": 0,
+        "status": "evaluated"
       },
       "database_persistence": {
         "connections": {
@@ -480,9 +532,11 @@
           "true_positives": 2,
           "false_positives": 0,
           "false_negatives": 0,
+          "support": 2,
           "tp": 2,
           "fp": 0,
-          "fn": 0
+          "fn": 0,
+          "status": "evaluated"
         },
         "mappings": {
           "precision": 1.0,
@@ -491,9 +545,11 @@
           "true_positives": 1,
           "false_positives": 0,
           "false_negatives": 0,
+          "support": 1,
           "tp": 1,
           "fp": 0,
-          "fn": 0
+          "fn": 0,
+          "status": "evaluated"
         },
         "queries": {
           "precision": 1.0,
@@ -502,20 +558,24 @@
           "true_positives": 1,
           "false_positives": 0,
           "false_negatives": 0,
+          "support": 1,
           "tp": 1,
           "fp": 0,
-          "fn": 0
+          "fn": 0,
+          "status": "evaluated"
         },
         "foreign_keys": {
-          "precision": 1.0,
-          "recall": 1.0,
-          "f1": 1.0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
           "true_positives": 0,
           "false_positives": 0,
           "false_negatives": 0,
+          "support": 0,
           "tp": 0,
           "fp": 0,
-          "fn": 0
+          "fn": 0,
+          "status": "not_applicable"
         },
         "macro_f1": 1.0
       },
@@ -526,10 +586,12 @@
         "true_positives": 2,
         "false_positives": 0,
         "false_negatives": 0,
+        "support": 2,
         "tp": 2,
         "fp": 0,
         "fn": 0,
-        "consumer_group_f1": 1.0
+        "status": "evaluated",
+        "consumer_group_f1": null
       },
       "documentation_drift": {
         "precision": 1.0,
@@ -538,9 +600,11 @@
         "true_positives": 3,
         "false_positives": 0,
         "false_negatives": 0,
+        "support": 3,
         "tp": 3,
         "fp": 0,
         "fn": 0,
+        "status": "evaluated",
         "mandatory_recall": 1.0
       }
     },
@@ -557,18 +621,18 @@
     },
     "latency_breakdown": {
       "operational_profile": {
-        "engine_ms": 12.01,
-        "translation_ms": 0.09,
-        "serialization_ms": 0.25,
-        "correlation_ms": 0.0,
-        "total_mcp_ms": 12.35
-      },
-      "steady_state_profile": {
-        "engine_ms": 12.4,
+        "engine_ms": 13.93,
         "translation_ms": 0.1,
         "serialization_ms": 0.25,
+        "correlation_ms": 0.0,
+        "total_mcp_ms": 14.29
+      },
+      "steady_state_profile": {
+        "engine_ms": 13.38,
+        "translation_ms": 0.09,
+        "serialization_ms": 0.27,
         "correlation_ms": 0.01,
-        "total_mcp_ms": 12.77
+        "total_mcp_ms": 13.75
       }
     },
     "diagnostics": {

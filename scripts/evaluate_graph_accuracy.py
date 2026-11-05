@@ -60,34 +60,63 @@ def extract_canonical_name(raw: str) -> str:
     return raw.lower()
 
 
-def compute_metrics(tp: int, fp: int, fn: int) -> dict[str, Any]:
-    """Computes precision, recall, and F1 with fail-safe zero division handling."""
-    if tp + fp == 0:
-        precision = 1.0 if fn == 0 else 0.0
-    else:
-        precision = tp / (tp + fp)
+def compute_metrics(tp: int, fp: int, fn: int, dimension: str | None = None) -> dict[str, Any]:
+    """Computes precision, recall, and F1 with fail-safe zero division and zero-support handling."""
+    support = tp + fn
+    predicted = tp + fp
 
-    if tp + fn == 0:
-        recall = 1.0 if fp == 0 else 0.0
-    else:
-        recall = tp / (tp + fn)
+    if support == 0 and predicted == 0:
+        res: dict[str, Any] = {
+            "precision": None,
+            "recall": None,
+            "f1": None,
+            "true_positives": 0,
+            "false_positives": 0,
+            "false_negatives": 0,
+            "support": 0,
+            "tp": 0,
+            "fp": 0,
+            "fn": 0,
+            "status": "not_applicable",
+        }
+        if dimension:
+            res["dimension"] = dimension
+        return res
 
-    if precision + recall == 0.0:
+    # Ground truth is empty, but predictions were made (pure false positives)
+    if support == 0:
+        precision = 0.0 if predicted > 0 else None
+        recall = None
+        f1 = 0.0
+    # Predictions are empty, but ground truth exists (pure false negatives)
+    elif predicted == 0:
+        precision = None
+        recall = 0.0
         f1 = 0.0
     else:
-        f1 = (2.0 * precision * recall) / (precision + recall)
+        precision = tp / predicted
+        recall = tp / support
+        if precision + recall == 0.0:
+            f1 = 0.0
+        else:
+            f1 = (2.0 * precision * recall) / (precision + recall)
 
-    return {
-        "precision": round(precision, 4),
-        "recall": round(recall, 4),
-        "f1": round(f1, 4),
+    res = {
+        "precision": round(precision, 4) if precision is not None else None,
+        "recall": round(recall, 4) if recall is not None else None,
+        "f1": round(f1, 4) if f1 is not None else None,
         "true_positives": tp,
         "false_positives": fp,
         "false_negatives": fn,
+        "support": support,
         "tp": tp,
         "fp": fp,
         "fn": fn,
+        "status": "evaluated",
     }
+    if dimension:
+        res["dimension"] = dimension
+    return res
 
 
 class AccuracyEvaluator:
@@ -312,7 +341,15 @@ class AccuracyEvaluator:
                 "expected": {"source": f_key[0], "target": f_key[1], "rel_type": "foreign_key_to"}
             })
 
-        db_macro_f1 = round((conn_metrics["f1"] + map_metrics["f1"] + qry_metrics["f1"] + fk_metrics["f1"]) / 4.0, 4)
+        db_sub_metrics = [conn_metrics, map_metrics, qry_metrics, fk_metrics]
+        active_f1s = [
+            m["f1"] for m in db_sub_metrics
+            if m.get("f1") is not None and m.get("status") != "not_applicable"
+        ]
+        if active_f1s:
+            db_macro_f1 = round(sum(active_f1s) / len(active_f1s), 4)
+        else:
+            db_macro_f1 = None
 
         db_persistence_metrics = {
             "connections": conn_metrics,
@@ -586,15 +623,42 @@ def format_markdown_summary(reports: list[dict[str, Any]]) -> str:
         "| Archetype | Tier | Service F1 | API Route F1 | DB Macro F1 | Event Fanout F1 | Mandatory Doc Recall |",
         "|---|---|:---:|:---:|:---:|:---:|:---:|",
     ]
+    def fmt_cell(m_dict: dict[str, Any], key: str = "f1") -> str:
+        status = m_dict.get("status")
+        val = m_dict.get(key)
+        tp = m_dict.get("true_positives", m_dict.get("tp", 0))
+        supp = m_dict.get("support", tp + m_dict.get("false_negatives", m_dict.get("fn", 0)))
+        if status == "not_applicable" or val is None:
+            return f"N/A ({tp}/{supp})"
+        return f"{val * 100:.1f}% ({tp}/{supp})"
+
+    def fmt_macro_cell(db_m: dict[str, Any]) -> str:
+        val = db_m.get("macro_f1")
+        sub_metrics = [db_m["connections"], db_m["mappings"], db_m["queries"], db_m["foreign_keys"]]
+        active_subs = [s for s in sub_metrics if s.get("status") != "not_applicable" and s.get("f1") is not None]
+        total_tp = sum(s.get("true_positives", s.get("tp", 0)) for s in active_subs)
+        total_supp = sum(s.get("support", s.get("tp", 0) + s.get("fn", 0)) for s in active_subs)
+        if val is None or not active_subs:
+            return f"N/A ({total_tp}/{total_supp})"
+        return f"{val * 100:.1f}% ({total_tp}/{total_supp})"
+
+    def fmt_doc_cell(doc_m: dict[str, Any]) -> str:
+        rec = doc_m.get("mandatory_recall")
+        tp = doc_m.get("true_positives", doc_m.get("tp", 0))
+        supp = doc_m.get("support", tp + doc_m.get("false_negatives", doc_m.get("fn", 0)))
+        if rec is None:
+            return f"N/A ({tp}/{supp})"
+        return f"{rec * 100:.1f}% ({tp}/{supp})"
+
     for rep in reports:
         arch = rep["repository_archetype"]
         tier = rep["dataset_tier"]
         m = rep["metrics"]
-        s_f1 = f"{m['service_boundaries']['f1'] * 100:.1f}%"
-        a_f1 = f"{m['api_routes']['f1'] * 100:.1f}%"
-        db_f1 = f"{m['database_persistence']['macro_f1'] * 100:.1f}%"
-        ev_f1 = f"{m['event_fanout']['f1'] * 100:.1f}%"
-        doc_rec = f"{m['documentation_drift']['mandatory_recall'] * 100:.1f}%"
+        s_f1 = fmt_cell(m["service_boundaries"], "f1")
+        a_f1 = fmt_cell(m["api_routes"], "f1")
+        db_f1 = fmt_macro_cell(m["database_persistence"])
+        ev_f1 = fmt_cell(m["event_fanout"], "f1")
+        doc_rec = fmt_doc_cell(m["documentation_drift"])
         lines.append(f"| `{arch}` | `{tier}` | **{s_f1}** | **{a_f1}** | **{db_f1}** | **{ev_f1}** | **{doc_rec}** |")
 
     lines.extend([
