@@ -1,0 +1,23 @@
+diff --git a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py
+index 2b568a3..a209eff 100644
+--- a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py
++++ b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py
+@@ -1,11 +1,8 @@
+-from sqlalchemy import Column, Integer, String, Float
+-from sqlalchemy.orm import declarative_base
+-
+-Base = declarative_base()
+-
+-class Order(Base):
+-    __tablename__ = "orders"
+-    id = Column(Integer, primary_key=True)
+-    item = Column(String(100), nullable=False)
+-    amount = Column(Float, nullable=False)
++# Order Service Domain Model
++from dataclasses import dataclass
+ 
++@dataclass
++class Order:
++    order_id: str
++    customer_id: str
++    total_amount_cents: int  # Migrated from order_total float

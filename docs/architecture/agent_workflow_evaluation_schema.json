@@ -227,6 +227,44 @@
               "git_diff": { "type": "string" },
               "test_results": { "type": "string" }
             }
+          },
+          "agent_runtime": {
+            "type": "object",
+            "properties": {
+              "provider": { "type": "string" },
+              "model_id": { "type": "string" },
+              "session_id": { "type": "string" }
+            }
+          },
+          "execution": {
+            "type": "object",
+            "properties": {
+              "tool_trace_path": { "type": "string" },
+              "changed_files": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "git_diff_path": { "type": "string" },
+              "git_diff_sha256": { "type": "string" },
+              "pre_test_result": { "type": "string" },
+              "post_test_result": { "type": "string" }
+            }
+          },
+          "usage": {
+            "type": "object",
+            "properties": {
+              "input_tokens": { "type": "integer" },
+              "output_tokens": { "type": "integer" },
+              "cached_tokens": { "type": "integer" }
+            }
+          },
+          "outcome": {
+            "type": "object",
+            "properties": {
+              "completed": { "type": "boolean" },
+              "regressions": { "type": "integer" },
+              "failure_reason": { "type": ["string", "null"] }
+            }
           }
         }
       }

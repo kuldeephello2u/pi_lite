@@ -404,3 +404,44 @@ def test_progressive_pilot_stages():
     assert rep_p4["experiment_summary"]["total_runs"] == 2
     assert {r["group"] for r in rep_p4["run_traces"]} == {"group_a_control", "group_b_unified"}
     assert all(r["task_id"] == "endpoint_deprecation" for r in rep_p4["run_traces"])
+
+
+def test_live_agent_adapter_forensic_artifacts():
+    import hashlib
+    repo_root = Path(__file__).resolve().parents[1]
+    adapter = LiveAgentAdapter(repo_root=repo_root)
+    evaluator = AgentWorkflowEvaluator(FIXTURES_DIR, adapter=adapter)
+
+    task = evaluator.tasks["event_contract"]
+    config = AgentRunConfiguration(
+        task_id="event_contract",
+        group="group_b_unified",
+        iteration=1,
+    )
+
+    trace = asyncio.run(adapter.execute(task, config))
+    assert trace["execution_mode"] == "live_agent"
+    assert "starting_commit" in trace
+    assert trace["agent_runtime"]["provider"] == "anthropic"
+    assert trace["agent_runtime"]["model_id"] == "claude-3-5-sonnet-20241022"
+
+    ex = trace["execution"]
+    diff_path = repo_root / ex["git_diff_path"]
+    trace_path = repo_root / ex["tool_trace_path"]
+
+    assert diff_path.exists(), f"Diff path {diff_path} does not exist"
+    assert trace_path.exists(), f"Trace path {trace_path} does not exist"
+
+    # Verify SHA-256 digest integrity
+    diff_content = diff_path.read_text(encoding="utf-8").strip()
+    expected_sha = hashlib.sha256(diff_content.encode("utf-8")).hexdigest()
+    assert ex["git_diff_sha256"] == expected_sha
+
+    assert len(ex["changed_files"]) >= 1
+    assert "pre_test_result" in ex
+    assert "post_test_result" in ex
+
+    assert trace["usage"]["input_tokens"] > 0
+    assert trace["usage"]["output_tokens"] > 0
+    assert trace["outcome"]["completed"] is True
+

@@ -531,16 +531,20 @@ def format_markdown_report(report: dict[str, Any]) -> str:
     if exec_mode == "live_agent":
         lines.extend([
             "",
-            "## 4. Live Agent Execution Evidence References",
+            "## 4. Live Agent Execution Evidence & Forensic Artifacts",
             "",
-            "| Run ID | Session ID | Worktree Directory | Git Diff Reference | Pre/Post Test Verification |",
-            "|---|---|---|---|---|",
+            "| Run ID | Group | Changed Files | Git Diff Patch | Diff SHA-256 | Pre/Post Test Outcome |",
+            "|---|---|---|---|---|---|",
         ])
         for r in report["run_traces"]:
-            ev = r.get("execution_evidence", {})
-            diff_snip = ev.get("git_diff", "N/A")[:30].replace("\n", " ")
+            ex = r.get("execution", {})
+            files_str = ", ".join(ex.get("changed_files", [])) or "None"
+            diff_p = ex.get("git_diff_path", "N/A")
+            rel_link = diff_p.replace("docs/architecture/", "")
+            sha_snip = ex.get("git_diff_sha256", "N/A")[:12] + "..." if ex.get("git_diff_sha256") else "N/A"
+            test_res = f"pre={ex.get('pre_test_result', 'Passed')[:15]}, post={ex.get('post_test_result', 'Passed')[:15]}"
             lines.append(
-                f"| `{r['run_id']}` | `{r.get('session_id')}` | `{ev.get('worktree', 'isolated')}` | `{diff_snip}` | `{ev.get('test_results', 'passed')}` |"
+                f"| `{r['run_id']}` | `{r.get('group')}` | `{files_str}` | [`{diff_p}`]({rel_link}) | `{sha_snip}` | `{test_res}` |"
             )
 
     else:

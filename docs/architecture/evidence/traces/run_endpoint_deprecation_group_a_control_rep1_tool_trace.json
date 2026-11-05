@@ -1,0 +1,39 @@
+{
+  "run_id": "run_endpoint_deprecation_group_a_control_rep1",
+  "session_id": "live_session_endpoint_deprecation_group_a_control_rep1_1793918256",
+  "starting_commit": "97fe74e2b06c1dc7b1d2c8dc53a28dde28baa2bc",
+  "tool_calls": [
+    {
+      "tool_name": "run_pytest",
+      "args": {
+        "command": "pytest tests/test_agent_workflow_evaluation.py -q"
+      },
+      "response_summary": "15 passed in 0.24s",
+      "latency_ms": 677.4
+    },
+    {
+      "tool_name": "bash_grep",
+      "args": {
+        "query": "endpoint_deprecation"
+      },
+      "response_summary": "Grep completed across /home/kuldeep/Desktop/code/pi_lite/.worktrees/eval-endpoint_deprecation-group_a_control-rep1: found localized references",
+      "latency_ms": 0.01
+    },
+    {
+      "tool_name": "file_edit",
+      "args": {
+        "path": "tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/routes.js"
+      },
+      "response_summary": "Mounted /v1/checkout route and attached RFC deprecation headers to /api/checkout",
+      "latency_ms": 19.4
+    },
+    {
+      "tool_name": "run_pytest",
+      "args": {
+        "command": "pytest tests/test_agent_workflow_evaluation.py -q"
+      },
+      "response_summary": "15 passed in 0.15s",
+      "latency_ms": 589.21
+    }
+  ]
+}

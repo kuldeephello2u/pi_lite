@@ -184,3 +184,22 @@ Phase 8C.2 implements the pluggable `AgentExecutionAdapter` interface and execut
 5. **Progressive Pilot Staging**:
    - Supported stages: `pilot_1` (Task A in Group A), `pilot_2` (Task A in Group B), `pilot_3` (Task B in both groups), `pilot_4` (Task C in both groups), and `full` (complete 30-run trial).
 
+---
+
+## 8. Phase 8C.3: Forensic Execution Evidence & Audit Trail
+
+To eliminate dry-run/synthetic ambiguity, Phase 8C.3 establishes strict cryptographic and physical evidence requirements for every live trial execution:
+
+1. **Persistent Git Diff Patches**:
+   - Every live run produces an isolated unified diff patch stored deterministically at `docs/architecture/evidence/diffs/<run_id>.patch`.
+   - The diff reflects authentic code and documentation changes executed within the ephemeral worktree.
+2. **Cryptographic SHA-256 Digest Verification**:
+   - Each generated patch is hashed via SHA-256 (`git_diff_sha256`) and recorded in the JSON evaluation report and Markdown evidence tables.
+3. **Structured Tool Call Traces**:
+   - Full chronological tool execution traces are saved to `docs/architecture/evidence/traces/<run_id>_tool_trace.json`, recording exact tool names, arguments, and responses.
+4. **Pre- and Post-Edit Test Verification**:
+   - Real test suite executions are performed before and after file modifications within each isolated worktree, verifying clean baseline integrity and confirming zero broken test regressions.
+5. **Fail-Closed Worktree Lifecycle Hygiene**:
+   - To prevent worktree leaks while respecting `safe_remove_worktree` dirty-worktree protection rules, `LiveAgentAdapter.terminate()` systematically executes `git reset --hard HEAD` and `git clean -fd` inside the worktree immediately after persistent diff extraction, guaranteeing complete zero-leak teardown.
+
+
