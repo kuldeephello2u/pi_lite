@@ -217,6 +217,16 @@
               },
               "mandatory_docs_satisfied": { "type": "boolean" }
             }
+          },
+          "execution_evidence": {
+            "type": "object",
+            "properties": {
+              "agent_session_id": { "type": "string" },
+              "worktree": { "type": "string" },
+              "tool_trace": { "type": "string" },
+              "git_diff": { "type": "string" },
+              "test_results": { "type": "string" }
+            }
           }
         }
       }

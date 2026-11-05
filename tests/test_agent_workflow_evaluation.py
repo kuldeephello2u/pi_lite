@@ -2,6 +2,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 import pytest
@@ -13,6 +14,16 @@ from scripts.evaluate_agent_workflow import (
     score_impact_prediction,
     AgentWorkflowEvaluator,
     format_markdown_report,
+)
+from mcp_server.evaluation.agent_adapter import (
+    AgentExecutionAdapter,
+    AgentRunConfiguration,
+    SimulatedAgentAdapter,
+    LiveAgentAdapter,
+    check_tool_permission,
+    ToolPermissionError,
+    GROUP_A_ALLOWED_TOOLS,
+    GROUP_B_ALLOWED_TOOLS,
 )
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "agent_evaluation"
@@ -297,10 +308,99 @@ def test_generate_evaluation_report_schema_validation():
 
     # Test Markdown formatting
     md = format_markdown_report(report)
-    assert "# Pi Lite Agent Workflow Evaluation Report (Phase 8C.1)" in md
+    assert "# Pi Lite Agent Workflow Evaluation Report" in md
     assert "schema_migration" in md
     assert "event_contract" in md
     assert "endpoint_deprecation" in md
     assert "Comprehensive Latency Accounting (Failed Runs Included)" in md
     assert "Token & Cost Economics" in md
-    assert "Forensic Investigation: Event-Contract Completion Regression" in md
+
+
+def test_tool_permission_gatekeeper():
+    # Group A allowed tools
+    for tool in GROUP_A_ALLOWED_TOOLS:
+        check_tool_permission("group_a_control", tool)
+
+    # Group A forbidden tools (fail-closed)
+    for forbidden in ["analyze_unified_impact", "scan_topology", "trace_service_flow", "arbitrary_tool"]:
+        with pytest.raises(ToolPermissionError):
+            check_tool_permission("group_a_control", forbidden)
+
+    # Group B permitted tools
+    for tool in GROUP_B_ALLOWED_TOOLS:
+        check_tool_permission("group_b_unified", tool)
+
+    with pytest.raises(ToolPermissionError):
+        check_tool_permission("group_b_unified", "unknown_forbidden_tool")
+
+
+def test_simulated_adapter_standalone():
+    adapter = SimulatedAgentAdapter(seed=123)
+    evaluator = AgentWorkflowEvaluator(FIXTURES_DIR, adapter=adapter)
+
+    task = evaluator.tasks["schema_migration"]
+    config = AgentRunConfiguration(
+        task_id="schema_migration",
+        group="group_b_unified",
+        iteration=1,
+    )
+
+    trace = asyncio.run(adapter.execute(task, config))
+    assert trace["execution_mode"] == "simulated"
+    assert trace["task_id"] == "schema_migration"
+    assert trace["group"] == "group_b_unified"
+    assert trace["token_accounting"]["input_tokens"] > 0
+    assert trace["token_accounting"]["output_tokens"] > 0
+    assert trace["latency_accounting"]["total_elapsed_seconds"] > 0
+
+
+def test_evaluator_rejects_mixed_execution_modes():
+    # Attempting to insert a simulated run into a live_agent report must fail closed
+    class FakeMixedAdapter(AgentExecutionAdapter):
+        async def execute(self, task, config):
+            return {
+                "run_id": "fake_run",
+                "execution_mode": "simulated",
+            }
+        async def collect_trace(self, session_id): return {}
+        async def collect_usage(self, session_id): return {}
+        async def terminate(self, session_id): pass
+
+    evaluator = AgentWorkflowEvaluator(FIXTURES_DIR, adapter=FakeMixedAdapter())
+
+    with pytest.raises(ValueError, match="cannot be included in live-agent report"):
+        asyncio.run(evaluator.execute_trial_run(
+            task_id="schema_migration",
+            group="group_a_control",
+            iteration=1,
+            seed=42,
+            execution_mode="live_agent",
+        ))
+
+
+def test_progressive_pilot_stages():
+    evaluator = AgentWorkflowEvaluator(FIXTURES_DIR)
+
+    # Stage Pilot 1: One schema task in Group A
+    rep_p1 = evaluator.generate_evaluation_report(stage="pilot_1", execution_mode="simulated")
+    assert rep_p1["experiment_summary"]["total_runs"] == 1
+    assert rep_p1["run_traces"][0]["task_id"] == "schema_migration"
+    assert rep_p1["run_traces"][0]["group"] == "group_a_control"
+
+    # Stage Pilot 2: The same schema task in Group B
+    rep_p2 = evaluator.generate_evaluation_report(stage="pilot_2", execution_mode="simulated")
+    assert rep_p2["experiment_summary"]["total_runs"] == 1
+    assert rep_p2["run_traces"][0]["task_id"] == "schema_migration"
+    assert rep_p2["run_traces"][0]["group"] == "group_b_unified"
+
+    # Stage Pilot 3: One event-contract task in both groups
+    rep_p3 = evaluator.generate_evaluation_report(stage="pilot_3", execution_mode="simulated")
+    assert rep_p3["experiment_summary"]["total_runs"] == 2
+    assert {r["group"] for r in rep_p3["run_traces"]} == {"group_a_control", "group_b_unified"}
+    assert all(r["task_id"] == "event_contract" for r in rep_p3["run_traces"])
+
+    # Stage Pilot 4: One endpoint-deprecation task in both groups
+    rep_p4 = evaluator.generate_evaluation_report(stage="pilot_4", execution_mode="simulated")
+    assert rep_p4["experiment_summary"]["total_runs"] == 2
+    assert {r["group"] for r in rep_p4["run_traces"]} == {"group_a_control", "group_b_unified"}
+    assert all(r["task_id"] == "endpoint_deprecation" for r in rep_p4["run_traces"])

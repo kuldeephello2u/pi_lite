@@ -136,8 +136,14 @@ In the initial 30-run trial, Group B achieved an 80% completion rate (4/5) compa
 docs/architecture/
 ├── phase_8c_agent_workflow_evaluation.md     # This specification
 ├── agent_workflow_evaluation_schema.json     # JSON schema for evaluation reports (v1.1)
-├── agent_workflow_baseline_report.json       # Evaluator run artifacts with auditable traces
-└── agent_workflow_baseline_report.md         # Rendered Markdown report with latency percentiles and cost
+├── agent_workflow_baseline_report.json       # Simulated calibration run artifacts
+├── agent_workflow_baseline_report.md         # Simulated baseline Markdown report
+├── agent_workflow_live_report.json           # Live agent trial run artifacts
+└── agent_workflow_live_report.md             # Live agent Markdown report
+
+mcp_server/evaluation/
+├── __init__.py                               # Evaluation package marker
+└── agent_adapter.py                          # AgentExecutionAdapter, LiveAgentAdapter, SimulatedAgentAdapter
 
 scripts/
 └── evaluate_agent_workflow.py                 # Multi-task execution and differential evaluator
@@ -155,3 +161,26 @@ tests/
         ├── task.md
         └── ground_truth.json
 ```
+
+---
+
+## 7. Phase 8C.2: Live Agent Execution & Controlled Trial
+
+Phase 8C.2 implements the pluggable `AgentExecutionAdapter` interface and execution runtime for live agent trials:
+
+1. **`AgentExecutionAdapter` Protocol**:
+   - `execute(task, config)`: Asynchronously runs an agent trial in an ephemeral worktree.
+   - `collect_trace(session_id)`: Gathers tool calls, diffs, and verification metrics.
+   - `collect_usage(session_id)`: Gathers exact input/output tokens and cost accounting.
+   - `terminate(session_id)`: Safely tears down and cleans up worktrees.
+2. **Ephemeral Worktree Isolation**:
+   - Integrates with `create_worktree()` and `safe_remove_worktree()` to execute each run in an isolated `.worktrees/eval-<task>-<group>-rep<i>` workspace branched from `starting_commit`.
+   - Worktree directory is guaranteed non-leaking and automatically registered in `.git/info/exclude`.
+3. **Tool Boundary Gatekeeper**:
+   - **Group A (Control)** is strictly restricted to: `bash_grep`, `file_read`, `file_edit`, `run_pytest`. Attempted invocations of `analyze_unified_impact`, `scan_topology`, or `trace_service_flow` fail closed with `ToolPermissionError`.
+   - **Group B (Unified)** is permitted the full suite of code search and Unified Intelligence tools.
+4. **Strict Separation Invariant**:
+   - The evaluator strictly rejects any report with mixed execution modes: live reports require 100% `execution_mode: "live_agent"`, failing closed if any simulated run is included.
+5. **Progressive Pilot Staging**:
+   - Supported stages: `pilot_1` (Task A in Group A), `pilot_2` (Task A in Group B), `pilot_3` (Task B in both groups), `pilot_4` (Task C in both groups), and `full` (complete 30-run trial).
+
