@@ -118,3 +118,5 @@ Pi Lite natively indexes ASTs across multiple programming languages via CBM, but
    - Worktree cleanup strictly refuses to delete dirty or unmerged work. Force removal (`--force`) is prohibited.
 4. **Evidence Over Assertion**:
    - Impact-directed test selection provides evidence-based prioritization, but is not a guarantee that 100% of transitive tests have been executed. A full regression suite remains the final mandatory gate before release.
+5. **Documentation-Driven Feature Development**:
+   - No new user-facing Pi Lite feature should be merged into `main` without its corresponding documentation being created or updated. Implementation, tests, schemas, and developer guidance evolve together as a single atomic unit.

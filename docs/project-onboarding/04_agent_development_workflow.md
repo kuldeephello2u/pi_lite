@@ -15,11 +15,12 @@ flowchart TD
     T2 -->|"read_file(StartLine, EndLine)"| T3["4. Pre-Edit Impact Analysis"]
     T3 -->|"analyze_impact"| T4["5. Code Modification"]
     T4 -->|"write_file / edit_file"| T5["6. Record Edit Batch"]
-    T5 -->|"edit_completed"| T6["7. Focused Testing"]
-    T6 -->|"tests_run (impacted slice)"| T7{"Tests Pass?"}
+    T5 -->|"edit_completed"| T5B["7. Documentation Impact Assessment"]
+    T5B -->|"Update Docs & Schemas"| T6["8. Focused Testing & Doc Validation"]
+    T6 -->|"tests_run (impacted slice + doc tests)"| T7{"Tests Pass?"}
     T7 -- No --> T4
-    T7 -- Yes --> T8["8. Full Regression Gate"]
-    T8 -->|"pytest / test runner"| T9["9. Commit & Task Closure"]
+    T7 -- Yes --> T8["9. Full Regression Gate"]
+    T8 -->|"pytest / test runner"| T9["10. Commit & Task Closure"]
     T9 -->|"commit_created + postflight_batch"| T10["Task Done"]
 ```
 
@@ -89,7 +90,10 @@ edit_completed(
 )
 ```
 
-### Step 6: Focused Testing (`tests_run`)
+### Step 6: Documentation Impact Assessment & Synchronization
+Before proceeding to testing and commit, evaluate whether the modifications introduce new capabilities, configuration variables, tools, or operational behavior. Update the relevant documentation, synchronizing FastMCP tool parameter schemas and developer skill instructions, then validate links using `pytest tests/test_onboarding_documentation.py`.
+
+### Step 7: Focused Testing (`tests_run`)
 Run the focused test slice identified by `analyze_impact` (or via `resolve_impact_directed_tests`):
 
 ```bash
@@ -108,14 +112,14 @@ tests_run(
 )
 ```
 
-### Step 7: Full Regression Gate
+### Step 8: Full Regression Gate
 Before committing or creating a pull request, run the complete repository test suite to guarantee zero unintended regressions:
 
 ```bash
 pytest tests/
 ```
 
-### Step 8: Commit & Task Closure (`commit_created` & `postflight_batch`)
+### Step 9: Commit & Task Closure (`commit_created` & `postflight_batch`)
 Create the Git commit and close out the task in the telemetry ledger:
 
 ```python
@@ -131,7 +135,39 @@ postflight_batch(
 
 ---
 
-## 3. When to Use Graph Tools vs. Shell Tools
+## 3. Engineering Invariant: Documentation-Driven Feature Development
+
+Every feature developed inside `pi_lite` must undergo a documentation impact assessment before merging into `main`.
+
+> [!IMPORTANT]
+> **Engineering Invariant**: No new user-facing Pi Lite feature should be merged into `main` without its corresponding documentation being created or updated. Documentation and implementation must evolve together as a single atomic unit.
+
+### Documentation Review Matrix
+
+| Change Introduced in Pi Lite | Documentation That Must Be Reviewed & Updated |
+|---|---|
+| **New MCP tool** | `02_workspace_configuration.md`, `README.md`, parameters, and schemas |
+| **New capability or feature** | Relevant onboarding guide (`05_git_worktree_management.md`, `06_impact_directed_testing.md`) and quickstart |
+| **New configuration / env var** | `01_installation.md` and `02_workspace_configuration.md` |
+| **New workflow or automation** | `04_agent_development_workflow.md` and `SKILL.md` |
+| **Worktree / database lifecycle change** | `05_git_worktree_management.md` and `07_operations_and_troubleshooting.md` |
+| **Testing automation** | `06_impact_directed_testing.md` |
+| **Performance / architectural change** | `README.md` and `07_operations_and_troubleshooting.md` |
+| **Internal bug fix (no behavior change)** | Documentation update not necessarily required (explicitly record rationale in commit) |
+
+### Feature Completion Checklist
+
+A feature is only considered complete and ready for merge when it satisfies:
+1. **Implementation completed**: Code written with clean style and error handling.
+2. **Relevant tests added**: Unit, acceptance, and edge-case regression tests.
+3. **Existing documentation reviewed**: All touched features verified against docs.
+4. **New/changed capabilities documented**: User guides reflect actual behavior accurately.
+5. **MCP descriptions and schemas synchronized**: Tool parameter tables match live schemas.
+6. **Documentation validated**: `pytest tests/test_onboarding_documentation.py` passes with zero link or schema errors.
+
+---
+
+## 4. When to Use Graph Tools vs. Shell Tools
 
 | Task | Preferred Tool | Why |
 |---|---|---|
