@@ -134,9 +134,120 @@ class DocumentationImpactDetector:
         """Determines if the workspace is Pi Lite's own repository."""
         return (self.workspace / "mcp_server" / "server.py").is_file() and (self.workspace / "docs" / "cbm_sqlite_release.md").is_file()
 
+    def _load_project_doc_rules(self) -> list[dict[str, Any]]:
+        """Loads optional project-level documentation rules from pi_lite.docs.yaml or pi_lite.policy.yaml."""
+        config_candidates = [
+            self.workspace / "pi_lite.docs.yaml",
+            self.workspace / "pi_lite.policy.yaml",
+            self.workspace / "pi_lite.yaml",
+            self.workspace / ".pi_lite" / "docs.yaml",
+        ]
+        for cfg_file in config_candidates:
+            if cfg_file.is_file():
+                try:
+                    import yaml
+                    content = yaml.safe_load(cfg_file.read_text(encoding="utf-8"))
+                    raw_rules = content.get("documentation_rules") if isinstance(content, dict) else None
+                    if raw_rules is None and isinstance(content, dict):
+                        raw_rules = content.get("rules")
+
+                    if raw_rules:
+                        parsed_rules: list[dict[str, Any]] = []
+                        if isinstance(raw_rules, list):
+                            for r in raw_rules:
+                                pat = r.get("pattern", ".*")
+                                docs_tuple = [
+                                    (
+                                        d if isinstance(d, str) else d.get("path"),
+                                        (d.get("title") if isinstance(d, dict) else Path(d).stem.replace("_", " ").title()),
+                                        (d.get("priority", "mandatory") if isinstance(d, dict) else "mandatory"),
+                                        (d.get("reason", f"Project rule for '{pat}'") if isinstance(d, dict) else f"Project rule for '{pat}'"),
+                                    )
+                                    for d in r.get("docs", [])
+                                ]
+                                parsed_rules.append({"pattern": pat, "docs": docs_tuple})
+                            return parsed_rules
+                        elif isinstance(raw_rules, dict):
+                            category_patterns = {
+                                "api": r"(?:api|routes?|controllers?|handlers?|main|app)(?:/|\..*)",
+                                "database": r"(?:models?|schema|entities|migrations)(?:/|\..*)|\.(?:sql)$",
+                                "events": r"(?:publisher|subscriber|consumer|producer|events?|kafka|rabbitmq|redis)(?:/|\..*)",
+                                "deployment": r"(?:docker-compose|\.k8s|deploy|kubernetes).*",
+                                "monorepo": r"(?:packages|apps)(?:/|\..*)",
+                                "core": r"(?:src|app|services)(?:/|\..*)",
+                            }
+                            for cat, doc_list in raw_rules.items():
+                                pat = category_patterns.get(cat.lower(), rf"(?:{re.escape(cat)})(?:/|\..*)")
+                                docs_tuple = [
+                                    (
+                                        d if isinstance(d, str) else d.get("path"),
+                                        (d.get("title") if isinstance(d, dict) else Path(d).stem.replace("_", " ").title()),
+                                        (d.get("priority", "mandatory") if isinstance(d, dict) else "mandatory"),
+                                        f"Project-configured rule for '{cat}'",
+                                    )
+                                    for d in doc_list
+                                ]
+                                parsed_rules.append({"pattern": pat, "docs": docs_tuple})
+                            return parsed_rules
+                except Exception:
+                    pass
+        return []
+
+    def _infer_existing_docs_rules(self) -> list[dict[str, Any]]:
+        """Dynamically discovers existing markdown docs in the workspace and maps them to architectural triggers."""
+        docs_dir = self.workspace / "docs"
+        if not docs_dir.is_dir():
+            return []
+
+        rules: list[dict[str, Any]] = []
+        try:
+            for p in docs_dir.glob("**/*.md"):
+                if not p.is_file():
+                    continue
+                rel_doc = str(p.relative_to(self.workspace)).replace("\\", "/")
+                name_lower = p.name.lower()
+                doc_title = p.stem.replace("_", " ").title()
+
+                if any(k in name_lower for k in ("architecture", "overview", "system")):
+                    rules.append({
+                        "pattern": r"(?:src|app|services|routes?|models?|main)(?:/|\..*)",
+                        "docs": [(rel_doc, doc_title, "mandatory", "Core architecture or service structure altered")],
+                        "suggested_sections": ["Architecture", "System Overview"],
+                    })
+                elif any(k in name_lower for k in ("api", "endpoint", "openapi", "route")):
+                    rules.append({
+                        "pattern": r"(?:api|routes?|controllers?|handlers?|main|app)(?:/|\..*)",
+                        "docs": [(rel_doc, doc_title, "mandatory", "API endpoints or route handlers modified")],
+                        "suggested_sections": ["API Reference", "Endpoints"],
+                    })
+                elif any(k in name_lower for k in ("event", "messaging", "kafka", "rabbitmq", "pubsub")):
+                    rules.append({
+                        "pattern": r"(?:publisher|subscriber|consumer|producer|events?|kafka|rabbitmq|redis)(?:/|\..*)",
+                        "docs": [(rel_doc, doc_title, "mandatory", "Event topics or messaging handlers modified")],
+                        "suggested_sections": ["Event Architecture", "Topics"],
+                    })
+                elif any(k in name_lower for k in ("database", "schema", "model", "sql")):
+                    rules.append({
+                        "pattern": r"(?:models?|schema|entities|migrations)(?:/|\..*)|\.(?:sql)$",
+                        "docs": [(rel_doc, doc_title, "mandatory", "Database models or schema modified")],
+                        "suggested_sections": ["Database Schema", "Data Models"],
+                    })
+                elif any(k in name_lower for k in ("monorepo", "workspace")):
+                    rules.append({
+                        "pattern": r"(?:packages|apps)(?:/|\..*)",
+                        "docs": [(rel_doc, doc_title, "mandatory", "Monorepo applications or shared packages altered")],
+                        "suggested_sections": ["Monorepo Structure", "Workspaces"],
+                    })
+        except Exception:
+            pass
+
+        return rules
+
     def detect_impacted_docs(self, changed_files: list[str]) -> DocumentationImpactReport:
         """Analyzes a set of changed file paths and produces an impact report."""
-        rules = PI_LITE_DOC_RULES if self.is_internal_pi_lite else WORKING_PROJECT_DOC_RULES
+        project_rules = self._load_project_doc_rules()
+        dynamic_rules = self._infer_existing_docs_rules()
+        rules = PI_LITE_DOC_RULES if self.is_internal_pi_lite else (project_rules + dynamic_rules + WORKING_PROJECT_DOC_RULES)
         matched_items: dict[str, DocumentationChecklistItem] = {}
 
         for file_rel in changed_files:

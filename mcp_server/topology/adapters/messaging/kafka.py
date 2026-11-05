@@ -70,19 +70,33 @@ class KafkaMessagingAdapter(TopologyAdapter):
                             extra = {"group_id": group_id} if group_id else None
                             self._add_match(ctx, topic, "consume", "topic", node.lineno, topics, entities, relationships, extra_attrs=extra)
 
-        # 2. Non-Python regex passes with strict client prefixes
+        # 2. Non-Python regex passes with polyglot client support (kafkajs, kafka-go, confluent-kafka)
         else:
             text = ctx.get_text()
             if text:
+                # Extract any group ID in file context
+                gid_m = re.search(r'\b(?:groupId|group_id|GroupID)\s*:\s*["\']([^"\']+)["\']', text)
+                file_group_id = gid_m.group(1) if gid_m else None
+
                 patterns = [
-                    (r"\b(?:kafka_producer|producer)\.(?:send|produce)\(\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "publish", "topic"),
-                    (r"\b(?:kafka_consumer|consumer)\.subscribe\(\s*\[?\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "consume", "topic"),
+                    # Producer: publish topic
+                    (r'\b(?:kafka_producer|producer)\.(?:send|produce)\(\s*(?:\{\s*topic\s*:\s*|)["\']([A-Za-z0-9_.:/-]+)["\']', "publish", "topic"),
+                    # Go Writer: publish topic
+                    (r'\bkafka\.NewWriter\s*\(\s*kafka\.WriterConfig\s*\{.*?Topic\s*:\s*["\']([A-Za-z0-9_.:/-]+)["\']', "publish", "topic"),
+                    # Consumer: subscribe (standard array or kafkajs { topic: "..." } or { topics: ["..."] })
+                    (r'\b(?:kafka_consumer|consumer)\.subscribe\(\s*(?:\{\s*topics?\s*:\s*\[?\s*|\[?\s*)["\']([A-Za-z0-9_.:/-]+)["\']', "consume", "topic"),
+                    # Go Reader: consume topic
+                    (r'\bkafka\.NewReader\s*\(\s*kafka\.ReaderConfig\s*\{.*?Topic\s*:\s*["\']([A-Za-z0-9_.:/-]+)["\']', "consume", "topic"),
                 ]
                 for pat, role, dest_type in patterns:
-                    for m in re.finditer(pat, text):
+                    flags = re.DOTALL if "{" in pat else 0
+                    for m in re.finditer(pat, text, flags):
                         topic = m.group(1)
                         line_no = text[:m.start()].count("\n") + 1
-                        self._add_match(ctx, topic, role, dest_type, line_no, topics, entities, relationships, evidence=m.group(0))
+                        extra = None
+                        if role == "consume" and file_group_id:
+                            extra = {"group_id": file_group_id}
+                        self._add_match(ctx, topic, role, dest_type, line_no, topics, entities, relationships, evidence=m.group(0), extra_attrs=extra)
 
         return AdapterScanResult(
             entities=entities,

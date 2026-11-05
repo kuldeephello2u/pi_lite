@@ -200,6 +200,19 @@ class AccuracyEvaluator:
         conn_fn = expected_conns - discovered_conns
         conn_metrics = compute_metrics(len(conn_tp), len(conn_fp), len(conn_fn))
 
+        for c_key in sorted(conn_fp):
+            fps.append({
+                "dimension": "database_persistence",
+                "entity_key": f"{c_key[0]}->{c_key[1]}:connects_to",
+                "details": {"source": c_key[0], "target": c_key[1], "rel_type": "connects_to"}
+            })
+        for c_key in sorted(conn_fn):
+            fns.append({
+                "dimension": "database_persistence",
+                "entity_key": f"{c_key[0]}->{c_key[1]}:connects_to",
+                "expected": {"source": c_key[0], "target": c_key[1], "rel_type": "connects_to"}
+            })
+
         # 3b. Mappings (maps_to)
         expected_mappings = set()
         for rel in self.ground_truth.get("expected_relationships", []):
@@ -219,6 +232,19 @@ class AccuracyEvaluator:
         map_fp = discovered_mappings - expected_mappings
         map_fn = expected_mappings - discovered_mappings
         map_metrics = compute_metrics(len(map_tp), len(map_fp), len(map_fn))
+
+        for m_key in sorted(map_fp):
+            fps.append({
+                "dimension": "database_persistence",
+                "entity_key": f"{m_key[0]}->{m_key[1]}:maps_to",
+                "details": {"source": m_key[0], "target": m_key[1], "rel_type": "maps_to"}
+            })
+        for m_key in sorted(map_fn):
+            fns.append({
+                "dimension": "database_persistence",
+                "entity_key": f"{m_key[0]}->{m_key[1]}:maps_to",
+                "expected": {"source": m_key[0], "target": m_key[1], "rel_type": "maps_to"}
+            })
 
         # 3c. Queries (reads_from, writes_to)
         expected_queries = set()
@@ -240,6 +266,19 @@ class AccuracyEvaluator:
         qry_fn = expected_queries - discovered_queries
         qry_metrics = compute_metrics(len(qry_tp), len(qry_fp), len(qry_fn))
 
+        for q_key in sorted(qry_fp):
+            fps.append({
+                "dimension": "database_persistence",
+                "entity_key": f"{q_key[0]}->{q_key[1]}:{q_key[2]}",
+                "details": {"source": q_key[0], "target": q_key[1], "rel_type": q_key[2]}
+            })
+        for q_key in sorted(qry_fn):
+            fns.append({
+                "dimension": "database_persistence",
+                "entity_key": f"{q_key[0]}->{q_key[1]}:{q_key[2]}",
+                "expected": {"source": q_key[0], "target": q_key[1], "rel_type": q_key[2]}
+            })
+
         # 3d. Foreign Keys (foreign_key_to)
         expected_fks = set()
         for rel in self.ground_truth.get("expected_relationships", []):
@@ -259,6 +298,19 @@ class AccuracyEvaluator:
         fk_fp = discovered_fks - expected_fks
         fk_fn = expected_fks - discovered_fks
         fk_metrics = compute_metrics(len(fk_tp), len(fk_fp), len(fk_fn))
+
+        for f_key in sorted(fk_fp):
+            fps.append({
+                "dimension": "database_persistence",
+                "entity_key": f"{f_key[0]}->{f_key[1]}:foreign_key_to",
+                "details": {"source": f_key[0], "target": f_key[1], "rel_type": "foreign_key_to"}
+            })
+        for f_key in sorted(fk_fn):
+            fns.append({
+                "dimension": "database_persistence",
+                "entity_key": f"{f_key[0]}->{f_key[1]}:foreign_key_to",
+                "expected": {"source": f_key[0], "target": f_key[1], "rel_type": "foreign_key_to"}
+            })
 
         db_macro_f1 = round((conn_metrics["f1"] + map_metrics["f1"] + qry_metrics["f1"] + fk_metrics["f1"]) / 4.0, 4)
 
@@ -349,6 +401,19 @@ class AccuracyEvaluator:
         doc_tp = expected_docs & discovered_docs
         doc_fp = discovered_docs - expected_docs
         doc_fn = expected_docs - discovered_docs
+
+        for d_key in sorted(doc_fp):
+            fps.append({
+                "dimension": "documentation_drift",
+                "entity_key": d_key,
+                "details": {"doc_path": d_key}
+            })
+        for d_key in sorted(doc_fn):
+            fns.append({
+                "dimension": "documentation_drift",
+                "entity_key": d_key,
+                "expected": {"doc_path": d_key}
+            })
 
         mandatory_expected = set(expected_docs)
         mandatory_recalled = len(mandatory_expected & discovered_docs)

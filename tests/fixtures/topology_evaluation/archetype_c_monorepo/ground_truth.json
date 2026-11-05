@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "repository_archetype": "modular_monorepo",
-  "dataset_tier": "holdout",
+  "dataset_tier": "regression",
   "description": "Modular monorepo with multiple packages, shared internal libraries, deployable micro-apps, and independent event consumers.",
   "expected_services": [
     {

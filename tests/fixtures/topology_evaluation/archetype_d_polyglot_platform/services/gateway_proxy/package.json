@@ -1,0 +1,10 @@
+{
+  "name": "gateway_proxy",
+  "version": "1.0.0",
+  "description": "API Gateway Proxy for Polyglot Platform",
+  "main": "index.js",
+  "dependencies": {
+    "express": "^4.18.2"
+  }
+}
+

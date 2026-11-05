@@ -1,0 +1,20 @@
+rules:
+  - pattern: "services/gateway_proxy/.*"
+    docs:
+      - path: "docs/architecture.md"
+        title: "Architecture Overview"
+        priority: "mandatory"
+        reason: "Gateway proxy routes or configuration updated"
+  - pattern: "services/billing_service/app/main\\.py"
+    docs:
+      - path: "docs/billing_api.md"
+        title: "Billing API Reference"
+        priority: "mandatory"
+        reason: "Billing HTTP endpoints modified"
+  - pattern: ".*(?:events|main\\.rs).*"
+    docs:
+      - path: "docs/events.md"
+        title: "Event Messaging Specifications"
+        priority: "mandatory"
+        reason: "RabbitMQ event publishers or consumers modified"
+

@@ -131,6 +131,11 @@
       "source": "service:order_service",
       "target": "database_table:orders",
       "type": "writes_to"
+    },
+    {
+      "source": "service:order_service",
+      "target": "database_table:orders",
+      "type": "reads_from"
     }
   ],
   "expected_deployments": [

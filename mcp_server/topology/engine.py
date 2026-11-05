@@ -21,7 +21,7 @@ from .models import (
 )
 from .registry import TopologyAdapterRegistry, get_default_registry
 from .language_detection import detect_language, is_candidate_topology_file
-from .service_identity import ServiceIdentityResolver
+from .service_identity import ServiceIdentityResolver, SUPPORT_DIRS
 from .relationships import synthesize_relationships
 from .cache import (
     IncrementalTopologyCache,
@@ -279,9 +279,23 @@ class UniversalTopologyEngine:
         metrics.total_bytes_read = total_bytes_read
         metrics.duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
+        # Filter deployable and confirmed services for the public service inventory
+        confirmed_services = {
+            svc for svc, res in service_resolutions.items()
+            if (res.deployable or res.tier in ("confirmed_service", "probable_service"))
+            and res.tier != "repository_package" and svc != "root"
+        }
+        if not confirmed_services:
+            confirmed_services = {
+                svc for svc, res in service_resolutions.items()
+                if res.tier != "repository_package" and svc != "root"
+            }
+        if not confirmed_services and services:
+            confirmed_services = {s for s in services if s not in SUPPORT_DIRS} or {"root"}
+
         topology = ServiceTopology(
             root=str(root),
-            services=sorted(services),
+            services=sorted(confirmed_services),
             http_routes=sorted(all_http_routes, key=lambda x: (x.file, x.method, x.path)),
             proto_rpcs=sorted(all_proto_rpcs, key=lambda x: (x.file, x.service, x.rpc)),
             topics=sorted(all_topics, key=lambda x: (x.file, x.topic, x.role)),

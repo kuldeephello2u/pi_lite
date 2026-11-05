@@ -1,0 +1,155 @@
+{
+  "schema_version": "1.0",
+  "repository_archetype": "polyglot_platform",
+  "dataset_tier": "holdout",
+  "description": "Polyglot enterprise platform with Express gateway proxy, Python FastAPI billing service, and Rust Axum ledger service communicating via RabbitMQ message broker with PostgreSQL persistence.",
+  "expected_services": [
+    {
+      "id": "service:gateway_proxy",
+      "name": "gateway_proxy",
+      "tier": "confirmed_service",
+      "deployable": true,
+      "directory": "services/gateway_proxy"
+    },
+    {
+      "id": "service:billing_service",
+      "name": "billing_service",
+      "tier": "confirmed_service",
+      "deployable": true,
+      "directory": "services/billing_service"
+    },
+    {
+      "id": "service:ledger_service",
+      "name": "ledger_service",
+      "tier": "confirmed_service",
+      "deployable": true,
+      "directory": "services/ledger_service"
+    }
+  ],
+  "expected_routes": [
+    {
+      "method": "GET",
+      "path": "/health",
+      "service": "gateway_proxy",
+      "framework": "express",
+      "file": "services/gateway_proxy/index.js"
+    },
+    {
+      "method": "POST",
+      "path": "/api/checkout",
+      "service": "gateway_proxy",
+      "framework": "express",
+      "file": "services/gateway_proxy/index.js"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/invoices",
+      "service": "billing_service",
+      "framework": "fastapi",
+      "file": "services/billing_service/app/main.py"
+    },
+    {
+      "method": "POST",
+      "path": "/ledger/entries",
+      "service": "ledger_service",
+      "framework": "axum",
+      "file": "services/ledger_service/src/main.rs"
+    }
+  ],
+  "expected_topics": [
+    {
+      "name": "invoices.issued",
+      "broker": "rabbitmq",
+      "destination_type": "queue",
+      "producers": ["billing_service"],
+      "consumers": ["ledger_service"]
+    }
+  ],
+  "expected_databases": [
+    {
+      "engine": "postgresql",
+      "name": "billing_db",
+      "service": "billing_service"
+    },
+    {
+      "engine": "postgresql",
+      "name": "ledger_db",
+      "service": "ledger_service"
+    }
+  ],
+  "expected_tables": [
+    {
+      "table_name": "invoices",
+      "model_class": "Invoice",
+      "database": "billing_db",
+      "inference_method": "explicit_orm_declaration"
+    }
+  ],
+  "expected_relationships": [
+    {
+      "source": "service:billing_service",
+      "target": "message_topic:invoices.issued",
+      "type": "publishes_to"
+    },
+    {
+      "source": "service:ledger_service",
+      "target": "message_topic:invoices.issued",
+      "type": "consumes_from"
+    },
+    {
+      "source": "service:billing_service",
+      "target": "database:billing_db",
+      "type": "connects_to"
+    },
+    {
+      "source": "service:ledger_service",
+      "target": "database:ledger_db",
+      "type": "connects_to"
+    },
+    {
+      "source": "orm_model:Invoice",
+      "target": "database_table:invoices",
+      "type": "maps_to"
+    },
+    {
+      "source": "service:billing_service",
+      "target": "database_table:invoices",
+      "type": "writes_to"
+    }
+  ],
+  "expected_deployments": [
+    {
+      "name": "gateway_proxy",
+      "kind": "compose_service",
+      "target_service": "gateway_proxy"
+    },
+    {
+      "name": "billing_service",
+      "kind": "compose_service",
+      "target_service": "billing_service"
+    },
+    {
+      "name": "ledger_service",
+      "kind": "compose_service",
+      "target_service": "ledger_service"
+    }
+  ],
+  "expected_doc_dependencies": [
+    {
+      "doc_path": "docs/architecture.md",
+      "mandatory_for_paths": ["services/gateway_proxy/index.js"]
+    },
+    {
+      "doc_path": "docs/billing_api.md",
+      "mandatory_for_paths": ["services/billing_service/app/main.py"]
+    },
+    {
+      "doc_path": "docs/events.md",
+      "mandatory_for_paths": [
+        "services/billing_service/app/events.py",
+        "services/ledger_service/src/main.rs"
+      ]
+    }
+  ]
+}
+

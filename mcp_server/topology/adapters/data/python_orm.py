@@ -55,10 +55,22 @@ class PythonOrmAdapter(TopologyAdapter):
 
         # Track imported names from AST
         imported_symbols: set[str] = set()
+        model_imported_symbols: set[str] = set()
+        excluded_classes = {
+            "FastAPI", "APIRouter", "Flask", "SessionLocal", "Session", "sessionmaker",
+            "scoped_session", "Engine", "Base", "Model", "Response", "Request",
+            "HTTPException", "Depends", "Header", "Query", "Path", "Body", "Security",
+            "CORSMiddleware", "Middleware", "Settings", "Config", "BaseSettings",
+        }
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
+                mod = (node.module or "").lower()
+                is_model_mod = any(k in mod for k in ("model", "schema", "entity", "db", "table"))
                 for alias in node.names:
-                    imported_symbols.add(alias.asname or alias.name)
+                    sym = alias.asname or alias.name
+                    imported_symbols.add(sym)
+                    if is_model_mod and sym not in excluded_classes and sym[0].isupper():
+                        model_imported_symbols.add(sym)
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     imported_symbols.add(alias.asname or alias.name)
@@ -215,7 +227,7 @@ class PythonOrmAdapter(TopologyAdapter):
         read_methods = {"query", "select", "filter", "filter_by", "all", "first", "get", "find"}
         write_methods = {"add", "add_all", "delete", "create", "commit", "update"}
 
-        # Track local model variable instantiations: e.g. cust = Customer(...)
+        # Track local model variable instantiations: e.g. cust = Customer(...) or order = Order(...)
         local_var_tables: dict[str, str] = {}
         for node in ast.walk(tree):
             if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
@@ -225,13 +237,15 @@ class PythonOrmAdapter(TopologyAdapter):
                     called_cls = call_func.id
                 elif isinstance(call_func, ast.Attribute):
                     called_cls = call_func.attr
-                if called_cls and (called_cls in known_models or called_cls in imported_symbols or called_cls[0].isupper()):
-                    tbl = known_models.get(called_cls, _camel_to_snake_plural(called_cls))
-                    for target in node.targets:
-                        if isinstance(target, ast.Name):
-                            local_var_tables[target.id] = tbl
+                if called_cls and called_cls not in excluded_classes:
+                    if called_cls in known_models or called_cls in model_imported_symbols:
+                        tbl = known_models.get(called_cls, _camel_to_snake_plural(called_cls))
+                        for target in node.targets:
+                            if isinstance(target, ast.Name):
+                                local_var_tables[target.id] = tbl
 
         existing_rel_sigs = {(r.source_id, r.target_id, r.rel_type) for r in relationships}
+        framework_callers = {"app", "router", "client", "request", "response"}
 
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
@@ -243,6 +257,9 @@ class PythonOrmAdapter(TopologyAdapter):
                         caller_name = node.func.value.id
                 elif isinstance(node.func, ast.Name):
                     method_name = node.func.id
+
+                if caller_name in framework_callers:
+                    continue
 
                 target_table = None
                 matched_model = None
@@ -264,7 +281,7 @@ class PythonOrmAdapter(TopologyAdapter):
                                 target_table = local_var_tables[arg.id]
                                 matched_model = arg.id
                                 break
-                            elif (arg.id in imported_symbols or arg.id[0].isupper()) and method_name in read_methods:
+                            elif arg.id in model_imported_symbols and method_name in read_methods:
                                 matched_model = arg.id
                                 target_table = _camel_to_snake_plural(arg.id)
                                 break

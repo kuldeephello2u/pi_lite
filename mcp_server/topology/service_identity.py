@@ -181,17 +181,17 @@ class FallbackRootStrategy:
     def infer_service(self, root: Path, file_path: Path) -> ServiceResolution:
         try:
             rel = file_path.relative_to(root)
+            if rel.parts and rel.parts[0] in SUPPORT_DIRS:
+                return ServiceResolution(
+                    service=rel.parts[0],
+                    tier="repository_package",
+                    confidence=0.4,
+                    source="repository_structure",
+                    evidence=f"Support directory: {rel.parts[0]}",
+                    deployable=False,
+                )
             if rel.parts and len(rel.parts) > 1 and rel.parts[0] not in {"src", "app", "lib"}:
                 top_dir = rel.parts[0]
-                if top_dir in SUPPORT_DIRS:
-                    return ServiceResolution(
-                        service=top_dir,
-                        tier="repository_package",
-                        confidence=0.4,
-                        source="repository_structure",
-                        evidence=f"Support directory: {top_dir}",
-                        deployable=False,
-                    )
                 return ServiceResolution(
                     service=top_dir,
                     tier="probable_component",
@@ -199,6 +199,24 @@ class FallbackRootStrategy:
                     source="heuristic",
                     evidence=f"Top-level directory component: {top_dir}",
                     deployable=False,
+                )
+
+            # Check if root workspace is a deployable monolith application
+            has_multiservice = any((root / marker).is_dir() for marker in ("services", "apps", "microservices"))
+            is_monolith = not has_multiservice and (
+                (root / "Dockerfile").is_file()
+                or (root / "app").is_dir()
+                or (root / "src").is_dir()
+            )
+            if is_monolith and (not rel.parts or rel.parts[0] in {"src", "app", "lib"} or len(rel.parts) == 1):
+                root_name = root.name.lower()
+                return ServiceResolution(
+                    service=root_name,
+                    tier="confirmed_service",
+                    confidence=0.95,
+                    source="workspace_monolith",
+                    evidence=f"Root monolith service: {root_name}",
+                    deployable=True,
                 )
         except ValueError:
             pass

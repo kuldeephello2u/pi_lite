@@ -1,0 +1,60 @@
+version: "3.8"
+
+services:
+  gateway_proxy:
+    build: ./services/gateway_proxy
+    ports:
+      - "8080:8080"
+    environment:
+      - BILLING_SERVICE_URL=http://billing_service:8000
+      - LEDGER_SERVICE_URL=http://ledger_service:9000
+    depends_on:
+      - billing_service
+      - ledger_service
+
+  billing_service:
+    build: ./services/billing_service
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql://billing_user:billing_pass@postgres-billing:5432/billing_db
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672/
+    depends_on:
+      - rabbitmq
+      - postgres-billing
+
+  ledger_service:
+    build: ./services/ledger_service
+    ports:
+      - "9000:9000"
+    environment:
+      - DATABASE_URL=postgres://ledger_user:ledger_pass@postgres-ledger:5432/ledger_db
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672/
+    depends_on:
+      - rabbitmq
+      - postgres-ledger
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+
+  postgres-billing:
+    image: postgres:15
+    environment:
+      - POSTGRES_DB=billing_db
+      - POSTGRES_USER=billing_user
+      - POSTGRES_PASSWORD=billing_pass
+    ports:
+      - "5432:5432"
+
+  postgres-ledger:
+    image: postgres:15
+    environment:
+      - POSTGRES_DB=ledger_db
+      - POSTGRES_USER=ledger_user
+      - POSTGRES_PASSWORD=ledger_pass
+    ports:
+      - "5433:5432"
+

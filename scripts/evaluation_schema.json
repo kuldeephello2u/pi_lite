@@ -24,11 +24,11 @@
     },
     "repository_archetype": {
       "type": "string",
-      "enum": ["monolith", "microservices", "modular_monorepo"]
+      "enum": ["monolith", "microservices", "modular_monorepo", "polyglot_platform"]
     },
     "dataset_tier": {
       "type": "string",
-      "enum": ["calibration", "holdout"]
+      "enum": ["calibration", "holdout", "regression"]
     },
     "repository_commit": {
       "type": "string"

@@ -124,7 +124,7 @@ async def test_archetype_b_microservices_report_schema_and_metrics():
 
 
 @pytest.mark.asyncio
-async def test_archetype_c_monorepo_holdout_evaluation():
+async def test_archetype_c_monorepo_regression_evaluation():
     fixture_path = FIXTURES_DIR / "archetype_c_monorepo"
     evaluator = AccuracyEvaluator(fixture_path)
     report = await evaluator.generate_report(mode="full", iterations=2)
@@ -133,9 +133,32 @@ async def test_archetype_c_monorepo_holdout_evaluation():
         schema = json.load(f)
 
     jsonschema.validate(instance=report, schema=schema)
-    assert report["dataset_tier"] == "holdout"
+    assert report["dataset_tier"] == "regression"
 
     metrics = report["metrics"]
+    assert metrics["service_boundaries"]["f1"] == 1.0
     assert metrics["api_routes"]["f1"] == 1.0
     assert metrics["database_persistence"]["macro_f1"] == 1.0
     assert metrics["event_fanout"]["f1"] == 1.0
+    assert metrics["documentation_drift"]["mandatory_recall"] == 1.0
+
+
+@pytest.mark.asyncio
+async def test_archetype_d_polyglot_platform_holdout_evaluation():
+    fixture_path = FIXTURES_DIR / "archetype_d_polyglot_platform"
+    evaluator = AccuracyEvaluator(fixture_path)
+    report = await evaluator.generate_report(mode="full", iterations=2)
+
+    with open(SCHEMA_FILE, "r", encoding="utf-8") as f:
+        schema = json.load(f)
+
+    jsonschema.validate(instance=report, schema=schema)
+    assert report["dataset_tier"] == "holdout"
+    assert report["repository_archetype"] == "polyglot_platform"
+
+    metrics = report["metrics"]
+    assert metrics["service_boundaries"]["f1"] == 1.0
+    assert metrics["api_routes"]["f1"] == 1.0
+    assert metrics["database_persistence"]["macro_f1"] == 1.0
+    assert metrics["event_fanout"]["f1"] == 1.0
+    assert metrics["documentation_drift"]["mandatory_recall"] == 1.0

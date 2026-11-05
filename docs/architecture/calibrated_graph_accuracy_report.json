@@ -1,0 +1,580 @@
+[
+  {
+    "evaluation_version": "1.0",
+    "timestamp": "2026-11-05T21:34:22Z",
+    "repository_archetype": "monolith",
+    "dataset_tier": "calibration",
+    "repository_commit": "a055e6a9a585fa0642a49e892ff232133dd04006",
+    "scanner_version": "pi-lite-universal-v1",
+    "metrics": {
+      "service_boundaries": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "true_positives": 1,
+        "false_positives": 0,
+        "false_negatives": 0,
+        "tp": 1,
+        "fp": 0,
+        "fn": 0
+      },
+      "api_routes": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "true_positives": 6,
+        "false_positives": 0,
+        "false_negatives": 0,
+        "tp": 6,
+        "fp": 0,
+        "fn": 0
+      },
+      "database_persistence": {
+        "connections": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "true_positives": 1,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "tp": 1,
+          "fp": 0,
+          "fn": 0
+        },
+        "mappings": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "true_positives": 3,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "tp": 3,
+          "fp": 0,
+          "fn": 0
+        },
+        "queries": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "true_positives": 3,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "tp": 3,
+          "fp": 0,
+          "fn": 0
+        },
+        "foreign_keys": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "true_positives": 1,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "tp": 1,
+          "fp": 0,
+          "fn": 0
+        },
+        "macro_f1": 1.0
+      },
+      "event_fanout": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "true_positives": 0,
+        "false_positives": 0,
+        "false_negatives": 0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "consumer_group_f1": 1.0
+      },
+      "documentation_drift": {
+        "precision": 0.25,
+        "recall": 1.0,
+        "f1": 0.4,
+        "true_positives": 1,
+        "false_positives": 3,
+        "false_negatives": 0,
+        "tp": 1,
+        "fp": 3,
+        "fn": 0,
+        "mandatory_recall": 1.0
+      }
+    },
+    "coverage": {
+      "total_files": 8,
+      "analyzed_files": 7,
+      "unsupported_files": 1,
+      "partial_files": 0,
+      "unsupported_languages": [
+        "md"
+      ]
+    },
+    "latency_breakdown": {
+      "operational_profile": {
+        "engine_ms": 20.59,
+        "translation_ms": 0.25,
+        "serialization_ms": 0.62,
+        "correlation_ms": 0.0,
+        "total_mcp_ms": 21.46
+      },
+      "steady_state_profile": {
+        "engine_ms": 13.27,
+        "translation_ms": 0.26,
+        "serialization_ms": 0.65,
+        "correlation_ms": 0.01,
+        "total_mcp_ms": 14.18
+      }
+    },
+    "diagnostics": {
+      "false_positives": [
+        {
+          "dimension": "documentation_drift",
+          "entity_key": "README.md",
+          "details": {
+            "doc_path": "README.md"
+          }
+        },
+        {
+          "dimension": "documentation_drift",
+          "entity_key": "docs/database.md",
+          "details": {
+            "doc_path": "docs/database.md"
+          }
+        },
+        {
+          "dimension": "documentation_drift",
+          "entity_key": "docs/schema.md",
+          "details": {
+            "doc_path": "docs/schema.md"
+          }
+        }
+      ],
+      "false_negatives": [],
+      "unresolved_relationships": []
+    }
+  },
+  {
+    "evaluation_version": "1.0",
+    "timestamp": "2026-11-05T21:34:23Z",
+    "repository_archetype": "microservices",
+    "dataset_tier": "calibration",
+    "repository_commit": "a055e6a9a585fa0642a49e892ff232133dd04006",
+    "scanner_version": "pi-lite-universal-v1",
+    "metrics": {
+      "service_boundaries": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "true_positives": 3,
+        "false_positives": 0,
+        "false_negatives": 0,
+        "tp": 3,
+        "fp": 0,
+        "fn": 0
+      },
+      "api_routes": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "true_positives": 4,
+        "false_positives": 0,
+        "false_negatives": 0,
+        "tp": 4,
+        "fp": 0,
+        "fn": 0
+      },
+      "database_persistence": {
+        "connections": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "true_positives": 3,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "tp": 3,
+          "fp": 0,
+          "fn": 0
+        },
+        "mappings": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "true_positives": 1,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "tp": 1,
+          "fp": 0,
+          "fn": 0
+        },
+        "queries": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "true_positives": 2,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "tp": 2,
+          "fp": 0,
+          "fn": 0
+        },
+        "foreign_keys": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "true_positives": 0,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "macro_f1": 1.0
+      },
+      "event_fanout": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "true_positives": 3,
+        "false_positives": 0,
+        "false_negatives": 0,
+        "tp": 3,
+        "fp": 0,
+        "fn": 0,
+        "consumer_group_f1": 0.6667
+      },
+      "documentation_drift": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "true_positives": 2,
+        "false_positives": 0,
+        "false_negatives": 0,
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "mandatory_recall": 1.0
+      }
+    },
+    "coverage": {
+      "total_files": 14,
+      "analyzed_files": 12,
+      "unsupported_files": 2,
+      "partial_files": 0,
+      "unsupported_languages": [
+        "md"
+      ]
+    },
+    "latency_breakdown": {
+      "operational_profile": {
+        "engine_ms": 13.54,
+        "translation_ms": 0.16,
+        "serialization_ms": 0.47,
+        "correlation_ms": 0.0,
+        "total_mcp_ms": 14.16
+      },
+      "steady_state_profile": {
+        "engine_ms": 13.45,
+        "translation_ms": 0.15,
+        "serialization_ms": 0.43,
+        "correlation_ms": 0.01,
+        "total_mcp_ms": 14.05
+      }
+    },
+    "diagnostics": {
+      "false_positives": [],
+      "false_negatives": [],
+      "unresolved_relationships": []
+    }
+  },
+  {
+    "evaluation_version": "1.0",
+    "timestamp": "2026-11-05T21:34:24Z",
+    "repository_archetype": "modular_monorepo",
+    "dataset_tier": "regression",
+    "repository_commit": "a055e6a9a585fa0642a49e892ff232133dd04006",
+    "scanner_version": "pi-lite-universal-v1",
+    "metrics": {
+      "service_boundaries": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "true_positives": 2,
+        "false_positives": 0,
+        "false_negatives": 0,
+        "tp": 2,
+        "fp": 0,
+        "fn": 0
+      },
+      "api_routes": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "true_positives": 4,
+        "false_positives": 0,
+        "false_negatives": 0,
+        "tp": 4,
+        "fp": 0,
+        "fn": 0
+      },
+      "database_persistence": {
+        "connections": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "true_positives": 1,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "tp": 1,
+          "fp": 0,
+          "fn": 0
+        },
+        "mappings": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "true_positives": 2,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "tp": 2,
+          "fp": 0,
+          "fn": 0
+        },
+        "queries": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "true_positives": 0,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "foreign_keys": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "true_positives": 1,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "tp": 1,
+          "fp": 0,
+          "fn": 0
+        },
+        "macro_f1": 1.0
+      },
+      "event_fanout": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "true_positives": 1,
+        "false_positives": 0,
+        "false_negatives": 0,
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "consumer_group_f1": 1.0
+      },
+      "documentation_drift": {
+        "precision": 0.25,
+        "recall": 1.0,
+        "f1": 0.4,
+        "true_positives": 1,
+        "false_positives": 3,
+        "false_negatives": 0,
+        "tp": 1,
+        "fp": 3,
+        "fn": 0,
+        "mandatory_recall": 1.0
+      }
+    },
+    "coverage": {
+      "total_files": 14,
+      "analyzed_files": 13,
+      "unsupported_files": 1,
+      "partial_files": 0,
+      "unsupported_languages": [
+        "md"
+      ]
+    },
+    "latency_breakdown": {
+      "operational_profile": {
+        "engine_ms": 12.97,
+        "translation_ms": 0.18,
+        "serialization_ms": 0.53,
+        "correlation_ms": 0.0,
+        "total_mcp_ms": 13.68
+      },
+      "steady_state_profile": {
+        "engine_ms": 13.14,
+        "translation_ms": 0.19,
+        "serialization_ms": 0.52,
+        "correlation_ms": 0.01,
+        "total_mcp_ms": 13.86
+      }
+    },
+    "diagnostics": {
+      "false_positives": [
+        {
+          "dimension": "documentation_drift",
+          "entity_key": "README.md",
+          "details": {
+            "doc_path": "README.md"
+          }
+        },
+        {
+          "dimension": "documentation_drift",
+          "entity_key": "docs/api.md",
+          "details": {
+            "doc_path": "docs/api.md"
+          }
+        },
+        {
+          "dimension": "documentation_drift",
+          "entity_key": "openapi.yaml",
+          "details": {
+            "doc_path": "openapi.yaml"
+          }
+        }
+      ],
+      "false_negatives": [],
+      "unresolved_relationships": []
+    }
+  },
+  {
+    "evaluation_version": "1.0",
+    "timestamp": "2026-11-05T21:34:25Z",
+    "repository_archetype": "polyglot_platform",
+    "dataset_tier": "holdout",
+    "repository_commit": "a055e6a9a585fa0642a49e892ff232133dd04006",
+    "scanner_version": "pi-lite-universal-v1",
+    "metrics": {
+      "service_boundaries": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "true_positives": 3,
+        "false_positives": 0,
+        "false_negatives": 0,
+        "tp": 3,
+        "fp": 0,
+        "fn": 0
+      },
+      "api_routes": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "true_positives": 4,
+        "false_positives": 0,
+        "false_negatives": 0,
+        "tp": 4,
+        "fp": 0,
+        "fn": 0
+      },
+      "database_persistence": {
+        "connections": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "true_positives": 2,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "tp": 2,
+          "fp": 0,
+          "fn": 0
+        },
+        "mappings": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "true_positives": 1,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "tp": 1,
+          "fp": 0,
+          "fn": 0
+        },
+        "queries": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "true_positives": 1,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "tp": 1,
+          "fp": 0,
+          "fn": 0
+        },
+        "foreign_keys": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "true_positives": 0,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "macro_f1": 1.0
+      },
+      "event_fanout": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "true_positives": 2,
+        "false_positives": 0,
+        "false_negatives": 0,
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "consumer_group_f1": 1.0
+      },
+      "documentation_drift": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "true_positives": 3,
+        "false_positives": 0,
+        "false_negatives": 0,
+        "tp": 3,
+        "fp": 0,
+        "fn": 0,
+        "mandatory_recall": 1.0
+      }
+    },
+    "coverage": {
+      "total_files": 15,
+      "analyzed_files": 10,
+      "unsupported_files": 5,
+      "partial_files": 0,
+      "unsupported_languages": [
+        "md",
+        "toml",
+        "txt"
+      ]
+    },
+    "latency_breakdown": {
+      "operational_profile": {
+        "engine_ms": 14.51,
+        "translation_ms": 0.11,
+        "serialization_ms": 0.3,
+        "correlation_ms": 0.0,
+        "total_mcp_ms": 14.92
+      },
+      "steady_state_profile": {
+        "engine_ms": 14.1,
+        "translation_ms": 0.09,
+        "serialization_ms": 0.29,
+        "correlation_ms": 0.01,
+        "total_mcp_ms": 14.49
+      }
+    },
+    "diagnostics": {
+      "false_positives": [],
+      "false_negatives": [],
+      "unresolved_relationships": []
+    }
+  }
+]
