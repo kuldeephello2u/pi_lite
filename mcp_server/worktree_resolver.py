@@ -641,3 +641,243 @@ def get_worktree_diagnostics(target_path: Union[str, Path]) -> Dict[str, Any]:
         "associated_worktrees_count": len(all_wts),
         "associated_worktrees": all_wts,
     }
+
+
+class RouteType(str, Enum):
+    """Routing disposition for CBM SQLite database access."""
+    DIRECT = "direct"
+    SHARED_PRIMARY = "shared_primary"
+    DIVERGENT_FALLBACK = "divergent_fallback"
+    NON_GIT = "non_git"
+
+
+@dataclass(frozen=True)
+class DatabaseRoute:
+    """Resolved routing target for CBM database operations."""
+    route_type: RouteType
+    target_workspace: str
+    target_project_id: str
+    effective_workspace: str
+    effective_project_id: str
+    db_path: Optional[Path]
+    is_aliased: bool
+    is_safe: bool
+    worktree_identity: WorktreeIdentity
+    canonical_identity: Optional[WorktreeIdentity]
+    indexed_commit: Optional[str]
+    divergence_reason: Optional[str] = None
+    resolution_time_ms: float = 0.0
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Convert DatabaseRoute to JSON-serializable dictionary."""
+        d = asdict(self)
+        d["route_type"] = self.route_type.value
+        d["db_path"] = str(self.db_path) if self.db_path else None
+        d["worktree_identity"] = self.worktree_identity.to_dict()
+        d["canonical_identity"] = self.canonical_identity.to_dict() if self.canonical_identity else None
+        return d
+
+
+def get_sidecar_path(db_path: Union[str, Path]) -> Path:
+    """Returns sidecar metadata path for a CBM database."""
+    p = Path(db_path).resolve()
+    return p.with_name(f"{p.name}.meta.json")
+
+
+def get_database_indexed_commit(db_path: Union[str, Path]) -> Optional[str]:
+    """Reads recorded indexed commit from database sidecar metadata if available."""
+    sidecar = get_sidecar_path(db_path)
+    if not sidecar.exists():
+        return None
+    try:
+        import json
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+        return data.get("indexed_commit") or data.get("commit_sha")
+    except Exception as exc:
+        logger.debug("Failed to read sidecar %s: %s", sidecar, exc)
+        return None
+
+
+def record_database_indexed_commit(
+    db_path: Union[str, Path],
+    commit_sha: str,
+    root_path: str,
+    project_id: Optional[str] = None,
+) -> Path:
+    """Atomically writes sidecar metadata recording the exact commit indexed by CBM."""
+    import json
+    sidecar = get_sidecar_path(db_path)
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "project_id": project_id or Path(db_path).stem,
+        "root_path": os.path.abspath(root_path),
+        "indexed_commit": commit_sha,
+        "indexed_at": time.time(),
+    }
+    tmp_path = sidecar.with_name(f"{sidecar.name}.tmp.{time.time_ns()}")
+    tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(str(tmp_path), str(sidecar))
+    return sidecar
+
+
+def get_cbm_cache_db_path(project_id: str) -> Path:
+    """Returns standard CBM SQLite database path for a project ID."""
+    return Path.home() / ".cache" / "codebase-memory-mcp" / f"{project_id}.db"
+
+
+def resolve_database_route(
+    target_path_or_ws: Union[str, Path],
+    timeout_sec: float = 2.0,
+    custom_cache_root: Optional[Union[str, Path]] = None,
+) -> DatabaseRoute:
+    """
+    Deterministically resolves the safe CBM SQLite database route for a workspace or file.
+
+    Enforces Phase 11 Invariants:
+    1. Direct Route: If the target workspace has its own valid SQLite database, routes directly.
+    2. Shared Primary: If the target is a linked worktree whose HEAD exactly matches the canonical
+       repository's HEAD or indexed commit, routes to the primary database with is_aliased=True.
+    3. Divergent Fallback: If the worktree HEAD diverges from the primary HEAD / indexed commit,
+       strictly refuses to alias and returns DIVERGENT_FALLBACK so caller uses CLI or independent index.
+    4. Non-Git: If not in a git repo, routes directly if a DB exists.
+    """
+    t_start = time.perf_counter()
+    ident = resolve_worktree_identity(target_path_or_ws, timeout_sec=timeout_sec)
+
+    target_ws = ident.worktree_root or os.path.abspath(str(target_path_or_ws))
+    target_project_id = str(target_ws).replace("/", "-").strip("-")
+
+    def _db_for(pid: str) -> Path:
+        if custom_cache_root:
+            return Path(custom_cache_root) / f"{pid}.db"
+        return get_cbm_cache_db_path(pid)
+
+    own_db = _db_for(target_project_id)
+
+    # 1. Non-git workspace
+    if not ident.is_git:
+        elapsed = (time.perf_counter() - t_start) * 1000.0
+        return DatabaseRoute(
+            route_type=RouteType.NON_GIT,
+            target_workspace=target_ws,
+            target_project_id=target_project_id,
+            effective_workspace=target_ws,
+            effective_project_id=target_project_id,
+            db_path=own_db if own_db.exists() else None,
+            is_aliased=False,
+            is_safe=own_db.exists(),
+            worktree_identity=ident,
+            canonical_identity=None,
+            indexed_commit=None,
+            divergence_reason=None if own_db.exists() else "No indexed database found for non-git path",
+            resolution_time_ms=elapsed,
+        )
+
+    # 2. Primary root repository
+    if not ident.is_linked:
+        elapsed = (time.perf_counter() - t_start) * 1000.0
+        db_exists = own_db.exists()
+        indexed_commit = get_database_indexed_commit(own_db) if db_exists else None
+        return DatabaseRoute(
+            route_type=RouteType.DIRECT,
+            target_workspace=target_ws,
+            target_project_id=target_project_id,
+            effective_workspace=target_ws,
+            effective_project_id=target_project_id,
+            db_path=own_db if db_exists else None,
+            is_aliased=False,
+            is_safe=db_exists,
+            worktree_identity=ident,
+            canonical_identity=ident,
+            indexed_commit=indexed_commit,
+            divergence_reason=None if db_exists else f"Primary database not found at {own_db}",
+            resolution_time_ms=elapsed,
+        )
+
+    # 3. Linked worktree
+    # If the worktree has its own dedicated database, use it directly
+    if own_db.exists():
+        elapsed = (time.perf_counter() - t_start) * 1000.0
+        indexed_commit = get_database_indexed_commit(own_db)
+        return DatabaseRoute(
+            route_type=RouteType.DIRECT,
+            target_workspace=target_ws,
+            target_project_id=target_project_id,
+            effective_workspace=target_ws,
+            effective_project_id=target_project_id,
+            db_path=own_db,
+            is_aliased=False,
+            is_safe=True,
+            worktree_identity=ident,
+            canonical_identity=None,
+            indexed_commit=indexed_commit,
+            divergence_reason=None,
+            resolution_time_ms=elapsed,
+        )
+
+    # Worktree has no dedicated DB -> Evaluate safe aliasing against canonical primary repository
+    canonical_root = ident.canonical_root or target_ws
+    canonical_project_id = str(canonical_root).replace("/", "-").strip("-")
+    canonical_db = _db_for(canonical_project_id)
+
+    if not canonical_db.exists():
+        elapsed = (time.perf_counter() - t_start) * 1000.0
+        return DatabaseRoute(
+            route_type=RouteType.DIVERGENT_FALLBACK,
+            target_workspace=target_ws,
+            target_project_id=target_project_id,
+            effective_workspace=target_ws,
+            effective_project_id=target_project_id,
+            db_path=None,
+            is_aliased=False,
+            is_safe=False,
+            worktree_identity=ident,
+            canonical_identity=None,
+            indexed_commit=None,
+            divergence_reason=f"Canonical database does not exist at {canonical_db}",
+            resolution_time_ms=elapsed,
+        )
+
+    canon_ident = resolve_worktree_identity(canonical_root, timeout_sec=timeout_sec)
+    indexed_commit = get_database_indexed_commit(canonical_db)
+    reference_commit = indexed_commit or canon_ident.head_commit
+
+    # Verification: Does the worktree HEAD match the primary indexed commit?
+    wt_head = ident.head_commit
+    if wt_head and reference_commit and wt_head == reference_commit:
+        elapsed = (time.perf_counter() - t_start) * 1000.0
+        return DatabaseRoute(
+            route_type=RouteType.SHARED_PRIMARY,
+            target_workspace=target_ws,
+            target_project_id=target_project_id,
+            effective_workspace=canonical_root,
+            effective_project_id=canonical_project_id,
+            db_path=canonical_db,
+            is_aliased=True,
+            is_safe=True,
+            worktree_identity=ident,
+            canonical_identity=canon_ident,
+            indexed_commit=reference_commit,
+            divergence_reason=None,
+            resolution_time_ms=elapsed,
+        )
+
+    # Divergent commits -> MUST NOT alias! Fail closed to fallback
+    elapsed = (time.perf_counter() - t_start) * 1000.0
+    ref_short = reference_commit[:8] if reference_commit else "unknown"
+    wt_short = wt_head[:8] if wt_head else "unknown"
+    return DatabaseRoute(
+        route_type=RouteType.DIVERGENT_FALLBACK,
+        target_workspace=target_ws,
+        target_project_id=target_project_id,
+        effective_workspace=target_ws,
+        effective_project_id=target_project_id,
+        db_path=None,
+        is_aliased=False,
+        is_safe=False,
+        worktree_identity=ident,
+        canonical_identity=canon_ident,
+        indexed_commit=indexed_commit,
+        divergence_reason=f"Worktree HEAD ({wt_short}) diverges from canonical reference commit ({ref_short})",
+        resolution_time_ms=elapsed,
+    )

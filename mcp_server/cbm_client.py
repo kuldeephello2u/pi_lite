@@ -8,6 +8,7 @@ import time
 from typing import Any, Optional
 from mcp_server.working_tree_overlay import WorkingTreeOverlay
 from mcp_server.cbm_sqlite import SQLiteReadAdapter, CBMDatabaseError
+from mcp_server.worktree_resolver import resolve_database_route, RouteType, DatabaseRoute
 from mcp_server.cbm_shadow import (
     ShadowAuditLedger,
     ShadowComparisonResult,
@@ -241,13 +242,17 @@ class CBMClient:
             shadow_mode = shadow_flag
             sqlite_success = False
 
-            if use_sqlite:
-                db_path = self.get_db_path(project_id)
+            route = resolve_database_route(target_ws)
+            active_db_path = route.db_path
+            active_project_id = route.effective_project_id
+            active_ws = route.effective_workspace
+
+            if use_sqlite and route.is_safe and active_db_path:
                 t_adapt_start = time.perf_counter()
                 try:
-                    await self.sqlite_adapter.validate_schema(str(db_path), str(target_ws), project_id)
+                    await self.sqlite_adapter.validate_schema(str(active_db_path), str(active_ws), active_project_id)
                     res_sqlite = await self.sqlite_adapter.inspect_file(
-                        str(db_path), project_id, clean_rel, clean_raw, limit_calls=50
+                        str(active_db_path), active_project_id, clean_rel, clean_raw, limit_calls=50
                     )
                     adapter_total_ms = (time.perf_counter() - t_adapt_start) * 1000.0
                     symbols = res_sqlite.get("symbols", [])
@@ -263,9 +268,15 @@ class CBMClient:
                     symbols = []
                     outgoing_calls = []
                     symbols_data = []
+            elif use_sqlite and not route.is_safe:
+                logger.debug(
+                    "SQLite fast path not safe for workspace %s (%s); using CBM CLI fallback",
+                    target_ws, route.divergence_reason or "unknown"
+                )
 
             if not sqlite_success:
                 t_cli_start = time.perf_counter()
+                cypher_project = active_project_id if route.is_aliased else project_id
                 # A & B. Query CBM graph for indexed symbols and outgoing calls concurrently
                 # Enforce exact match or directory-boundary suffix match to prevent substring collisions
                 sym_query = (
@@ -278,8 +289,8 @@ class CBMClient:
                 )
 
                 res_sym, res_calls = await asyncio.gather(
-                    self.execute("query_graph", {"query": sym_query, "project": project_id}),
-                    self.execute("query_graph", {"query": call_query, "project": project_id}),
+                    self.execute("query_graph", {"query": sym_query, "project": cypher_project}),
+                    self.execute("query_graph", {"query": call_query, "project": cypher_project}),
                     return_exceptions=True,
                 )
                 cli_latency_ms = (time.perf_counter() - t_cli_start) * 1000.0
@@ -312,13 +323,12 @@ class CBMClient:
                 outgoing_calls = sorted(list(dict.fromkeys(outgoing_calls)))
 
                 # Shadow execution & comparative verification
-                if shadow_mode:
+                if shadow_mode and route.is_safe and active_db_path:
                     t_sql_start = time.perf_counter()
                     try:
-                        db_path = self.get_db_path(project_id)
-                        await self.sqlite_adapter.validate_schema(str(db_path), str(target_ws), project_id)
+                        await self.sqlite_adapter.validate_schema(str(active_db_path), str(active_ws), active_project_id)
                         res_sqlite = await self.sqlite_adapter.inspect_file(
-                            str(db_path), project_id, clean_rel, clean_raw, limit_calls=50
+                            str(active_db_path), active_project_id, clean_rel, clean_raw, limit_calls=50
                         )
                         sql_latency_ms = (time.perf_counter() - t_sql_start) * 1000.0
                         cli_trunc = cli_calls_count >= 50
@@ -475,14 +485,18 @@ class CBMClient:
             use_sqlite = read_flag
             sqlite_success = False
 
-            if use_sqlite:
-                db_path = self.get_db_path(project_id)
+            route = resolve_database_route(target_ws)
+            active_db_path = route.db_path
+            active_project_id = route.effective_project_id
+            active_ws = route.effective_workspace
+
+            if use_sqlite and route.is_safe and active_db_path:
                 t_adapt_start = time.perf_counter()
                 try:
-                    await self.sqlite_adapter.validate_schema(str(db_path), str(target_ws), project_id)
+                    await self.sqlite_adapter.validate_schema(str(active_db_path), str(active_ws), active_project_id)
                     parsed_limit = int(limit) if limit is not None else None
                     rows_ext, rows_int, is_truncated_sql = await self.sqlite_adapter.get_dependencies(
-                        str(db_path), project_id, clean_rel, clean_file, limit=parsed_limit
+                        str(active_db_path), active_project_id, clean_rel, clean_file, limit=parsed_limit
                     )
                     adapter_total_ms = (time.perf_counter() - t_adapt_start) * 1000.0
                     snap = self.sqlite_adapter.get_telemetry_snapshot()
@@ -504,6 +518,7 @@ class CBMClient:
                                     "file_path": caller_file,
                                     "relation": relation,
                                     "distance": 1,
+                                    "source_layer": "committed",
                                 })
                             if target_sym in per_symbol_summary:
                                 per_symbol_summary[target_sym]["impacted_count"] += 1
@@ -523,6 +538,7 @@ class CBMClient:
                                     "file_path": source_file,
                                     "relation": relation,
                                     "distance": 1,
+                                    "source_layer": "committed",
                                 })
 
                     sqlite_success = True
@@ -533,9 +549,15 @@ class CBMClient:
                     for sym in per_symbol_summary:
                         per_symbol_summary[sym]["impacted_count"] = 0
                         per_symbol_summary[sym]["risk_score"] = 0.0
+            elif use_sqlite and not route.is_safe:
+                logger.debug(
+                    "SQLite fast path not safe for workspace %s (%s); using CBM CLI fallback",
+                    target_ws, route.divergence_reason or "unknown"
+                )
 
             if not sqlite_success:
                 t_cli_start = time.perf_counter()
+                cypher_project = active_project_id if route.is_aliased else project_id
                 # Exact path matching prevents cross-package leakage
                 ext_query = (
                     f'MATCH (n)<-[r]-(caller) '
@@ -552,8 +574,8 @@ class CBMClient:
 
                 # Optimization B: Execute independent queries in parallel via asyncio.gather
                 res_ext, res_int = await asyncio.gather(
-                    self.execute("query_graph", {"query": ext_query, "project": project_id}),
-                    self.execute("query_graph", {"query": int_query, "project": project_id}),
+                    self.execute("query_graph", {"query": ext_query, "project": cypher_project}),
+                    self.execute("query_graph", {"query": int_query, "project": cypher_project}),
                     return_exceptions=True,
                 )
                 cli_latency_ms = (time.perf_counter() - t_cli_start) * 1000.0
@@ -615,14 +637,13 @@ class CBMClient:
                                 })
 
                 # Shadow execution & comparative verification
-                if shadow_mode:
+                if shadow_mode and route.is_safe and active_db_path:
                     t_sql_start = time.perf_counter()
                     try:
-                        db_path = self.get_db_path(project_id)
-                        await self.sqlite_adapter.validate_schema(str(db_path), str(target_ws), project_id)
+                        await self.sqlite_adapter.validate_schema(str(active_db_path), str(active_ws), active_project_id)
                         parsed_limit = int(limit) if limit is not None else None
                         rows_ext_sql, rows_int_sql, is_truncated_sql = await self.sqlite_adapter.get_dependencies(
-                            str(db_path), project_id, clean_rel, clean_file, limit=parsed_limit
+                            str(active_db_path), active_project_id, clean_rel, clean_file, limit=parsed_limit
                         )
                         sql_latency_ms = (time.perf_counter() - t_sql_start) * 1000.0
 
