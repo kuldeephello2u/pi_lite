@@ -53,6 +53,12 @@ class KafkaMessagingAdapter(TopologyAdapter):
                             if topic:
                                 self._add_match(ctx, topic, "consume", "topic", node.lineno, topics, entities, relationships)
 
+                    # Consumer constructor: KafkaConsumer("topic", ...)
+                    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"KafkaConsumer", "AIOKafkaConsumer"}:
+                        topic = self._extract_first_str_arg(node)
+                        if topic:
+                            self._add_match(ctx, topic, "consume", "topic", node.lineno, topics, entities, relationships)
+
         # 2. Non-Python regex passes with strict client prefixes
         else:
             text = ctx.get_text()

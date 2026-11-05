@@ -10,6 +10,13 @@ from ...models import NormalizedEntity, NormalizedRelationship
 from ..base import TopologyAdapter, AdapterDescriptor, AdapterScanResult
 
 
+def _camel_to_snake_plural(name: str) -> str:
+    """Converts CamelCase model name to plural snake_case table name."""
+    s1 = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", name)
+    snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s1).lower()
+    return snake if snake.endswith("s") else snake + "s"
+
+
 class PythonOrmAdapter(TopologyAdapter):
     """Adapter discovering ORM data models, table mappings, and foreign keys in Python code."""
 
@@ -203,7 +210,7 @@ class PythonOrmAdapter(TopologyAdapter):
                 elif isinstance(call_func, ast.Attribute):
                     called_cls = call_func.attr
                 if called_cls and (called_cls in known_models or called_cls in imported_symbols or called_cls[0].isupper()):
-                    tbl = known_models.get(called_cls, called_cls.lower() + "s")
+                    tbl = known_models.get(called_cls, _camel_to_snake_plural(called_cls))
                     for target in node.targets:
                         if isinstance(target, ast.Name):
                             local_var_tables[target.id] = tbl
@@ -243,7 +250,7 @@ class PythonOrmAdapter(TopologyAdapter):
                                 break
                             elif (arg.id in imported_symbols or arg.id[0].isupper()) and method_name in read_methods:
                                 matched_model = arg.id
-                                target_table = arg.id.lower() + "s"
+                                target_table = _camel_to_snake_plural(arg.id)
                                 break
 
                 if target_table:

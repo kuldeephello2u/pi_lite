@@ -261,6 +261,138 @@ class TopologyImpactProvider(ImpactProvider):
                     )
                 )
 
+                # Cross-Service Pub/Sub Propagation
+                if role in ("producer", "publish"):
+                    # 1. Forward propagation: Find all consumer services and handlers for this topic
+                    consumer_items = [
+                        t for t in topo.get("topics", [])
+                        if t.get("topic") == topic_name and t.get("role") in ("consume", "consumer", "subscribe")
+                    ]
+                    for c_item in consumer_items:
+                        c_file = c_item.get("file", "").replace("\\", "/").strip("./")
+                        if c_file == topic_file:
+                            continue
+                        c_res = resolver.resolve_detailed(root, root / c_file)
+                        c_svc = c_res.service
+                        if c_svc and c_svc != "root":
+                            c_svc_id = f"service:{c_svc}"
+                            entities.append(
+                                ImpactedEntity(
+                                    id=c_svc_id,
+                                    entity_type="service",
+                                    name=c_svc,
+                                    path=c_file,
+                                    confidence=0.85,
+                                    tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
+                                    severity=ImpactSeverity.HIGH.value,
+                                    reason=f"Asynchronous event consumer of topic '{topic_name}'",
+                                    evidence=f"Consumes topic '{topic_name}' via {c_file}",
+                                    classification="downstream_consumer_service",
+                                    direct_or_transitive="transitive",
+                                    hop_distance=2,
+                                    metadata={"deployable": c_res.deployable, "role": "consumer"},
+                                )
+                            )
+                            edges.append(
+                                UnifiedImpactEdge(
+                                    source=topic_id,
+                                    target=c_svc_id,
+                                    relationship="consumed_by",
+                                    confidence=0.85,
+                                    tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
+                                    severity=ImpactSeverity.HIGH.value,
+                                    evidence=f"Message topic '{topic_name}' consumed by service '{c_svc}'",
+                                    classification="topic_consumer_service",
+                                    hop_distance=2,
+                                )
+                            )
+
+                        # Discover consumer handler functions in the consumer file
+                        c_abs = root / c_file
+                        if c_abs.is_file() and c_abs.suffix == ".py":
+                            try:
+                                import ast as py_ast
+                                tree = py_ast.parse(c_abs.read_text(encoding="utf-8", errors="ignore"))
+                                for node in py_ast.walk(tree):
+                                    if isinstance(node, (py_ast.FunctionDef, py_ast.AsyncFunctionDef)):
+                                        fn_id = f"symbol:{node.name}@{c_file}"
+                                        entities.append(
+                                            ImpactedEntity(
+                                                id=fn_id,
+                                                entity_type="symbol",
+                                                name=node.name,
+                                                path=c_file,
+                                                confidence=0.85,
+                                                tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
+                                                severity=ImpactSeverity.HIGH.value,
+                                                reason=f"Downstream event consumer function for topic '{topic_name}'",
+                                                evidence=f"Function defined in consumer file {c_file}",
+                                                classification="downstream_consumer_handler",
+                                                direct_or_transitive="transitive",
+                                                hop_distance=2,
+                                            )
+                                        )
+                                        edges.append(
+                                            UnifiedImpactEdge(
+                                                source=topic_id,
+                                                target=fn_id,
+                                                relationship="consumed_by",
+                                                confidence=0.85,
+                                                tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
+                                                severity=ImpactSeverity.HIGH.value,
+                                                evidence=f"Topic '{topic_name}' processed by function '{node.name}'",
+                                                classification="topic_consumer_function",
+                                                hop_distance=2,
+                                            )
+                                        )
+                            except Exception:
+                                pass
+
+                elif role in ("consume", "consumer", "subscribe"):
+                    # 2. Reverse propagation: Find all publisher services and handlers for this topic
+                    producer_items = [
+                        t for t in topo.get("topics", [])
+                        if t.get("topic") == topic_name and t.get("role") in ("publish", "producer")
+                    ]
+                    for p_item in producer_items:
+                        p_file = p_item.get("file", "").replace("\\", "/").strip("./")
+                        if p_file == topic_file:
+                            continue
+                        p_res = resolver.resolve_detailed(root, root / p_file)
+                        p_svc = p_res.service
+                        if p_svc and p_svc != "root":
+                            p_svc_id = f"service:{p_svc}"
+                            entities.append(
+                                ImpactedEntity(
+                                    id=p_svc_id,
+                                    entity_type="service",
+                                    name=p_svc,
+                                    path=p_file,
+                                    confidence=0.85,
+                                    tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
+                                    severity=ImpactSeverity.HIGH.value,
+                                    reason=f"Upstream publisher service for topic '{topic_name}'",
+                                    evidence=f"Publishes topic '{topic_name}' via {p_file}",
+                                    classification="upstream_publisher_service",
+                                    direct_or_transitive="transitive",
+                                    hop_distance=2,
+                                    metadata={"deployable": p_res.deployable, "role": "publisher"},
+                                )
+                            )
+                            edges.append(
+                                UnifiedImpactEdge(
+                                    source=p_svc_id,
+                                    target=topic_id,
+                                    relationship="publishes_to",
+                                    confidence=0.85,
+                                    tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
+                                    severity=ImpactSeverity.HIGH.value,
+                                    evidence=f"Service '{p_svc}' publishes to topic '{topic_name}'",
+                                    classification="topic_publisher_service",
+                                    hop_distance=2,
+                                )
+                            )
+
         return ProviderResult(
             status=status,
             entities=entities,

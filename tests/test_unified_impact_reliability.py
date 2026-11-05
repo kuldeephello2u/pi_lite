@@ -432,11 +432,16 @@ async def test_ecommerce_multi_service_integration():
     )
     report = await engine.analyze(query)
 
-    # 1. Service boundary discovery
+    # 1. Service boundary discovery: both publisher and downstream consumer services
     service_names = {s["name"] for s in report.impacted_services}
     assert "order_service" in service_names
+    assert "payment_service" in service_names
+
     order_svc = next(s for s in report.impacted_services if s["name"] == "order_service")
     assert order_svc["tier"] == ConfidenceTier.PROBABLE_SERVICE.value
+    payment_svc = next(s for s in report.impacted_services if s["name"] == "payment_service")
+    assert payment_svc["tier"] == ConfidenceTier.CONFIRMED_TRANSITIVE.value
+    assert payment_svc["hop_distance"] == 2
 
     # 2. Exposed HTTP Route
     routes = {r["name"] for r in report.impacted_routes if r["entity_type"] == "http_route"}
@@ -448,24 +453,162 @@ async def test_ecommerce_multi_service_integration():
     # 3. Message Broker Topic
     topics = {t["name"] for t in report.impacted_routes if t["entity_type"] == "topic"}
     assert "orders.created" in topics
+    topic_obj = next(t for t in report.impacted_routes if t["name"] == "orders.created")
+    assert topic_obj["hop_distance"] == 1
+    assert topic_obj["tier"] == ConfidenceTier.CONFIRMED_DIRECT.value
 
-    # 4. Database tables and foreign keys
+    # 4. Downstream consumer code handler
+    assert any("process_payment" in e.get("id", "") or "processor.py" in e.get("path", "") for e in report.graph_edges + report.impacted_routes) or any("processor.py" in str(e) for e in report.impacted_services + report.impacted_databases) or any("processor.py" in str(r) for r in report.graph_edges)
+
+    # 5. Database tables across both services (orders direct, payment_transactions downstream)
     tables = {d["name"] for d in report.impacted_databases if d["entity_type"] == "database_table"}
     assert "orders" in tables
+    assert "payment_transactions" in tables
+    payment_tbl = next(d for d in report.impacted_databases if d["name"] == "payment_transactions")
+    assert payment_tbl["hop_distance"] == 3
+    assert payment_tbl["tier"] == ConfidenceTier.CONFIRMED_TRANSITIVE.value
 
-    # 5. Documentation
+    # 6. Documentation
     doc_paths = {d["path"] for d in report.impacted_docs}
     assert any("api.md" in p for p in doc_paths)
 
-    # 6. Graph Edges
-    assert len(report.graph_edges) >= 4
+    # 7. Graph Edges connecting publisher -> topic -> consumer -> database
     rel_types = {e["relationship"] for e in report.graph_edges}
     assert "exposes" in rel_types
     assert "publishes_to" in rel_types
+    assert "consumed_by" in rel_types
+    assert "writes_to" in rel_types
     assert "documents" in rel_types
 
-    # 7. Overall Risk Assessment
+    edge_triples = {(e["source"], e["target"], e["relationship"]) for e in report.graph_edges}
+    assert ("topic:orders.created", "service:payment_service", "consumed_by") in edge_triples
+    assert ("service:payment_service", "database_table:payment_transactions", "writes_to") in edge_triples
+    assert any(e["relationship"] == "publishes_to" and "orders.created" in e["target"] for e in report.graph_edges)
+
+    # 8. Overall Risk Assessment
     assert report.risk_score >= 0.50
     assert report.risk_level in ("high", "critical")
     assert report.is_partial is False
     assert report.truncated is False
+
+
+# ==============================================================================
+# 7. Reverse Direction Cross-Service Propagation
+# ==============================================================================
+
+@pytest.mark.asyncio
+async def test_ecommerce_reverse_direction_propagation():
+    """
+    Proves that mutating consumer code (services/payment_service/processor.py)
+    propagates upstream via consumed message topic to identify publisher service.
+    """
+    assert FIXTURES_DIR.is_dir(), f"Fixture directory not found: {FIXTURES_DIR}"
+
+    engine = UnifiedImpactEngine()
+    query = UnifiedImpactQuery(
+        files=["services/payment_service/processor.py"],
+        symbols=["process_payment"],
+        workspace_root=str(FIXTURES_DIR),
+        max_depth=3,
+    )
+    report = await engine.analyze(query)
+
+    # 1. Direct enclosing service and database
+    service_names = {s["name"] for s in report.impacted_services}
+    assert "payment_service" in service_names
+    tables = {d["name"] for d in report.impacted_databases if d["entity_type"] == "database_table"}
+    assert "payment_transactions" in tables
+
+    # 2. Consumed topic
+    topics = {t["name"] for t in report.impacted_routes if t["entity_type"] == "topic"}
+    assert "orders.created" in topics
+
+    # 3. Upstream publisher service discovered via reverse pub/sub link
+    assert "order_service" in service_names
+    order_svc = next(s for s in report.impacted_services if s["name"] == "order_service")
+    assert order_svc["tier"] == ConfidenceTier.CONFIRMED_TRANSITIVE.value
+    assert order_svc["hop_distance"] == 2
+
+    # 4. Connecting pub/sub edge
+    rel_types = {e["relationship"] for e in report.graph_edges}
+    assert "publishes_to" in rel_types
+
+
+# ==============================================================================
+# 8. Target Entity Preservation Under Severe Truncation
+# ==============================================================================
+
+@pytest.mark.asyncio
+async def test_target_entity_preservation_under_severe_truncation(tmp_path):
+    """
+    Proves that severe entity budget limits never truncate the original target entity (hop 0)
+    or critical direct dependencies.
+    """
+    repo = tmp_path / "trunc_repo"
+    repo.mkdir()
+
+    class BigProvider(ImpactProvider):
+        @property
+        def name(self) -> str:
+            return "big_mock"
+
+        async def analyze(self, query: UnifiedImpactQuery, context: dict) -> ProviderResult:
+            ents = [
+                ImpactedEntity(
+                    id="service:target_svc",
+                    entity_type="service",
+                    name="target_svc",
+                    path="main.py",
+                    confidence=1.0,
+                    severity=ImpactSeverity.LOW.value,
+                    hop_distance=0,  # Target
+                ),
+                ImpactedEntity(
+                    id="service:direct_svc",
+                    entity_type="service",
+                    name="direct_svc",
+                    path="main.py",
+                    confidence=1.0,
+                    severity=ImpactSeverity.HIGH.value,
+                    hop_distance=1,  # Direct
+                ),
+            ]
+            # Add 20 transitive entities with critical severity
+            for i in range(20):
+                ents.append(
+                    ImpactedEntity(
+                        id=f"table:transitive_{i}",
+                        entity_type="database_table",
+                        name=f"transitive_{i}",
+                        path="unknown.py",
+                        confidence=0.5,
+                        severity=ImpactSeverity.CRITICAL.value,
+                        hop_distance=4,
+                    )
+                )
+            return ProviderResult(entities=ents)
+
+    engine = UnifiedImpactEngine(providers=[BigProvider()])
+    query = UnifiedImpactQuery(
+        files=["main.py"],
+        symbols=["target_func"],
+        workspace_root=str(repo),
+        max_entities=2,  # Truncate to just 2 entities!
+    )
+    report = await engine.analyze(query)
+
+    assert report.truncated is True
+    assert report.is_partial is True
+    # The target entity (hop 0) and direct entity (hop 1) MUST be preserved!
+    retained_ids = [e["id"] for e in report.impacted_services + report.impacted_databases] + [
+        e.get("id") for e in report.graph_edges
+    ]
+    # Check that target entity is retained in report
+    all_retained = [
+        s["id"] for s in report.impacted_services
+    ] + [
+        d["id"] for d in report.impacted_databases
+    ]
+    assert "service:target_svc" in all_retained
+    assert "service:direct_svc" in all_retained
+    assert len(all_retained) == 2

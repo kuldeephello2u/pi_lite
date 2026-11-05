@@ -176,12 +176,22 @@ class UnifiedImpactEngine:
                     list(set(impacted_code_meta["tests_affected"] + res.metadata.get("tests_affected", [])))
                 )
 
-        # 4. Cross-layer graph stitching: connect code symbols -> exposed routes -> services
+        # 4. Cross-layer graph stitching: connect code symbols -> exposed routes -> services -> database tables
+        topo = ctx.get("topology")
+        if topo is None:
+            try:
+                from ..topology_scanner import scan_service_topology
+                topo = scan_service_topology(root_path=query.workspace_root, mode="cached")
+                ctx["topology"] = topo
+            except Exception:
+                topo = {}
+
         for route_ent in [e for e in entity_map.values() if e.entity_type == "http_route"]:
             for svc_ent in [e for e in entity_map.values() if e.entity_type == "service"]:
-                key = (svc_ent.id, route_ent.id, "exposes")
-                if key not in edge_map:
-                    edge_map[key] = UnifiedImpactEdge(
+                if svc_ent.name in route_ent.path or (route_ent.metadata and route_ent.metadata.get("service") == svc_ent.name) or not route_ent.path:
+                    key = (svc_ent.id, route_ent.id, "exposes")
+                    if key not in edge_map:
+                        edge_map[key] = UnifiedImpactEdge(
                         source=svc_ent.id,
                         target=route_ent.id,
                         relationship="exposes",
@@ -193,14 +203,92 @@ class UnifiedImpactEngine:
                         hop_distance=max(svc_ent.hop_distance, route_ent.hop_distance),
                     )
 
-        # 5. Resource Bounds & Truncation
+        # Stitch database tables accessed by any impacted service
+        if isinstance(topo, dict):
+            topo_rels = topo.get("relationships", [])
+            topo_ents = topo.get("entities", [])
+            for svc_ent in [e for e in list(entity_map.values()) if e.entity_type == "service"]:
+                svc_name = svc_ent.name
+                for rel in topo_rels:
+                    rel_type = rel.get("rel_type")
+                    if rel_type in ("writes_to", "reads_from"):
+                        src_id = rel.get("source_id", "")
+                        dst_id = rel.get("target_id", "")
+                        if src_id.startswith(f"{svc_name}:") or src_id == f"service:{svc_name}":
+                            matching_tbl = next((t for t in topo_ents if (t.get("entity_id") == dst_id or t.get("id") == dst_id)), None)
+                            if not matching_tbl:
+                                raw_dst_name = dst_id.split(":")[-1].lower()
+                                matching_tbl = next(
+                                    (
+                                        t for t in topo_ents
+                                        if (t.get("entity_type") or t.get("type")) == "database_table"
+                                        and (
+                                            (t.get("identifier") or t.get("name") or "").lower() == raw_dst_name
+                                            or t.get("attributes", {}).get("table_name", "").lower() == raw_dst_name
+                                            or (t.get("identifier") or t.get("name") or "").replace("_", "").lower() == raw_dst_name.replace("_", "")
+                                        )
+                                    ),
+                                    None,
+                                )
+                            if matching_tbl:
+                                tbl_name = (
+                                    matching_tbl.get("identifier")
+                                    or matching_tbl.get("name")
+                                    or matching_tbl.get("attributes", {}).get("table_name")
+                                    or dst_id.split(":")[-1]
+                                )
+                                tbl_file = matching_tbl.get("file", "")
+                                tbl_attrs = matching_tbl.get("attributes", {})
+                            else:
+                                tbl_name = dst_id.split(":")[-1]
+                                tbl_file = ""
+                                tbl_attrs = {}
+
+                            tbl_id = f"database_table:{tbl_name}"
+                            tbl_hop = svc_ent.hop_distance + 1
+                            severity = ImpactSeverity.CRITICAL.value if rel_type == "writes_to" else ImpactSeverity.HIGH.value
+
+                            if tbl_id not in entity_map:
+                                entity_map[tbl_id] = ImpactedEntity(
+                                    id=tbl_id,
+                                    entity_type="database_table",
+                                    name=tbl_name,
+                                    path=tbl_file,
+                                    confidence=0.85 if svc_ent.hop_distance > 1 else 1.0,
+                                    tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value if svc_ent.hop_distance > 1 else ConfidenceTier.CONFIRMED_DIRECT.value,
+                                    severity=severity,
+                                    reason=f"Queried ({rel_type}) by service {svc_name}",
+                                    evidence=rel.get("evidence") or f"{svc_name} {rel_type} {tbl_name}",
+                                    classification=f"service_database_{rel_type}",
+                                    direct_or_transitive="direct" if svc_ent.hop_distance <= 1 else "transitive",
+                                    hop_distance=tbl_hop,
+                                    metadata=tbl_attrs,
+                                )
+
+                            edge_key = (svc_ent.id, tbl_id, rel_type)
+                            if edge_key not in edge_map:
+                                edge_map[edge_key] = UnifiedImpactEdge(
+                                    source=svc_ent.id,
+                                    target=tbl_id,
+                                    relationship=rel_type,
+                                    confidence=entity_map[tbl_id].confidence,
+                                    tier=entity_map[tbl_id].tier,
+                                    severity=severity,
+                                    evidence=f"Service {svc_name} executes {rel_type} on table {tbl_name}",
+                                    classification=f"service_{rel_type}",
+                                    hop_distance=tbl_hop,
+                                )
+
+        # 5. Resource Bounds & Truncation with Target & Direct Dependency Preservation
         truncated = False
         all_entities = list(entity_map.values())
         if len(all_entities) > query.max_entities:
             truncated = True
-            # Sort deterministically by (severity_rank desc, confidence desc, hop_distance asc, id asc)
+            is_partial = True
+            # Sort deterministically prioritizing targets (hop 0), then direct (hop 1), then severity, confidence
             all_entities.sort(
                 key=lambda e: (
+                    0 if e.hop_distance == 0 else 1 if e.hop_distance == 1 else 2,
                     -SEVERITY_RANKS.get(e.severity, 1),
                     -e.confidence,
                     e.hop_distance,
@@ -212,7 +300,7 @@ class UnifiedImpactEngine:
             warnings.append(
                 ImpactWarning(
                     code="RESOURCE_BUDGET_EXCEEDED",
-                    message=f"Impacted entities truncated from {len(all_entities)} to budget limit of {query.max_entities}",
+                    message=f"Impacted entities truncated from {len(all_entities)} to budget limit of {query.max_entities}. Analysis is partial.",
                     severity="warning",
                 )
             )

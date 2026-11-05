@@ -10,45 +10,66 @@ Measures p50, p95, and p99 latency for:
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import statistics
 import sys
 import time
 from pathlib import Path
 
+# Silence CBM warning/error logs during benchmarks on unindexed fixtures
+logging.getLogger("pi_lite").setLevel(logging.CRITICAL)
+
 # Add project root to path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from mcp_server.impact import UnifiedImpactEngine, UnifiedImpactQuery
+from mcp_server.topology.cache import get_cache_for_root
+from mcp_server.server import analyze_unified_impact
 
 
-async def run_benchmark(target_dir: str, iterations: int = 15):
-    print("=" * 60)
-    print("Pi Lite Unified Impact Engine Performance Benchmark")
+async def run_benchmark(target_dir: str, iterations: int = 100):
+    print("=" * 78)
+    print("Pi Lite Unified Impact Engine Performance Benchmark (Phase 6C)")
     print(f"Target Directory: {target_dir}")
-    print(f"Iterations: {iterations}")
-    print("=" * 60)
+    print(f"Warm Iterations:  {iterations}")
+    print("=" * 78)
 
+    # 1. Cold Execution Benchmark (20 runs with cleared topology cache)
+    cold_iterations = min(iterations, 20)
+    cold_latencies: list[float] = []
+    cold_query = UnifiedImpactQuery(
+        files=["services/order_service/handler.py"],
+        symbols=["create_order"],
+        workspace_root=target_dir,
+    )
+    for _ in range(cold_iterations):
+        get_cache_for_root(target_dir).clear()
+        fresh_engine = UnifiedImpactEngine()
+        t0 = time.perf_counter()
+        await fresh_engine.analyze(cold_query)
+        cold_latencies.append((time.perf_counter() - t0) * 1000.0)
+
+    # 2. Warm-up run for warm cached benchmark
     engine = UnifiedImpactEngine()
-
-    # 1. Warm-up run
     warm_query = UnifiedImpactQuery(
         files=["services/order_service/handler.py"],
         symbols=["create_order"],
         workspace_root=target_dir,
     )
     warm_report = await engine.analyze(warm_query)
-    print(f"Warmup Completed: {len(warm_report.impacted_services)} services, {len(warm_report.impacted_routes)} routes, {len(warm_report.impacted_databases)} DB entities.")
+    print(f"Warmup Completed: {len(warm_report.impacted_services)} services, "
+          f"{len(warm_report.impacted_routes)} routes, "
+          f"{len(warm_report.impacted_databases)} DB entities.")
 
-    # 2. Benchmark Full 4-Provider Impact Analysis
+    # 3. Benchmark Full 4-Provider Warm Impact Analysis
     full_latencies: list[float] = []
     for _ in range(iterations):
         t0 = time.perf_counter()
-        res = await engine.analyze(warm_query)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        full_latencies.append(elapsed_ms)
+        await engine.analyze(warm_query)
+        full_latencies.append((time.perf_counter() - t0) * 1000.0)
 
-    # 3. Benchmark Selective Impact Analysis (Code + Topology only)
+    # 4. Benchmark Selective Impact Analysis (Code + Topology only)
     selective_query = UnifiedImpactQuery(
         files=["services/order_service/handler.py"],
         symbols=["create_order"],
@@ -59,11 +80,10 @@ async def run_benchmark(target_dir: str, iterations: int = 15):
     selective_latencies: list[float] = []
     for _ in range(iterations):
         t0 = time.perf_counter()
-        res = await engine.analyze(selective_query)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        selective_latencies.append(elapsed_ms)
+        await engine.analyze(selective_query)
+        selective_latencies.append((time.perf_counter() - t0) * 1000.0)
 
-    # 4. Benchmark Bounded Traversal (Depth 1 vs Depth 5)
+    # 5. Benchmark Bounded Traversal (max_depth=5)
     deep_query = UnifiedImpactQuery(
         files=["services/order_service/handler.py"],
         symbols=["create_order"],
@@ -73,28 +93,43 @@ async def run_benchmark(target_dir: str, iterations: int = 15):
     deep_latencies: list[float] = []
     for _ in range(iterations):
         t0 = time.perf_counter()
-        res = await engine.analyze(deep_query)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        deep_latencies.append(elapsed_ms)
+        await engine.analyze(deep_query)
+        deep_latencies.append((time.perf_counter() - t0) * 1000.0)
 
-    def stats(latencies: list[float]) -> tuple[float, float, float]:
+    # 6. Benchmark Live MCP Tool Dispatch (end-to-end with envelope serialization)
+    mcp_latencies: list[float] = []
+    for _ in range(iterations):
+        t0 = time.perf_counter()
+        await analyze_unified_impact(
+            files=["services/order_service/handler.py"],
+            symbols=["create_order"],
+            workspace=target_dir,
+        )
+        mcp_latencies.append((time.perf_counter() - t0) * 1000.0)
+
+    def stats(latencies: list[float]) -> tuple[float, float, float, float]:
         sorted_l = sorted(latencies)
+        mean = statistics.mean(sorted_l)
         p50 = statistics.median(sorted_l)
         p95 = sorted_l[int(len(sorted_l) * 0.95)]
         p99 = sorted_l[int(len(sorted_l) * 0.99)]
-        return p50, p95, p99
+        return mean, p50, p95, p99
 
-    f_p50, f_p95, f_p99 = stats(full_latencies)
-    s_p50, s_p95, s_p99 = stats(selective_latencies)
-    d_p50, d_p95, d_p99 = stats(deep_latencies)
+    c_mean, c_p50, c_p95, c_p99 = stats(cold_latencies)
+    f_mean, f_p50, f_p95, f_p99 = stats(full_latencies)
+    s_mean, s_p50, s_p95, s_p99 = stats(selective_latencies)
+    d_mean, d_p50, d_p95, d_p99 = stats(deep_latencies)
+    m_mean, m_p50, m_p95, m_p99 = stats(mcp_latencies)
 
     print("\nBenchmark Results (Wall-Clock Latency in Milliseconds):")
-    print(f"{'Execution Mode':<35} | {'p50 (ms)':<10} | {'p95 (ms)':<10} | {'p99 (ms)':<10}")
-    print("-" * 72)
-    print(f"{'Full 4-Provider Impact':<35} | {f_p50:<10.2f} | {f_p95:<10.2f} | {f_p99:<10.2f}")
-    print(f"{'Selective (Code + Topology)':<35} | {s_p50:<10.2f} | {s_p95:<10.2f} | {s_p99:<10.2f}")
-    print(f"{'Deep Traversal (max_depth=5)':<35} | {d_p50:<10.2f} | {d_p95:<10.2f} | {d_p99:<10.2f}")
-    print("-" * 72)
+    print(f"{'Execution Mode':<36} | {'Runs':<5} | {'Mean (ms)':<10} | {'p50 (ms)':<10} | {'p95 (ms)':<10} | {'p99 (ms)':<10}")
+    print("-" * 92)
+    print(f"{'Cold Uncached Full Scan':<36} | {cold_iterations:<5} | {c_mean:<10.2f} | {c_p50:<10.2f} | {c_p95:<10.2f} | {c_p99:<10.2f}")
+    print(f"{'Warm 4-Provider Impact':<36} | {iterations:<5} | {f_mean:<10.2f} | {f_p50:<10.2f} | {f_p95:<10.2f} | {f_p99:<10.2f}")
+    print(f"{'Selective (Code + Topology)':<36} | {iterations:<5} | {s_mean:<10.2f} | {s_p50:<10.2f} | {s_p95:<10.2f} | {s_p99:<10.2f}")
+    print(f"{'Deep Traversal (max_depth=5)':<36} | {iterations:<5} | {d_mean:<10.2f} | {d_p50:<10.2f} | {d_p95:<10.2f} | {d_p99:<10.2f}")
+    print(f"{'Live MCP Tool analyze_unified_impact':<36} | {iterations:<5} | {m_mean:<10.2f} | {m_p50:<10.2f} | {m_p95:<10.2f} | {m_p99:<10.2f}")
+    print("-" * 92)
 
 
 if __name__ == "__main__":
