@@ -78,16 +78,17 @@ When Pi Lite builds a new database generation via `switch_generation()`:
 3. The canonical symlink is atomically swapped via `os.replace`.
 4. The old generation is only retired (`retire_generation()`) after all active reader leases have closed.
 
-### Stale Reader Lease Cleanup
-If a reader process crashes without releasing its lock, the lockfile (`${DB_PATH}.lock`) may hold a stale flock. Because flock locks in Linux are kernel-bound to file descriptors, they are automatically released when the process dies. If a lockfile persists with zero open file descriptors:
+### Invariant: Lock-File Inode Stability (Never Unlink `.lock` Files)
 
-```bash
-# Check if any process has the lock file open
-lsof "${DB_PATH}.lock"
+> [!CAUTION]
+> **Never manually delete or unlink generation `.lock` files (`rm -f ${DB_PATH}.lock`).**
+> Unlinking an active or inactive lock file violates lock-file inode stability: another concurrently starting process will create a new inode at the same pathname, creating separate kernel lock domains and permitting concurrent writers to corrupt database state.
 
-# If no process is listed, the lockfile can be safely unlinked
-rm -f "${DB_PATH}.lock"
-```
+Key principles of Pi Lite's lock management:
+1. **Kernel-Managed Automatic Release**: Linux `flock` locks are bound to process file descriptors in the kernel. When a process terminates or crashes, the kernel automatically and instantly releases all held `flock` locks.
+2. **Persistent Lock Files Are Normal**: An empty, persistent `.lock` file with zero active processes is completely harmless and standard operating procedure for advisory locks. It does **not** block new readers or writers.
+3. **Safe Generation Retirement**: Stale generations are cleaned up exclusively through the governed `retire_generation()` mechanism, which acquires an exclusive non-blocking lock before retirement.
+4. **Active Lease Deferral**: If an active reader lease is detected, generation retirement is deferred until the lease is released. Never force deletion of locked generations.
 
 ---
 

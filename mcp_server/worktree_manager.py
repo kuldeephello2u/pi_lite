@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from enum import Enum
+import fcntl
 import logging
 import os
 from pathlib import Path
@@ -25,6 +26,7 @@ from mcp_server.worktree_resolver import (
     WorktreeIdentity,
     WorktreeType,
     clear_resolver_cache,
+    resolve_database_route,
     resolve_worktree_identity,
 )
 
@@ -218,6 +220,7 @@ def safe_remove_worktree(
     active_cwds: Optional[List[str]] = None,
     delete_branch: bool = True,
     timeout_sec: float = 10.0,
+    custom_cache_root: Optional[Union[str, Path]] = None,
 ) -> WorktreeCleanupResult:
     """
     Safely cleans up an ephemeral worktree with strict fail-closed safety checks.
@@ -305,23 +308,42 @@ def safe_remove_worktree(
                 reason=f"Branch '{ident.branch}' is not merged into '{target_merge_branch}'; unmerged work must be preserved",
             )
 
-    # Rule 4: Reader Lease & Lockfile Safety
+    # Rule 4: Active Reader Lease & Lockfile Safety
+    # Check effective database route and dedicated worktree database lockfiles
     pid = wt_str.replace("/", "-").strip("-")
-    db_path = Path.home() / ".cache" / "codebase-memory-mcp" / f"{pid}.db"
-    lock_file = get_generation_lock_path(db_path)
-    if lock_file.exists():
-        try:
-            # Check if lock is currently held exclusively or shared
-            with open(lock_file, "r") as f:
-                pass
-        except OSError:
-            return WorktreeCleanupResult(
-                success=False,
-                disposition=CleanupDisposition.REFUSED_ACTIVE_LEASE,
-                worktree_path=wt_str,
-                branch_name=ident.branch,
-                reason="Worktree generation database is locked by active readers",
-            )
+    candidate_db_paths: List[Path] = []
+    if custom_cache_root:
+        candidate_db_paths.append(Path(custom_cache_root) / f"{pid}.db")
+    else:
+        candidate_db_paths.append(Path.home() / ".cache" / "codebase-memory-mcp" / f"{pid}.db")
+
+    route = resolve_database_route(wt_p, custom_cache_root=custom_cache_root)
+    if route.db_path:
+        candidate_db_paths.append(Path(route.db_path))
+
+    for db_path in candidate_db_paths:
+        lock_file = get_generation_lock_path(db_path)
+        if lock_file.exists():
+            fd = None
+            try:
+                fd = os.open(str(lock_file), os.O_RDWR)
+                # Attempt non-blocking EXCLUSIVE lock: fails with BlockingIOError if any process holds LOCK_SH or LOCK_EX
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except (OSError, BlockingIOError):
+                return WorktreeCleanupResult(
+                    success=False,
+                    disposition=CleanupDisposition.REFUSED_ACTIVE_LEASE,
+                    worktree_path=wt_str,
+                    branch_name=ident.branch,
+                    reason=f"Active reader lease or lock held on generation lockfile: {lock_file}",
+                )
+            finally:
+                if fd is not None:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                        os.close(fd)
+                    except OSError:
+                        pass
 
     # Safe removal (Never use --force!)
     proc_rm = subprocess.run(

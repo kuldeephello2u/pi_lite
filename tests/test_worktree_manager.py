@@ -8,11 +8,13 @@ Acceptance Gates Covered:
 4. Ensures .worktrees/ is excluded via .git/info/exclude.
 """
 
+import fcntl
 import os
 from pathlib import Path
 import subprocess
 import pytest
 
+from mcp_server.cbm_sqlite import get_generation_lock_path
 from mcp_server.worktree_manager import (
     CleanupDisposition,
     create_worktree,
@@ -143,3 +145,67 @@ def test_clean_removal_when_merged_and_clean(repo_env):
     # Verify branch was safely deleted
     proc_br = subprocess.run(["git", "branch", "--list", "feat/merged-task"], cwd=str(repo_env), capture_output=True, text=True)
     assert "feat/merged-task" not in proc_br.stdout
+
+
+def test_refuses_cleanup_when_active_reader_lease_exists(repo_env, tmp_path):
+    """
+    Acceptance Gate 5:
+    Proves that cleanup strictly refuses to delete a worktree if an active reader lease
+    (LOCK_SH) is held on the database lockfile, and verifies that the lockfile inode is preserved.
+    """
+    create_res = create_worktree(repo_env, "feat/lease-task")
+    assert create_res.success is True
+    wt_path = Path(create_res.worktree_path)
+
+    # Commit clean work and merge to main
+    (wt_path / "app.py").write_text("def app(): pass\n")
+    subprocess.run(["git", "add", "."], cwd=str(wt_path), check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "Add app"], cwd=str(wt_path), check=True, capture_output=True)
+    subprocess.run(["git", "merge", "feat/lease-task"], cwd=str(repo_env), check=True, capture_output=True)
+
+    # Set up a dedicated custom cache root and database with lockfile
+    cache_dir = tmp_path / "cbm_cache"
+    cache_dir.mkdir()
+    pid = str(wt_path).replace("/", "-").strip("-")
+    db_path = cache_dir / f"{pid}.db"
+    db_path.write_text("sqlite db placeholder")
+    lock_file = get_generation_lock_path(db_path)
+    lock_file.write_text("lock placeholder")
+    initial_inode = lock_file.stat().st_ino
+
+    # Simulate an active external reader holding a shared lock (LOCK_SH)
+    reader_fd = os.open(str(lock_file), os.O_RDWR)
+    fcntl.flock(reader_fd, fcntl.LOCK_SH)
+
+    try:
+        # Attempt cleanup while reader lease is active
+        clean_res = safe_remove_worktree(
+            wt_path,
+            target_merge_branch="main",
+            require_merged=True,
+            custom_cache_root=cache_dir,
+        )
+
+        assert clean_res.success is False
+        assert clean_res.disposition == CleanupDisposition.REFUSED_ACTIVE_LEASE
+        assert "Active reader lease or lock held" in clean_res.reason
+        assert wt_path.exists()  # Worktree was NOT deleted
+
+        # Inode stability invariant: lockfile was NOT deleted or replaced
+        assert lock_file.exists()
+        assert lock_file.stat().st_ino == initial_inode
+    finally:
+        # Release reader lease
+        fcntl.flock(reader_fd, fcntl.LOCK_UN)
+        os.close(reader_fd)
+
+    # Now that the lease is released, cleanup succeeds
+    clean_res_after = safe_remove_worktree(
+        wt_path,
+        target_merge_branch="main",
+        require_merged=True,
+        custom_cache_root=cache_dir,
+    )
+    assert clean_res_after.success is True
+    assert clean_res_after.disposition == CleanupDisposition.REMOVED
+    assert not wt_path.exists()

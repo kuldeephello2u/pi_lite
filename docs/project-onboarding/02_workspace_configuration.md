@@ -23,42 +23,60 @@ flowchart TD
     F -- No --> G["6. Fall back to os.getcwd()"]
 ```
 
-### Risk of Omitting the `workspace` Parameter
-If an agent or client omits the `workspace` parameter, Pi Lite falls back through the chain. If an earlier session wrote to `/tmp/.pi_lite/active_root` or if a static `PI_LITE_ROOT` is configured in `mcp_config.json`, the query will silently execute against the **previous repository**, causing false symbol lookups or 1.4-second cold CLI fallbacks.
+### Risk of Ambient Workspace Resolution
+When a tool does not receive an explicit `workspace` parameter, Pi Lite falls back through the 6-step resolution chain. If an earlier session wrote to `/tmp/.pi_lite/active_root` or if a static `PI_LITE_ROOT` is configured in `mcp_config.json`, ambient queries will silently execute against the **previous repository**, causing false symbol lookups or unexpected 1.4-second cold CLI fallbacks.
 
 > [!CAUTION]
-> **Mandatory Explicit Workspace Argument for AI Agents**
-> While Pi Lite implements a robust 6-step fallback chain, **AI agents must always pass the explicit `workspace` parameter** on every single tool call.
->
-> Relying on ambient fallback resolution (`~/.pi_lite/active_root`, `/tmp/.pi_lite/active_root`, `PI_LITE_ROOT`, or `os.getcwd()`) is dangerous in multi-repository environments:
-> - If an earlier task or another background agent modified `/tmp/.pi_lite/active_root`, queries without an explicit `workspace` will silently target the **wrong codebase**.
-> - Stale workspace context can cause AST queries to return symbols from an unrelated project or trigger unexpected ~1.4-second cold CLI fallbacks.
-> - **Operational Rule**: Treat ambient root resolution as an interactive developer convenience only. Automated agent tooling must always pass `workspace="/absolute/path/to/repo"`.
-
-> [!IMPORTANT]
-> **Best Practice for AI Coding Agents**: Always provide the explicit, absolute path of the target workspace in the `workspace` parameter for every tool invocation.
+> **Understanding Tool Schema Boundaries: Explicit vs. Ambient Tools**
+> Not all MCP tools accept a `workspace` parameter. Agents must distinguish between:
+> 1. **Tools with an explicit `workspace` parameter**: Always pass `workspace="/absolute/path/to/repo"`.
+> 2. **Ambient tools without a `workspace` parameter** (`search_graph`, `query_graph`, `manage_adr`): These query the MCP server's resolved active workspace. Do **not** pass nonexistent arguments to their schemas.
+> 3. **Multi-repository workflows**: When switching repositories for ambient graph queries, update `~/.pi_lite/active_root` or configure dedicated MCP server instances per project.
 
 ---
 
 ## 2. Tools Accepting the `workspace` Parameter
 
-The following core Pi Lite tools accept an explicit `workspace` parameter:
+The following 15 Pi Lite tools explicitly expose a `workspace` parameter:
 
 | Tool Name | Parameter Name | Accepted Type | Description |
 |---|---|---|---|
-| `task_started` | `workspace` | `string` (path) | Sets workspace context for task telemetry |
-| `edit_completed` | `workspace` | `string` (path) | Records batch modifications for the workspace |
-| `tests_run` | `workspace` | `string` (path) | Scopes test telemetry to the active workspace |
-| `analyze_impact` | `workspace` | `string` (path) | Targets blast-radius analysis to the active workspace |
+| `task_started` | `workspace` | `string` (path) | Scopes task intent and ingress telemetry to workspace |
+| `edit_completed` | `workspace` | `string` (path) | Records batch file modification provenance |
+| `tests_run` | `workspace` | `string` (path) | Records test execution metrics and command outcomes |
+| `commit_created` | `workspace` | `string` (path) | Records git commit SHA and intent |
+| `analyze_impact` | `workspace` | `string` (path) | Targets blast-radius and caller analysis to workspace |
+| `trace_dependencies` | `workspace` | `string` (path) | Scopes symbol caller and dependency graph traversal |
+| `status` | `workspace` | `string` (path) | Retrieves operational statistics for target workspace |
 | `check_architecture` | `workspace` | `string` (path) | Validates architecture rules within target workspace |
-| `scan_topology` | `workspace` | `string` (path) | Scans package dependencies for target workspace |
+| `scan_topology` | `workspace` | `string` (path) | Scans microservice routes and RPCs for target workspace |
+| `preflight_batch` | `workspace` | `string` (path) | Runs batch preflight validation for target workspace |
+| `postflight_batch` | `workspace` | `string` (path) | Finalizes and records batch task closure |
+| `record_outcome` | `workspace` | `string` (path) | Records generic operational outcomes |
 | `bridge_info` | `workspace` | `string` (path) | Inspects active worktree and bridge status |
-| `preflight_batch` | `workspace` | `string` (path) | Runs batch preflight checks for target workspace |
-| `postflight_batch` | `workspace` | `string` (path) | Completes and records batch task telemetry |
+| `explore_repository` | `workspace` | `string` (path) | Scopes text and concept exploration |
+| `map_concept` | `workspace` | `string` (path) | Maps conceptual architectures within target workspace |
 
 ---
 
-## 3. How to Verify the Resolved Workspace
+## 3. Ambient Tools (No `workspace` Parameter)
+
+The following 3 tools execute against the MCP server's **resolved active root** and do not accept a `workspace` argument in their schemas:
+
+| Tool Name | Registered Parameters | Target Resolution Mechanism |
+|---|---|---|
+| `search_graph` | `name_pattern`, `label` | Queries property graph using server active root |
+| `query_graph` | `query` (Cypher) | Executes raw Cypher against server active root |
+| `manage_adr` | `action`, `title`, `content` | Reads/writes ADRs in `<active_root>/docs/adr/` |
+
+> [!IMPORTANT]
+> To target a specific project with `search_graph` or `query_graph`:
+> 1. Set the user active root before calling: `echo "/path/to/my-project" > ~/.pi_lite/active_root`, or
+> 2. Configure dedicated per-project MCP server definitions with `PI_LITE_ROOT` in your client config.
+
+---
+
+## 4. How to Verify the Resolved Workspace
 
 To verify which workspace Pi Lite has resolved and check if an indexed graph database is connected:
 
@@ -92,7 +110,7 @@ Call `bridge_info(workspace="/absolute/path/to/my-project")`:
 
 ---
 
-## 4. Multi-Project MCP Configuration Best Practices
+## 5. Multi-Project MCP Configuration Best Practices
 
 When using Pi Lite across multiple projects, do **not** configure a static `PI_LITE_ROOT` in your global `mcp_config.json`. Instead, allow dynamic resolution:
 
@@ -124,7 +142,7 @@ echo "/absolute/path/to/my-project" > /tmp/.pi_lite/active_root
 
 ---
 
-## 5. Git Ignore and Exclude Hygiene
+## 6. Git Ignore and Exclude Hygiene
 
 When using Pi Lite's ephemeral worktree management (Phase 11C), worktrees are stored inside `<canonical_root>/.worktrees/`.
 
