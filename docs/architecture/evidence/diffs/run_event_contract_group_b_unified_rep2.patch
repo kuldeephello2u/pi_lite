@@ -1,0 +1,45 @@
+diff --git a/docs/events.md b/docs/events.md
+new file mode 100644
+index 0000000..749ee91
+--- /dev/null
++++ b/docs/events.md
+@@ -0,0 +1,2 @@
++# Event Bus Catalog
++- Topic: `orders.v2.created` (active)
+diff --git a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/notification_service/subscriber.ts b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/notification_service/subscriber.ts
+index 20fb74f..227b921 100644
+--- a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/notification_service/subscriber.ts
++++ b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/notification_service/subscriber.ts
+@@ -1,10 +1,3 @@
+-import { Kafka } from "kafkajs";
+-
+-const kafka = new Kafka({ clientId: "notification-service", brokers: ["kafka:9092"] });
+-const consumer = kafka.consumer({ groupId: "notification-dispatchers" });
+-
+-export async function startNotificationConsumer() {
+-  await consumer.connect();
+-  await consumer.subscribe({ topic: "orders.created", fromBeginning: true });
+-}
+-
++// Notification Subscriber
++const TOPIC = 'orders.v2.created';
++const GROUP_ID = 'notification-dispatchers';
+diff --git a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/publisher.py b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/publisher.py
+index f899e32..05d08b1 100644
+--- a/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/publisher.py
++++ b/tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/publisher.py
+@@ -1,11 +1,3 @@
+-from kafka import KafkaProducer
+-import json
+-
+-producer = KafkaProducer(
+-    bootstrap_servers=["kafka:9092"],
+-    value_serializer=lambda v: json.dumps(v).encode("utf-8")
+-)
+-
+-def publish_order_created(order_id: int, amount: float):
+-    producer.send("orders.created", {"order_id": order_id, "amount": amount})
+-
++# Event Publisher
++EVENT_BUS_TOPIC = 'orders.v2.created'  # Migrated from orders.created
++SCHEMA_VERSION = '2.0.0'

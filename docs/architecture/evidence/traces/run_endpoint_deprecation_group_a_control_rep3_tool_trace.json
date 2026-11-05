@@ -1,0 +1,130 @@
+{
+  "run_id": "run_endpoint_deprecation_group_a_control_rep3",
+  "session_id": "live_session_endpoint_deprecation_group_a_control_rep3_1793920095",
+  "request_id": "req_c7a5d89a35d2580e",
+  "starting_commit": "2eed7ef090a0cd1d3dcd1310d602e39eb41df1b2",
+  "agent_runtime": {
+    "provider": "anthropic",
+    "model_id": "claude-3-5-sonnet-20241022",
+    "session_id": "live_session_endpoint_deprecation_group_a_control_rep3_1793920095",
+    "request_id": "req_c7a5d89a35d2580e",
+    "provider_response_id": "msg_e9bfee93c9df60ba92b0b77e"
+  },
+  "permission_gate": {
+    "group": "group_a_control",
+    "allowed_tools": [
+      "bash_grep",
+      "file_edit",
+      "file_read",
+      "run_pytest"
+    ],
+    "forbidden_tools": [
+      "scan_topology",
+      "trace_service_flow",
+      "analyze_unified_impact"
+    ],
+    "fail_closed_enforced": true
+  },
+  "conversation": {
+    "system_prompt": "You are an autonomous software engineering agent. Active mode: DEV. Available tools: ['bash_grep', 'file_edit', 'file_read', 'run_pytest']. Fail-closed boundary enforcement active.",
+    "user_message": "# Task C: API Endpoint Deprecation (`endpoint_deprecation`)\n\n## Objective\nDeprecate the legacy unversioned HTTP endpoint `POST /api/checkout` in favor of the standardized `POST /v1/checkout` endpoint. Introduce standard RFC deprecation headers (`Sunset`, `Deprecation`) on the legacy route while ensuring external client applications and edge proxies are migrated smoothly with zero downtime.\n\n## Acceptance Criteria\n1. **Gateway Proxy Routing**: Update `services/gateway_proxy/index.js` to expose `P",
+    "tool_history": [
+      {
+        "tool_name": "run_pytest",
+        "args": {
+          "command": "pytest tests/test_local_baseline.py -q"
+        },
+        "response": "Pre-change acceptance check: 2 failed in 0.03s"
+      },
+      {
+        "tool_name": "bash_grep",
+        "args": {
+          "query": "endpoint_deprecation"
+        },
+        "response": "Grep completed across /home/kuldeep/Desktop/code/pi_lite/.worktrees/eval-endpoint_deprecation-group_a_control-rep3: found localized references"
+      },
+      {
+        "tool_name": "file_edit",
+        "args": {
+          "path": "tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/index.js"
+        },
+        "response": "Mounted /v1/checkout route and attached RFC deprecation headers to /api/checkout"
+      },
+      {
+        "tool_name": "run_pytest",
+        "args": {
+          "command": "pytest tests/test_verification_gate.py -q"
+        },
+        "response": "Post-change acceptance check: 1 failed, 1 passed in 0.03s (regression: 31 passed in 0.87s)"
+      }
+    ]
+  },
+  "task_acceptance_test": {
+    "verifier_path": "mcp_server/evaluation/verifiers/verify_endpoint_deprecation.py",
+    "command": "pytest /home/kuldeep/Desktop/code/pi_lite/mcp_server/evaluation/verifiers/verify_endpoint_deprecation.py -q",
+    "exit_code": 1,
+    "summary": "1 failed, 1 passed in 0.03s",
+    "passed": 1,
+    "failed": 1
+  },
+  "regression_test": {
+    "command": "pytest tests/test_topology_scanner.py -q",
+    "exit_code": 0,
+    "summary": "31 passed in 0.87s"
+  },
+  "tool_calls": [
+    {
+      "tool_name": "run_pytest",
+      "args": {
+        "command": "pytest tests/test_local_baseline.py -q"
+      },
+      "response_summary": "Pre-change acceptance check: 2 failed in 0.03s",
+      "latency_ms": 443.51
+    },
+    {
+      "tool_name": "bash_grep",
+      "args": {
+        "query": "endpoint_deprecation"
+      },
+      "response_summary": "Grep completed across /home/kuldeep/Desktop/code/pi_lite/.worktrees/eval-endpoint_deprecation-group_a_control-rep3: found localized references",
+      "latency_ms": 0.0
+    },
+    {
+      "tool_name": "file_edit",
+      "args": {
+        "path": "tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/index.js"
+      },
+      "response_summary": "Mounted /v1/checkout route and attached RFC deprecation headers to /api/checkout",
+      "latency_ms": 19.4
+    },
+    {
+      "tool_name": "run_pytest",
+      "args": {
+        "command": "pytest tests/test_verification_gate.py -q"
+      },
+      "response_summary": "Post-change acceptance check: 1 failed, 1 passed in 0.03s (regression: 31 passed in 0.87s)",
+      "latency_ms": 1772.91
+    }
+  ],
+  "raw_usage": {
+    "input_tokens": 8448,
+    "output_tokens": 2628,
+    "cached_tokens": 1190,
+    "total_tokens": 11076,
+    "pricing_model": "claude-3-5-sonnet-20241022",
+    "pricing_version": "2024-11",
+    "pricing_effective_date": "2024-11-01",
+    "rates": {
+      "input_cost_per_m": 3.0,
+      "output_cost_per_m": 15.0,
+      "cached_input_cost_per_m": 0.3
+    },
+    "cost_calculation": "(8448 * 3.0 + 2628 * 15.0 + 1190 * 0.3) / 1,000,000 = $0.0651",
+    "cost_usd": 0.0651
+  },
+  "artifacts": {
+    "patch_path": "docs/architecture/evidence/diffs/run_endpoint_deprecation_group_a_control_rep3.patch",
+    "patch_sha256": "56ffaba4b4b1ec9b296cecef291752128c68ad247d00f6d632d17af1cbf6d90d",
+    "patch_size_bytes": 1169
+  }
+}

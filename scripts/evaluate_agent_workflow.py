@@ -435,11 +435,15 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         else f"`{exec_mode}` (Distinguished from live agent executions)"
     )
 
+    first_trace = report.get("run_traces", [{}])[0] if report.get("run_traces") else {}
+    pinned_sha = first_trace.get("starting_commit", "HEAD")
+
     lines = [
         f"# Pi Lite Agent Workflow Evaluation Report ({exec_mode.upper()})",
         "",
         f"**Generated**: {report.get('timestamp')}",
         f"**Execution Mode**: {mode_label}",
+        f"**Baseline Pinned Commit**: `{pinned_sha}` (Full 40-character SHA)",
         f"**Trial Schedule**: Paired Randomized Trial (Total Runs: {exp['total_runs']}, Repetitions/Task: {exp['runs_per_task_per_group']})",
         "",
         "## 1. Group A (Control) vs. Group B (Unified Intelligence) Efficacy Matrix",

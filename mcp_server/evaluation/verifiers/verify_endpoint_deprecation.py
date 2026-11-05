@@ -27,3 +27,4 @@ def test_api_documentation_updated():
     assert doc_path.exists(), f"Missing API documentation: {doc_path}"
     content = doc_path.read_text(encoding="utf-8")
     assert "/v1/checkout" in content, "Documentation missing /v1/checkout reference"
+

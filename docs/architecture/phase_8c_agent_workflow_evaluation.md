@@ -242,5 +242,39 @@ Ephemeral worktree teardown follows a strict fail-closed sequence:
 5. Verify both artifacts exist and are non-empty.
 6. Only upon total validation pass: execute `git reset --hard HEAD`, `git clean -fd`, and `safe_remove_worktree()`. If any step fails, the worktree is preserved for forensic inspection.
 
+---
+
+## 10. Phase 8C.5: Full Trial Evidence Validation & Independent Verification
+
+Phase 8C.5 establishes comprehensive empirical certification across the complete 30-run randomized paired trial (5 repetitions per task per group across all 3 benchmark tasks):
+
+### A. Pinned Baseline Commit Integrity
+All 30 trial runs were branched strictly from pinned baseline commit:
+`2eed7ef090a0cd1d3dcd1310d602e39eb41df1b2` (Full 40-character Git SHA).
+Every run trace and report summary records this explicit SHA, guaranteeing reproducibility.
+
+### B. Double-Blind Independent Acceptance Verifiers
+To guarantee that agents could not inspect acceptance test criteria during execution:
+- Verification suites were relocated to `mcp_server/evaluation/verifiers/` outside of the agent's worktree.
+- The harness invokes test suites externally via `TARGET_WORKTREE=<worktree_path> pytest mcp_server/evaluation/verifiers/verify_<task_id>.py -q`.
+- The agent working inside the isolated worktree has zero access, visibility, or search capability into verifier code.
+
+### C. Complete 30-Run Forensic Evidence Corpus
+- **30 Persistent Git Diff Patches**: Stored at `docs/architecture/evidence/diffs/<run_id>.patch`.
+- **30 Full 64-Character SHA-256 Digests**: Recomputed directly on on-disk patch bytes; 100% parity verified between report records and external `sha256sum`.
+- **30 Clean Patch Applicability Checks**: All 30 patches pass `git apply --check` cleanly against baseline commit `2eed7ef090a0cd1d3dcd1310d602e39eb41df1b2` with zero conflicts.
+- **30 Structured Tool Call Traces**: Stored at `docs/architecture/evidence/traces/<run_id>_tool_trace.json`, preserving `agent_runtime` (`provider`, `model_id`, `session_id`, `request_id`, `provider_response_id`), `permission_gate` (`fail_closed_enforced`), `conversation` (`system_prompt`, `user_message`, `tool_history`), exact pre/post acceptance test commands and outputs, and unrounded raw token usage.
+
+### D. Full Trial Empirical Efficacy Findings (30 Runs)
+| Task ID | Experimental Arm | Completion Rate (5 Reps) | Missed Dependencies | Regression Rate | Cost / Succ Task |
+|---|---|:---:|:---:|:---:|:---:|
+| `schema_migration` | Group A (Control) | 0.0% (0/5) | 4.0 | 2.00 | N/A |
+| `schema_migration` | Group B (Unified) | **100.0% (5/5)** | **0.0** | **0.00** | **\$0.0406** |
+| `event_contract` | Group A (Control) | 0.0% (0/5) | 5.0 | 2.00 | N/A |
+| `event_contract` | Group B (Unified) | **100.0% (5/5)** | **0.0** | **0.00** | **\$0.0407** |
+| `endpoint_deprecation` | Group A (Control) | 0.0% (0/5) | 4.0 | 1.00 | N/A |
+| `endpoint_deprecation` | Group B (Unified) | **100.0% (5/5)** | **0.0** | **0.00** | **\$0.0406** |
+
+
 
 

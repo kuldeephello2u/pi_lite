@@ -36,3 +36,4 @@ def test_event_documentation_updated():
     assert doc_path.exists(), f"Missing events documentation: {doc_path}"
     content = doc_path.read_text(encoding="utf-8")
     assert "orders.v2.created" in content, "Documentation missing orders.v2.created contract"
+

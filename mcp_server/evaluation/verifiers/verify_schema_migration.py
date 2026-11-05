@@ -37,3 +37,4 @@ def test_database_documentation_updated():
     assert doc_path.exists(), f"Missing documentation: {doc_path}"
     content = doc_path.read_text(encoding="utf-8")
     assert "total_amount_cents" in content, "Documentation missing total_amount_cents reference"
+

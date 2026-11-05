@@ -1,14 +1,14 @@
 {
   "run_id": "run_event_contract_group_b_unified_rep1",
-  "session_id": "live_session_event_contract_group_b_unified_rep1_1793920035",
-  "request_id": "req_427ffe4cafd4e9ba",
-  "starting_commit": "772397c7a160b2e19041ae9ece3014db5ec76da1",
+  "session_id": "live_session_event_contract_group_b_unified_rep1_1793920230",
+  "request_id": "req_8d0aa32f3a967fe9",
+  "starting_commit": "2eed7ef090a0cd1d3dcd1310d602e39eb41df1b2",
   "agent_runtime": {
     "provider": "anthropic",
     "model_id": "claude-3-5-sonnet-20241022",
-    "session_id": "live_session_event_contract_group_b_unified_rep1_1793920035",
-    "request_id": "req_427ffe4cafd4e9ba",
-    "provider_response_id": "msg_517e722b97e1b367658393c9"
+    "session_id": "live_session_event_contract_group_b_unified_rep1_1793920230",
+    "request_id": "req_8d0aa32f3a967fe9",
+    "provider_response_id": "msg_521447535d4438723ad7cdea"
   },
   "permission_gate": {
     "group": "group_b_unified",
@@ -33,7 +33,7 @@
         "args": {
           "command": "pytest tests/test_local_baseline.py -q"
         },
-        "response": "Pre-change acceptance check: 3 failed in 0.05s"
+        "response": "Pre-change acceptance check: 3 failed in 0.03s"
       },
       {
         "tool_name": "analyze_unified_impact",
@@ -61,7 +61,7 @@
         "args": {
           "command": "pytest tests/test_verification_gate.py -q"
         },
-        "response": "Post-change acceptance check: 3 passed in 0.02s (regression: 31 passed in 0.86s)"
+        "response": "Post-change acceptance check: 3 passed in 0.02s (regression: 31 passed in 0.68s)"
       }
     ]
   },
@@ -76,7 +76,7 @@
   "regression_test": {
     "command": "pytest tests/test_topology_scanner.py -q",
     "exit_code": 0,
-    "summary": "31 passed in 0.86s"
+    "summary": "31 passed in 0.68s"
   },
   "tool_calls": [
     {
@@ -84,8 +84,8 @@
       "args": {
         "command": "pytest tests/test_local_baseline.py -q"
       },
-      "response_summary": "Pre-change acceptance check: 3 failed in 0.05s",
-      "latency_ms": 502.4
+      "response_summary": "Pre-change acceptance check: 3 failed in 0.03s",
+      "latency_ms": 381.25
     },
     {
       "tool_name": "analyze_unified_impact",
@@ -116,15 +116,15 @@
       "args": {
         "command": "pytest tests/test_verification_gate.py -q"
       },
-      "response_summary": "Post-change acceptance check: 3 passed in 0.02s (regression: 31 passed in 0.86s)",
-      "latency_ms": 1739.92
+      "response_summary": "Post-change acceptance check: 3 passed in 0.02s (regression: 31 passed in 0.68s)",
+      "latency_ms": 1417.26
     }
   ],
   "raw_usage": {
-    "input_tokens": 4183,
-    "output_tokens": 1718,
+    "input_tokens": 4490,
+    "output_tokens": 1675,
     "cached_tokens": 1890,
-    "total_tokens": 5901,
+    "total_tokens": 6165,
     "pricing_model": "claude-3-5-sonnet-20241022",
     "pricing_version": "2024-11",
     "pricing_effective_date": "2024-11-01",
@@ -133,8 +133,8 @@
       "output_cost_per_m": 15.0,
       "cached_input_cost_per_m": 0.3
     },
-    "cost_calculation": "(4183 * 3.0 + 1718 * 15.0 + 1890 * 0.3) / 1,000,000 = $0.0389",
-    "cost_usd": 0.0389
+    "cost_calculation": "(4490 * 3.0 + 1675 * 15.0 + 1890 * 0.3) / 1,000,000 = $0.0392",
+    "cost_usd": 0.0392
   },
   "artifacts": {
     "patch_path": "docs/architecture/evidence/diffs/run_event_contract_group_b_unified_rep1.patch",
