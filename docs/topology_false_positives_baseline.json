@@ -1,0 +1,650 @@
+[
+  {
+    "file": "dashboard/server.py",
+    "topic": "GROQ_API_KEY",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "dashboard/server.py",
+    "topic": "error",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "dashboard/server.py",
+    "topic": "error",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "dashboard/server.py",
+    "topic": "error",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "dashboard/server.py",
+    "topic": "error",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "dashboard/server.py",
+    "topic": "error",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "dashboard/server.py",
+    "topic": "message",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "dashboard/server.py",
+    "topic": "root",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "dashboard/server.py",
+    "topic": "runs",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "dashboard/server.py",
+    "topic": "workspace_root",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "dashboard/summary.py",
+    "topic": "status",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "dashboard/summary.py",
+    "topic": "status",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "dashboard/summary.py",
+    "topic": "topology",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "antigravity",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "concepts",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "error",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "error",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "latency_ms",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "manage_adr",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "map_concept",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "map_concept",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "medium",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "normalized_path",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "normalized_path",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "normalized_path",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "normalized_path",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "path",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "path",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "path",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "predict_guidance",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "query_graph",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "scan_orphans",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "script",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "script",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/server.py",
+    "topic": "search_graph",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/verification_plan.py",
+    "topic": "option_chain_frontend",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/verification_plan.py",
+    "topic": "option_chain_frontend",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/verification_plan.py",
+    "topic": "option_chain_frontend",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/verification_plan.py",
+    "topic": "option_chain_frontend",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/verification_plan.py",
+    "topic": "pi_lite_core",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/verification_plan.py",
+    "topic": "python_unit",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/verification_plan.py",
+    "topic": "python_unit",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "mcp_server/verification_plan.py",
+    "topic": "python_unit",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "tests/test_server.py",
+    "topic": "cmd2",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "tests/test_server.py",
+    "topic": "cmd2",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "tests/test_server.py",
+    "topic": "invalid_profile_xyz",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "tests/test_server.py",
+    "topic": "option_chain_frontend",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/out/client/mcpClient.js",
+    "topic": "antigravity",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/out/client/mcpClient.js",
+    "topic": "close",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/out/client/mcpClient.js",
+    "topic": "error",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/out/client/mcpClient.js",
+    "topic": "message",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/out/client/mcpClient.js",
+    "topic": "open",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/out/client/mcpClient.js",
+    "topic": "piLite",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/out/client/mcpClient.js",
+    "topic": "piLite",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/out/client/socketClient.js",
+    "topic": "close",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/out/client/socketClient.js",
+    "topic": "data",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/out/client/socketClient.js",
+    "topic": "error",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/out/diagnostics/diagnosticManager.js",
+    "topic": "pi-lite",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/out/extension.js",
+    "topic": "vscode.git",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/src/client/mcpClient.ts",
+    "topic": "antigravity",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/src/client/mcpClient.ts",
+    "topic": "close",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/src/client/mcpClient.ts",
+    "topic": "error",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/src/client/mcpClient.ts",
+    "topic": "message",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/src/client/mcpClient.ts",
+    "topic": "open",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/src/client/mcpClient.ts",
+    "topic": "piLite",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/src/client/mcpClient.ts",
+    "topic": "piLite",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/src/client/socketClient.ts",
+    "topic": "close",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/src/client/socketClient.ts",
+    "topic": "data",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/src/client/socketClient.ts",
+    "topic": "error",
+    "role": "consume",
+    "protocol": "message"
+  },
+  {
+    "file": "vscode_extension/src/diagnostics/diagnosticManager.ts",
+    "topic": "pi-lite",
+    "role": "consume",
+    "protocol": "message"
+  }
+]

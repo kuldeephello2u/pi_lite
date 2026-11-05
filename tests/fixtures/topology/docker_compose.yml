@@ -1,0 +1,20 @@
+version: '3.8'
+
+# Positive 1 & 2: 2-space indented services
+services:
+  web-api:
+    image: python:3.12-slim
+    ports:
+      - "8000:8000"
+  redis-cache:
+    image: redis:7-alpine
+    restart: always
+
+# Negative 1 & 2: Non-service sections
+volumes:
+  db-data:
+    driver: local
+
+networks:
+  backend-network:
+    driver: bridge

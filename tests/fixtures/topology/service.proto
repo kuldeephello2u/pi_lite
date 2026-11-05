@@ -1,0 +1,29 @@
+syntax = "proto3";
+
+package test.service.v1;
+
+// Positive 1: Standard service and unary RPC
+service UserService {
+    rpc GetUser (UserRequest) returns (UserResponse);
+    rpc CreateUser (CreateUserRequest) returns (UserResponse);
+}
+
+// Positive 2: Streaming RPC
+service StreamService {
+    rpc StreamEvents (EventRequest) returns (stream EventResponse);
+}
+
+// Negative 1: Commented out RPC
+// service InactiveService {
+//     rpc InactiveRpc (Empty) returns (Empty);
+// }
+
+// Negative 2: Message definitions (fields must not be detected as RPCs)
+message UserRequest {
+    string user_id = 1;
+}
+
+message UserResponse {
+    string user_id = 1;
+    string name = 2;
+}

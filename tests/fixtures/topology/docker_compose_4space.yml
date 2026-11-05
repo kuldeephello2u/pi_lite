@@ -1,0 +1,8 @@
+version: '3.8'
+
+# Positive: 4-space indented service
+services:
+    worker-task:
+        image: worker:latest
+        environment:
+            - ENV=production

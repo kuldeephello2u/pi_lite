@@ -1,0 +1,32 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/name: order-service
+    environment: production
+  name: order-deployment
+  namespace: default
+spec:
+  replicas: 3
+  template:
+    spec:
+      containers:
+        - name: app
+          image: registry.example.com/orders:v2.1.0
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-service
+spec:
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+# Negative 1: Incomplete manifest missing name
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  namespace: default
+data:
+  KEY: VALUE
