@@ -1,0 +1,128 @@
+{
+  "schema_version": "1.0",
+  "repository_archetype": "modular_monorepo",
+  "dataset_tier": "holdout",
+  "description": "Modular monorepo with multiple packages, shared internal libraries, deployable micro-apps, and independent event consumers.",
+  "expected_services": [
+    {
+      "id": "service:customer_api",
+      "name": "customer_api",
+      "tier": "confirmed_service",
+      "deployable": true,
+      "directory": "apps/customer_api"
+    },
+    {
+      "id": "service:analytics_worker",
+      "name": "analytics_worker",
+      "tier": "confirmed_service",
+      "deployable": true,
+      "directory": "apps/analytics_worker"
+    }
+  ],
+  "expected_routes": [
+    {
+      "method": "GET",
+      "path": "/health",
+      "service": "customer_api",
+      "framework": "express",
+      "file": "apps/customer_api/server.js"
+    },
+    {
+      "method": "POST",
+      "path": "/auth/login",
+      "service": "customer_api",
+      "framework": "express",
+      "file": "apps/customer_api/server.js"
+    },
+    {
+      "method": "GET",
+      "path": "/customers",
+      "service": "customer_api",
+      "framework": "express",
+      "file": "apps/customer_api/server.js"
+    },
+    {
+      "method": "POST",
+      "path": "/customers",
+      "service": "customer_api",
+      "framework": "express",
+      "file": "apps/customer_api/server.js"
+    }
+  ],
+  "expected_topics": [
+    {
+      "name": "customer_events",
+      "broker": "rabbitmq",
+      "destination_type": "queue",
+      "producers": [],
+      "consumers": ["analytics_worker"],
+      "consumer_groups": []
+    }
+  ],
+  "expected_databases": [
+    {
+      "engine": "postgresql",
+      "name": "customer_db",
+      "service": "customer_api"
+    }
+  ],
+  "expected_tables": [
+    {
+      "table_name": "accounts",
+      "model_class": "Account",
+      "database": "customer_db",
+      "inference_method": "explicit_orm_declaration"
+    },
+    {
+      "table_name": "audit_logs",
+      "model_class": "AuditLog",
+      "database": "customer_db",
+      "inference_method": "explicit_orm_declaration"
+    }
+  ],
+  "expected_relationships": [
+    {
+      "source": "service:customer_api",
+      "target": "database:customer_db",
+      "type": "connects_to"
+    },
+    {
+      "source": "service:analytics_worker",
+      "target": "message_topic:customer_events",
+      "type": "consumes_from"
+    },
+    {
+      "source": "orm_model:Account",
+      "target": "database_table:accounts",
+      "type": "maps_to"
+    },
+    {
+      "source": "orm_model:AuditLog",
+      "target": "database_table:audit_logs",
+      "type": "maps_to"
+    },
+    {
+      "source": "database_table:audit_logs",
+      "target": "database_table:accounts",
+      "type": "foreign_key_to"
+    }
+  ],
+  "expected_deployments": [
+    {
+      "name": "customer_api",
+      "kind": "dockerfile",
+      "target_service": "customer_api"
+    },
+    {
+      "name": "analytics_worker",
+      "kind": "dockerfile",
+      "target_service": "analytics_worker"
+    }
+  ],
+  "expected_doc_dependencies": [
+    {
+      "doc_path": "docs/monorepo_guide.md",
+      "mandatory_for_paths": ["apps/customer_api/server.js", "apps/analytics_worker/worker.py"]
+    }
+  ]
+}

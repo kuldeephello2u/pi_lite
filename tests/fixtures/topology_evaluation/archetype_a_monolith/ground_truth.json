@@ -1,0 +1,142 @@
+{
+  "schema_version": "1.0",
+  "repository_archetype": "monolith",
+  "dataset_tier": "calibration",
+  "description": "Conventional single-application monolith with centralized routing, ORM, DDL migrations, and single deployment unit.",
+  "expected_services": [
+    {
+      "id": "service:archetype_a_monolith",
+      "name": "archetype_a_monolith",
+      "tier": "confirmed_service",
+      "deployable": true,
+      "directory": "."
+    }
+  ],
+  "expected_routes": [
+    {
+      "method": "GET",
+      "path": "/health",
+      "service": "archetype_a_monolith",
+      "framework": "fastapi",
+      "file": "app/main.py"
+    },
+    {
+      "method": "GET",
+      "path": "/users",
+      "service": "archetype_a_monolith",
+      "framework": "fastapi",
+      "file": "app/main.py"
+    },
+    {
+      "method": "POST",
+      "path": "/users",
+      "service": "archetype_a_monolith",
+      "framework": "fastapi",
+      "file": "app/main.py"
+    },
+    {
+      "method": "GET",
+      "path": "/products",
+      "service": "archetype_a_monolith",
+      "framework": "fastapi",
+      "file": "app/main.py"
+    },
+    {
+      "method": "GET",
+      "path": "/orders",
+      "service": "archetype_a_monolith",
+      "framework": "fastapi",
+      "file": "app/main.py"
+    },
+    {
+      "method": "POST",
+      "path": "/orders",
+      "service": "archetype_a_monolith",
+      "framework": "fastapi",
+      "file": "app/main.py"
+    }
+  ],
+  "expected_topics": [],
+  "expected_databases": [
+    {
+      "engine": "postgresql",
+      "name": "monolith_db",
+      "service": "archetype_a_monolith"
+    }
+  ],
+  "expected_tables": [
+    {
+      "table_name": "users",
+      "model_class": "User",
+      "database": "monolith_db",
+      "inference_method": "explicit_orm_declaration"
+    },
+    {
+      "table_name": "products",
+      "model_class": "Product",
+      "database": "monolith_db",
+      "inference_method": "explicit_orm_declaration"
+    },
+    {
+      "table_name": "orders",
+      "model_class": "Order",
+      "database": "monolith_db",
+      "inference_method": "explicit_orm_declaration"
+    }
+  ],
+  "expected_relationships": [
+    {
+      "source": "service:archetype_a_monolith",
+      "target": "database:monolith_db",
+      "type": "connects_to"
+    },
+    {
+      "source": "orm_model:User",
+      "target": "database_table:users",
+      "type": "maps_to"
+    },
+    {
+      "source": "orm_model:Product",
+      "target": "database_table:products",
+      "type": "maps_to"
+    },
+    {
+      "source": "orm_model:Order",
+      "target": "database_table:orders",
+      "type": "maps_to"
+    },
+    {
+      "source": "service:archetype_a_monolith",
+      "target": "database_table:users",
+      "type": "reads_from"
+    },
+    {
+      "source": "service:archetype_a_monolith",
+      "target": "database_table:orders",
+      "type": "reads_from"
+    },
+    {
+      "source": "service:archetype_a_monolith",
+      "target": "database_table:orders",
+      "type": "writes_to"
+    },
+    {
+      "source": "database_table:orders",
+      "target": "database_table:users",
+      "type": "foreign_key_to"
+    }
+  ],
+  "expected_deployments": [
+    {
+      "name": "archetype_a_monolith",
+      "kind": "dockerfile",
+      "target_service": "archetype_a_monolith"
+    }
+  ],
+  "expected_doc_dependencies": [
+    {
+      "doc_path": "docs/architecture.md",
+      "mandatory_for_paths": ["app/main.py", "app/models.py"]
+    }
+  ]
+}

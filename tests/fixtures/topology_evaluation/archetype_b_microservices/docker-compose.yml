@@ -1,0 +1,55 @@
+version: "3.8"
+
+services:
+  order_service:
+    build: ./services/order_service
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql://orders_user:orders_pass@orders-db:5432/orders_db
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+    depends_on:
+      - kafka
+      - orders-db
+
+  payment_service:
+    build: ./services/payment_service
+    ports:
+      - "8081:8081"
+    environment:
+      - MYSQL_DSN=pay_user:pay_pass@tcp(payments-db:3306)/payments_db
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+    depends_on:
+      - kafka
+      - payments-db
+
+  notification_service:
+    build: ./services/notification_service
+    ports:
+      - "3000:3000"
+    environment:
+      - REDIS_URL=redis://redis-broker:6379/0
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+    depends_on:
+      - kafka
+      - redis-broker
+
+  kafka:
+    image: confluentinc/cp-kafka:latest
+    ports:
+      - "9092:9092"
+
+  orders-db:
+    image: postgres:15
+    ports:
+      - "5432:5432"
+
+  payments-db:
+    image: mysql:8
+    ports:
+      - "3306:3306"
+
+  redis-broker:
+    image: redis:7
+    ports:
+      - "6379:6379"

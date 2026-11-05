@@ -1,0 +1,200 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PiLiteGraphAccuracyEvaluationReport",
+  "type": "object",
+  "required": [
+    "evaluation_version",
+    "timestamp",
+    "repository_archetype",
+    "dataset_tier",
+    "repository_commit",
+    "scanner_version",
+    "metrics",
+    "coverage",
+    "latency_breakdown",
+    "diagnostics"
+  ],
+  "properties": {
+    "evaluation_version": {
+      "type": "string",
+      "enum": ["1.0"]
+    },
+    "timestamp": {
+      "type": "string"
+    },
+    "repository_archetype": {
+      "type": "string",
+      "enum": ["monolith", "microservices", "modular_monorepo"]
+    },
+    "dataset_tier": {
+      "type": "string",
+      "enum": ["calibration", "holdout"]
+    },
+    "repository_commit": {
+      "type": "string"
+    },
+    "scanner_version": {
+      "type": "string"
+    },
+    "metrics": {
+      "type": "object",
+      "required": [
+        "service_boundaries",
+        "api_routes",
+        "database_persistence",
+        "event_fanout",
+        "documentation_drift"
+      ],
+      "properties": {
+        "service_boundaries": {
+          "type": "object",
+          "required": ["precision", "recall", "f1", "true_positives", "false_positives", "false_negatives"],
+          "properties": {
+            "precision": { "type": "number", "minimum": 0, "maximum": 1 },
+            "recall": { "type": "number", "minimum": 0, "maximum": 1 },
+            "f1": { "type": "number", "minimum": 0, "maximum": 1 },
+            "true_positives": { "type": "integer" },
+            "false_positives": { "type": "integer" },
+            "false_negatives": { "type": "integer" }
+          }
+        },
+        "api_routes": {
+          "type": "object",
+          "required": ["precision", "recall", "f1", "true_positives", "false_positives", "false_negatives"],
+          "properties": {
+            "precision": { "type": "number", "minimum": 0, "maximum": 1 },
+            "recall": { "type": "number", "minimum": 0, "maximum": 1 },
+            "f1": { "type": "number", "minimum": 0, "maximum": 1 },
+            "true_positives": { "type": "integer" },
+            "false_positives": { "type": "integer" },
+            "false_negatives": { "type": "integer" }
+          }
+        },
+        "database_persistence": {
+          "type": "object",
+          "required": ["connections", "mappings", "queries", "foreign_keys", "macro_f1"],
+          "properties": {
+            "connections": { "$ref": "#/$defs/metric_triple" },
+            "mappings": { "$ref": "#/$defs/metric_triple" },
+            "queries": { "$ref": "#/$defs/metric_triple" },
+            "foreign_keys": { "$ref": "#/$defs/metric_triple" },
+            "macro_f1": { "type": "number", "minimum": 0, "maximum": 1 }
+          }
+        },
+        "event_fanout": {
+          "type": "object",
+          "required": ["precision", "recall", "f1", "true_positives", "false_positives", "false_negatives", "consumer_group_f1"],
+          "properties": {
+            "precision": { "type": "number", "minimum": 0, "maximum": 1 },
+            "recall": { "type": "number", "minimum": 0, "maximum": 1 },
+            "f1": { "type": "number", "minimum": 0, "maximum": 1 },
+            "true_positives": { "type": "integer" },
+            "false_positives": { "type": "integer" },
+            "false_negatives": { "type": "integer" },
+            "consumer_group_f1": { "type": "number", "minimum": 0, "maximum": 1 }
+          }
+        },
+        "documentation_drift": {
+          "type": "object",
+          "required": ["precision", "recall", "f1", "mandatory_recall"],
+          "properties": {
+            "precision": { "type": "number", "minimum": 0, "maximum": 1 },
+            "recall": { "type": "number", "minimum": 0, "maximum": 1 },
+            "f1": { "type": "number", "minimum": 0, "maximum": 1 },
+            "mandatory_recall": { "type": "number", "minimum": 0, "maximum": 1 }
+          }
+        }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "required": ["total_files", "analyzed_files", "unsupported_files", "partial_files", "unsupported_languages"],
+      "properties": {
+        "total_files": { "type": "integer" },
+        "analyzed_files": { "type": "integer" },
+        "unsupported_files": { "type": "integer" },
+        "partial_files": { "type": "integer" },
+        "unsupported_languages": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "latency_breakdown": {
+      "type": "object",
+      "required": [
+        "operational_profile",
+        "steady_state_profile"
+      ],
+      "properties": {
+        "operational_profile": { "$ref": "#/$defs/latency_stages" },
+        "steady_state_profile": { "$ref": "#/$defs/latency_stages" }
+      }
+    },
+    "diagnostics": {
+      "type": "object",
+      "required": ["false_positives", "false_negatives", "unresolved_relationships"],
+      "properties": {
+        "false_positives": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["dimension", "entity_key", "details"],
+            "properties": {
+              "dimension": { "type": "string" },
+              "entity_key": { "type": "string" },
+              "details": { "type": "object" }
+            }
+          }
+        },
+        "false_negatives": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["dimension", "entity_key", "expected"],
+            "properties": {
+              "dimension": { "type": "string" },
+              "entity_key": { "type": "string" },
+              "expected": { "type": "object" }
+            }
+          }
+        },
+        "unresolved_relationships": {
+          "type": "array",
+          "items": { "type": "object" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "metric_triple": {
+      "type": "object",
+      "required": ["precision", "recall", "f1", "tp", "fp", "fn"],
+      "properties": {
+        "precision": { "type": "number", "minimum": 0, "maximum": 1 },
+        "recall": { "type": "number", "minimum": 0, "maximum": 1 },
+        "f1": { "type": "number", "minimum": 0, "maximum": 1 },
+        "tp": { "type": "integer" },
+        "fp": { "type": "integer" },
+        "fn": { "type": "integer" }
+      }
+    },
+    "latency_stages": {
+      "type": "object",
+      "required": [
+        "engine_ms",
+        "translation_ms",
+        "serialization_ms",
+        "correlation_ms",
+        "total_mcp_ms"
+      ],
+      "properties": {
+        "engine_ms": { "type": "number" },
+        "translation_ms": { "type": "number" },
+        "serialization_ms": { "type": "number" },
+        "correlation_ms": { "type": "number" },
+        "total_mcp_ms": { "type": "number" }
+      }
+    }
+  }
+}

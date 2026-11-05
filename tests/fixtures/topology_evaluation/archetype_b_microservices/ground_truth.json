@@ -1,0 +1,167 @@
+{
+  "schema_version": "1.0",
+  "repository_archetype": "microservices",
+  "dataset_tier": "calibration",
+  "description": "Polyglot microservices system in Python, Go, and TypeScript with Kafka event broker, multiple consumers, and independent databases.",
+  "expected_services": [
+    {
+      "id": "service:order_service",
+      "name": "order_service",
+      "tier": "confirmed_service",
+      "deployable": true,
+      "directory": "services/order_service"
+    },
+    {
+      "id": "service:payment_service",
+      "name": "payment_service",
+      "tier": "confirmed_service",
+      "deployable": true,
+      "directory": "services/payment_service"
+    },
+    {
+      "id": "service:notification_service",
+      "name": "notification_service",
+      "tier": "confirmed_service",
+      "deployable": true,
+      "directory": "services/notification_service"
+    }
+  ],
+  "expected_routes": [
+    {
+      "method": "POST",
+      "path": "/orders",
+      "service": "order_service",
+      "framework": "fastapi",
+      "file": "services/order_service/main.py"
+    },
+    {
+      "method": "GET",
+      "path": "/orders/{id}",
+      "service": "order_service",
+      "framework": "fastapi",
+      "file": "services/order_service/main.py"
+    },
+    {
+      "method": "POST",
+      "path": "/payments/charge",
+      "service": "payment_service",
+      "framework": "gin",
+      "file": "services/payment_service/main.go"
+    },
+    {
+      "method": "GET",
+      "path": "/notifications",
+      "service": "notification_service",
+      "framework": "express",
+      "file": "services/notification_service/index.ts"
+    }
+  ],
+  "expected_topics": [
+    {
+      "name": "orders.created",
+      "broker": "kafka",
+      "destination_type": "topic",
+      "producers": ["order_service"],
+      "consumers": ["payment_service", "notification_service"],
+      "consumer_groups": ["payment-workers", "notification-dispatchers"]
+    }
+  ],
+  "expected_databases": [
+    {
+      "engine": "postgresql",
+      "name": "orders_db",
+      "service": "order_service"
+    },
+    {
+      "engine": "mysql",
+      "name": "payments_db",
+      "service": "payment_service"
+    },
+    {
+      "engine": "redis",
+      "name": "redis_broker",
+      "service": "notification_service"
+    }
+  ],
+  "expected_tables": [
+    {
+      "table_name": "orders",
+      "model_class": "Order",
+      "database": "orders_db",
+      "inference_method": "explicit_orm_declaration"
+    }
+  ],
+  "expected_relationships": [
+    {
+      "source": "service:order_service",
+      "target": "message_topic:orders.created",
+      "type": "publishes_to"
+    },
+    {
+      "source": "service:payment_service",
+      "target": "message_topic:orders.created",
+      "type": "consumes_from"
+    },
+    {
+      "source": "service:notification_service",
+      "target": "message_topic:orders.created",
+      "type": "consumes_from"
+    },
+    {
+      "source": "service:order_service",
+      "target": "database:orders_db",
+      "type": "connects_to"
+    },
+    {
+      "source": "service:payment_service",
+      "target": "database:payments_db",
+      "type": "connects_to"
+    },
+    {
+      "source": "service:notification_service",
+      "target": "database:redis_broker",
+      "type": "connects_to"
+    },
+    {
+      "source": "orm_model:Order",
+      "target": "database_table:orders",
+      "type": "maps_to"
+    },
+    {
+      "source": "service:order_service",
+      "target": "database_table:orders",
+      "type": "writes_to"
+    }
+  ],
+  "expected_deployments": [
+    {
+      "name": "order_service",
+      "kind": "compose_service",
+      "target_service": "order_service"
+    },
+    {
+      "name": "payment_service",
+      "kind": "compose_service",
+      "target_service": "payment_service"
+    },
+    {
+      "name": "notification_service",
+      "kind": "compose_service",
+      "target_service": "notification_service"
+    }
+  ],
+  "expected_doc_dependencies": [
+    {
+      "doc_path": "docs/api.md",
+      "mandatory_for_paths": ["services/order_service/main.py"]
+    },
+    {
+      "doc_path": "docs/events.md",
+      "mandatory_for_paths": [
+        "services/order_service/publisher.py",
+        "services/payment_service/consumer.go",
+        "services/notification_service/subscriber.ts"
+      ]
+    }
+  ]
+}
