@@ -295,14 +295,14 @@ class TopologyImpactProvider(ImpactProvider):
                             )
                             edges.append(
                                 UnifiedImpactEdge(
-                                    source=topic_id,
-                                    target=c_svc_id,
-                                    relationship="consumed_by",
+                                    source=c_svc_id,
+                                    target=topic_id,
+                                    relationship="consumes_from",
                                     confidence=0.85,
                                     tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
                                     severity=ImpactSeverity.HIGH.value,
-                                    evidence=f"Message topic '{topic_name}' consumed by service '{c_svc}'",
-                                    classification="topic_consumer_service",
+                                    evidence=f"Service '{c_svc}' consumes message topic '{topic_name}'",
+                                    classification="service_consumes_topic",
                                     hop_distance=2,
                                 )
                             )
@@ -334,14 +334,14 @@ class TopologyImpactProvider(ImpactProvider):
                                         )
                                         edges.append(
                                             UnifiedImpactEdge(
-                                                source=topic_id,
-                                                target=fn_id,
-                                                relationship="consumed_by",
+                                                source=fn_id,
+                                                target=topic_id,
+                                                relationship="consumes_from",
                                                 confidence=0.85,
                                                 tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
                                                 severity=ImpactSeverity.HIGH.value,
-                                                evidence=f"Topic '{topic_name}' processed by function '{node.name}'",
-                                                classification="topic_consumer_function",
+                                                evidence=f"Function '{node.name}' consumes message topic '{topic_name}'",
+                                                classification="function_consumes_topic",
                                                 hop_distance=2,
                                             )
                                         )

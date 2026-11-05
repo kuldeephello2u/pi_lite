@@ -56,8 +56,19 @@ class KafkaMessagingAdapter(TopologyAdapter):
                     # Consumer constructor: KafkaConsumer("topic", ...)
                     elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"KafkaConsumer", "AIOKafkaConsumer"}:
                         topic = self._extract_first_str_arg(node)
+                        if not topic:
+                            for kw in node.keywords:
+                                if kw.arg in {"topic", "topics"}:
+                                    topic = self._extract_node_str(kw.value)
+                                    if topic:
+                                        break
                         if topic:
-                            self._add_match(ctx, topic, "consume", "topic", node.lineno, topics, entities, relationships)
+                            group_id = None
+                            for kw in node.keywords:
+                                if kw.arg == "group_id" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                                    group_id = kw.value.value
+                            extra = {"group_id": group_id} if group_id else None
+                            self._add_match(ctx, topic, "consume", "topic", node.lineno, topics, entities, relationships, extra_attrs=extra)
 
         # 2. Non-Python regex passes with strict client prefixes
         else:
@@ -91,9 +102,18 @@ class KafkaMessagingAdapter(TopologyAdapter):
         entities: list[NormalizedEntity],
         relationships: list[NormalizedRelationship],
         evidence: str = "",
+        extra_attrs: dict[str, Any] | None = None,
     ) -> None:
         topics.append(MessageTopic(ctx.rel_path, topic, role, "kafka", destination_type=dest_type))
         entity_id = NormalizedEntity.make_id(ctx.service, "topic", topic, role)
+        attrs = {
+            "topic": topic,
+            "role": role,
+            "protocol": "kafka",
+            "destination_type": dest_type,
+        }
+        if extra_attrs:
+            attrs.update(extra_attrs)
         entities.append(
             NormalizedEntity(
                 entity_id=entity_id,
@@ -107,16 +127,14 @@ class KafkaMessagingAdapter(TopologyAdapter):
                 source="code_analysis",
                 confidence=1.0,
                 evidence=evidence or f"kafka.{role}({topic!r})",
-                attributes={
-                    "topic": topic,
-                    "role": role,
-                    "protocol": "kafka",
-                    "destination_type": dest_type,
-                },
+                attributes=attrs,
             )
         )
         service_id = NormalizedEntity.make_id(ctx.service, "service", ctx.service)
         rel_type = "publishes_to" if role == "publish" else "consumes_from"
+        rel_attrs = {"protocol": "kafka", "destination_type": dest_type}
+        if extra_attrs:
+            rel_attrs.update(extra_attrs)
         relationships.append(
             NormalizedRelationship(
                 source_id=service_id,
@@ -124,9 +142,18 @@ class KafkaMessagingAdapter(TopologyAdapter):
                 rel_type=rel_type,
                 evidence=evidence or f"{ctx.service} {rel_type} {topic}",
                 confidence=1.0,
-                attributes={"protocol": "kafka", "destination_type": dest_type},
+                attributes=rel_attrs,
             )
         )
+
+    def _extract_node_str(self, val: ast.AST) -> str | None:
+        if isinstance(val, ast.Constant) and isinstance(val.value, str):
+            return val.value
+        elif isinstance(val, (ast.List, ast.Tuple)) and val.elts:
+            first = val.elts[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                return first.value
+        return None
 
     def _extract_first_str_arg(self, call_node: ast.Call) -> str | None:
         if call_node.args and isinstance(call_node.args[0], ast.Constant) and isinstance(call_node.args[0].value, str):

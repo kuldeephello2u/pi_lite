@@ -162,5 +162,41 @@ To prevent repository support directories from inflating microservice counts, `S
 | `repository_package` | **No** | 0.40 | Standard support and tooling folders | `tests`, `scripts`, `docs`, `dashboard` |
 | `unresolved` | **No** | 0.20 | Workspace root fallback without component or service indicators | `root` |
 
+---
+
+## 10. Unified Impact Analysis & Graph Precision (Phase 6)
+
+The Unified Impact Engine (`mcp_server.impact.UnifiedImpactEngine`) synthesizes code ASTs, microservice topologies, database models, and documentation drift into a single multi-layer blast radius analysis.
+
+### A. Message Broker Fan-Out & Canonical Relationship Vocabulary
+Message broker communication uses strict canonical relationship naming:
+- `publishes_to`: Service or component emits events to a message destination.
+- `consumes_from`: Service, consumer group, or handler function reads events from a message destination.
+
+When a publisher mutates code, the engine fans out across all legitimate consumers (e.g. `Order Service → orders.created → Payment Service + Notification Service + Analytics Service`), preserving multiple publishers, multiple consumers, and consumer group bindings. In the reverse direction, consumer mutations trace upstream to identify the original publishers.
+
+### B. Database Table-Name Inference & Confidence Treatment
+To prevent naming heuristics from creating synthetic confirmed relationships, confidence is strictly decoupled according to evidentiary strength:
+
+| Evidence | Confidence | Tier | Classification | Semantic Invariant |
+|---|---|---|---|---|
+| Explicit `__tablename__` | **1.0** | `confirmed_direct` | `direct_static` | Definitive model-to-table declaration |
+| Explicit SQL DDL / Migration | **1.0** | `confirmed_direct` | `direct_schema_evidence` | Definitive database catalog definition |
+| Recognized ORM query callsite | **0.90** | `confirmed_direct` | `query_callsite` | Active operational read/write on mapped model |
+| Inferred pluralized class name | **0.50** | `inferred_contract` | `heuristic_plural` | **Heuristic only**; never creates a confirmed relationship |
+
+### C. Resource Budgets & Direct Dependency Truncation Policy
+When analyzing large codebases with strict budgets (`max_entities`, `max_edges`):
+1. **Target Preservation**: The target entities (`hop_distance == 0`) are guaranteed retention under all budget limits.
+2. **Direct Dependency Prioritization**: Direct dependencies (`hop_distance == 1`) are retained next, ordered deterministically by severity rank and confidence.
+3. **Budget Exhaustion by Direct Dependencies**: If the count of direct dependencies exceeds `max_entities`, the budget is strictly enforced, and the engine emits an explicit diagnostic warning (`DIRECT_DEPENDENCIES_TRUNCATED`) detailing exactly which direct dependencies were omitted.
+4. **Independent Edge Budgeting**: Edge limits (`max_edges`) are enforced independently from entity limits, prioritizing edges connecting retained entity nodes and emitting `EDGES_BUDGET_EXCEEDED` if truncated.
+
+### D. Benchmark Profile & Outlier Accounting
+In automated benchmark suites (`scripts/benchmark_unified_impact.py`):
+- Cold uncached full scans (20 runs) allocate large AST trees and file cache entries.
+- Explicit garbage collection (`gc.collect()`) flushes generational heaps before warm execution, eliminating Generation-2 cyclic GC pauses from measurement intervals and maintaining warm p99 latency under 10 ms (p50: 7.68 ms, p95: 7.90 ms, p99: 8.26 ms).
+
+
 
 

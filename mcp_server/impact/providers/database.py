@@ -153,21 +153,25 @@ class DatabaseImpactProvider(ImpactProvider):
 
                 if file_match or symbol_match or content_match:
                     impacted_table_ids.add(tbl_id)
+                    tbl_attrs = tbl.get("attributes", {})
+                    is_heur = bool(tbl_attrs.get("is_heuristic")) or tbl_attrs.get("evidence_classification") == "heuristic_plural" or float(tbl.get("confidence", 1.0)) < 0.75
+                    tbl_conf = 0.50 if is_heur else float(tbl.get("confidence", 1.0))
+                    tbl_tier = ConfidenceTier.INFERRED_CONTRACT.value if is_heur else ConfidenceTier.CONFIRMED_DIRECT.value
                     entities.append(
                         ImpactedEntity(
                             id=tbl_id,
                             entity_type="database_table",
                             name=tbl_name,
                             path=tbl_file,
-                            confidence=1.0,
-                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                            confidence=tbl_conf,
+                            tier=tbl_tier,
                             severity=ImpactSeverity.HIGH.value,
                             reason=f"Database table defined/referenced in {tbl_file}",
-                            evidence=f"Schema declaration in {tbl_file}",
-                            classification="database_table",
+                            evidence=tbl.get("evidence") or f"Schema declaration in {tbl_file}",
+                            classification="heuristic_table" if is_heur else "database_table",
                             direct_or_transitive="direct",
                             hop_distance=1,
-                            metadata=tbl.get("attributes", {}),
+                            metadata=tbl_attrs,
                         )
                     )
 

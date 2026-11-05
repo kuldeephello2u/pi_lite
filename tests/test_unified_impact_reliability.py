@@ -476,12 +476,12 @@ async def test_ecommerce_multi_service_integration():
     rel_types = {e["relationship"] for e in report.graph_edges}
     assert "exposes" in rel_types
     assert "publishes_to" in rel_types
-    assert "consumed_by" in rel_types
+    assert "consumes_from" in rel_types
     assert "writes_to" in rel_types
     assert "documents" in rel_types
 
     edge_triples = {(e["source"], e["target"], e["relationship"]) for e in report.graph_edges}
-    assert ("topic:orders.created", "service:payment_service", "consumed_by") in edge_triples
+    assert ("service:payment_service", "topic:orders.created", "consumes_from") in edge_triples
     assert ("service:payment_service", "database_table:payment_transactions", "writes_to") in edge_triples
     assert any(e["relationship"] == "publishes_to" and "orders.created" in e["target"] for e in report.graph_edges)
 
@@ -612,3 +612,281 @@ async def test_target_entity_preservation_under_severe_truncation(tmp_path):
     assert "service:target_svc" in all_retained
     assert "service:direct_svc" in all_retained
     assert len(all_retained) == 2
+
+
+# ==============================================================================
+# 9. Phase 6D: Kafka Fan-Out Across Multiple Consumer Services
+# ==============================================================================
+
+@pytest.mark.asyncio
+async def test_kafka_fan_out_multiple_consumers_and_producers():
+    """
+    Proves that a single published event fans out to multiple distinct consumer services
+    (Payment Service, Notification Service, Analytics Service) across different consumer groups,
+    asserts canonical consumes_from relationship directions, and verifies reverse propagation.
+    """
+    assert FIXTURES_DIR.is_dir()
+    engine = UnifiedImpactEngine()
+    query = UnifiedImpactQuery(
+        files=["services/order_service/handler.py"],
+        symbols=["create_order"],
+        workspace_root=str(FIXTURES_DIR),
+        max_depth=3,
+    )
+    report = await engine.analyze(query)
+
+    # 1. All 3 consumer services discovered along with order_service
+    service_names = {s["name"] for s in report.impacted_services}
+    assert "order_service" in service_names
+    assert "payment_service" in service_names
+    assert "notification_service" in service_names
+    assert "analytics_service" in service_names
+
+    # 2. Canonical consumes_from relationships connecting each consumer service to topic:orders.created
+    edge_triples = {(e["source"], e["target"], e["relationship"]) for e in report.graph_edges}
+    assert ("service:payment_service", "topic:orders.created", "consumes_from") in edge_triples
+    assert ("service:notification_service", "topic:orders.created", "consumes_from") in edge_triples
+    assert ("service:analytics_service", "topic:orders.created", "consumes_from") in edge_triples
+
+    # 3. Canonical consumes_from relationships connecting consumer handler functions to topic:orders.created
+    assert ("symbol:process_payment@services/payment_service/processor.py", "topic:orders.created", "consumes_from") in edge_triples
+    assert ("symbol:send_order_confirmation@services/notification_service/subscriber.py", "topic:orders.created", "consumes_from") in edge_triples
+    assert ("symbol:track_order_metric@services/analytics_service/tracker.py", "topic:orders.created", "consumes_from") in edge_triples
+
+    # 4. Reverse propagation from notification_service back to upstream order_service
+    rev_query = UnifiedImpactQuery(
+        files=["services/notification_service/subscriber.py"],
+        symbols=["send_order_confirmation"],
+        workspace_root=str(FIXTURES_DIR),
+        max_depth=3,
+    )
+    rev_report = await engine.analyze(rev_query)
+    rev_services = {s["name"] for s in rev_report.impacted_services}
+    assert "notification_service" in rev_services
+    assert "order_service" in rev_services
+
+    # 5. Reverse propagation from analytics_service back to upstream order_service
+    rev_query_2 = UnifiedImpactQuery(
+        files=["services/analytics_service/tracker.py"],
+        symbols=["track_order_metric"],
+        workspace_root=str(FIXTURES_DIR),
+        max_depth=3,
+    )
+    rev_report_2 = await engine.analyze(rev_query_2)
+    rev_services_2 = {s["name"] for s in rev_report_2.impacted_services}
+    assert "analytics_service" in rev_services_2
+    assert "order_service" in rev_services_2
+
+
+# ==============================================================================
+# 10. Phase 6D: Database Naming Heuristic Confidence Degradation
+# ==============================================================================
+
+def test_database_naming_heuristic_confidence_degradation(tmp_path):
+    """
+    Validates confidence treatment across database evidence tiers:
+    - Explicit __tablename__: direct mapping (1.0, confirmed_direct)
+    - Inferred plural without __tablename__: heuristic only (0.50, inferred_contract)
+    Proves naming heuristic never creates a confirmed database relationship.
+    """
+    from mcp_server.topology_scanner import scan_service_topology
+    repo = tmp_path / "naming_repo"
+    repo.mkdir()
+
+    code = '''
+from sqlalchemy import Column, Integer, String
+from sqlalchemy.orm import declarative_base
+
+Base = declarative_base()
+
+class Order(Base):
+    __tablename__ = "orders"
+    id = Column(Integer, primary_key=True)
+
+class Person(Base):
+    # No __tablename__ defined: relies on heuristic pluralization
+    id = Column(Integer, primary_key=True)
+    name = Column(String)
+'''
+    (repo / "models.py").write_text(code, encoding="utf-8")
+    topo = scan_service_topology(str(repo))
+
+    tables = {e["identifier"]: e for e in topo["entities"] if e["entity_type"] == "database_table"}
+    assert "orders" in tables
+    person_key = "people" if "people" in tables else "persons"
+    assert person_key in tables
+
+    # Explicit __tablename__ produces confirmed direct
+    orders_table = tables["orders"]
+    assert orders_table["confidence"] == 1.0
+    assert orders_table["attributes"]["tier"] == "confirmed_direct"
+    assert orders_table["attributes"]["evidence_classification"] == "direct_static"
+    assert orders_table["attributes"]["is_heuristic"] is False
+
+    # Inferred plural produces heuristic contract
+    person_table = tables[person_key]
+    assert person_table["confidence"] == 0.50
+    assert person_table["attributes"]["tier"] == "inferred_contract"
+    assert person_table["attributes"]["evidence_classification"] == "heuristic_plural"
+    assert person_table["attributes"]["is_heuristic"] is True
+
+    # Check relationships
+    orders_rel = next(r for r in topo["relationships"] if "orders" in r["target_id"])
+    assert orders_rel["confidence"] == 1.0
+    assert orders_rel["attributes"]["tier"] == "confirmed_direct"
+
+    person_rel = next(r for r in topo["relationships"] if person_key in r["target_id"])
+    assert person_rel["confidence"] == 0.50
+    assert person_rel["attributes"]["tier"] == "inferred_contract"
+
+
+# ==============================================================================
+# 11. Phase 6D: Direct Dependency Truncation Policy (Direct > max_entities)
+# ==============================================================================
+
+@pytest.mark.asyncio
+async def test_direct_dependencies_exceed_max_entities_policy(tmp_path):
+    """
+    Proves explicit policy when direct dependencies exceed max_entities:
+    - Target entity (hop 0) is guaranteed preserved.
+    - Direct dependencies (hop 1) are retained up to budget.
+    - Omitted direct dependencies are reported via DIRECT_DEPENDENCIES_TRUNCATED warning.
+    """
+    repo = tmp_path / "budget_repo"
+    repo.mkdir()
+
+    class OverflowProvider(ImpactProvider):
+        @property
+        def name(self) -> str:
+            return "overflow_mock"
+
+        async def analyze(self, query: UnifiedImpactQuery, context: dict) -> ProviderResult:
+            ents = [
+                ImpactedEntity(
+                    id="service:target_svc",
+                    entity_type="service",
+                    name="target_svc",
+                    path="main.py",
+                    confidence=1.0,
+                    severity=ImpactSeverity.LOW.value,
+                    hop_distance=0,  # Target
+                ),
+            ]
+            # 6 direct dependencies (hop 1) with varying severities
+            for i in range(6):
+                ents.append(
+                    ImpactedEntity(
+                        id=f"service:direct_{i}",
+                        entity_type="service",
+                        name=f"direct_{i}",
+                        path=f"service_{i}.py",
+                        confidence=1.0,
+                        severity=ImpactSeverity.CRITICAL.value if i == 0 else ImpactSeverity.HIGH.value,
+                        hop_distance=1,  # Direct
+                    )
+                )
+            return ProviderResult(entities=ents)
+
+    engine = UnifiedImpactEngine(providers=[OverflowProvider()])
+    query = UnifiedImpactQuery(
+        files=["main.py"],
+        symbols=["main"],
+        workspace_root=str(repo),
+        max_entities=3,  # Budget is 3, but target + direct = 7!
+    )
+    report = await engine.analyze(query)
+
+    assert report.truncated is True
+    assert report.is_partial is True
+    assert len(report.impacted_services) == 3
+
+    # Target (hop 0) preserved
+    retained_ids = [s["id"] for s in report.impacted_services]
+    assert "service:target_svc" in retained_ids
+    # Top 2 direct dependencies preserved (highest severity first)
+    assert "service:direct_0" in retained_ids
+
+    # Warnings report exactly what was omitted
+    warn_codes = {w["code"] for w in report.warnings}
+    assert "DIRECT_DEPENDENCIES_TRUNCATED" in warn_codes
+    assert "RESOURCE_BUDGET_EXCEEDED" in warn_codes
+    trunc_warn = next(w for w in report.warnings if w["code"] == "DIRECT_DEPENDENCIES_TRUNCATED")
+    assert "4 direct dependencies were omitted" in trunc_warn["message"]
+
+
+# ==============================================================================
+# 12. Phase 6D: Independent Edge Budget Truncation Policy
+# ==============================================================================
+
+@pytest.mark.asyncio
+async def test_edge_budget_independent_truncation(tmp_path):
+    """
+    Proves independent enforcement of max_edges:
+    - Retains all entity nodes within max_entities.
+    - Limits edges strictly to max_edges.
+    - Prioritizes edges where both endpoints are retained.
+    - Reports EDGES_BUDGET_EXCEEDED warning with omitted count.
+    """
+    repo = tmp_path / "edge_budget_repo"
+    repo.mkdir()
+
+    class EdgeProvider(ImpactProvider):
+        @property
+        def name(self) -> str:
+            return "edge_mock"
+
+        async def analyze(self, query: UnifiedImpactQuery, context: dict) -> ProviderResult:
+            ents = [
+                ImpactedEntity(
+                    id="service:core",
+                    entity_type="service",
+                    name="core",
+                    path="core.py",
+                    confidence=1.0,
+                    severity=ImpactSeverity.HIGH.value,
+                    hop_distance=0,
+                ),
+                ImpactedEntity(
+                    id="service:dep",
+                    entity_type="service",
+                    name="dep",
+                    path="dep.py",
+                    confidence=1.0,
+                    severity=ImpactSeverity.HIGH.value,
+                    hop_distance=1,
+                ),
+            ]
+            edges = []
+            for i in range(8):
+                edges.append(
+                    UnifiedImpactEdge(
+                        source="service:core",
+                        target="service:dep",
+                        relationship=f"rel_{i}",
+                        confidence=1.0,
+                        severity=ImpactSeverity.CRITICAL.value if i == 0 else ImpactSeverity.MEDIUM.value,
+                        hop_distance=1,
+                    )
+                )
+            return ProviderResult(entities=ents, edges=edges)
+
+    engine = UnifiedImpactEngine(providers=[EdgeProvider()])
+    query = UnifiedImpactQuery(
+        files=["core.py"],
+        symbols=["core"],
+        workspace_root=str(repo),
+        max_entities=10,  # Generous entity budget
+        max_edges=3,       # Strict edge budget: 3 out of 8!
+    )
+    report = await engine.analyze(query)
+
+    assert report.truncated is True
+    assert len(report.graph_edges) == 3
+    # Both entities are retained
+    assert len(report.impacted_services) == 2
+
+    # Warning reports edge truncation
+    warn_codes = {w["code"] for w in report.warnings}
+    assert "EDGES_BUDGET_EXCEEDED" in warn_codes
+    edge_warn = next(w for w in report.warnings if w["code"] == "EDGES_BUDGET_EXCEEDED")
+    assert "5 edge(s) omitted" in edge_warn["message"]

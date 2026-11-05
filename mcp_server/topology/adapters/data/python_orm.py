@@ -93,11 +93,22 @@ class PythonOrmAdapter(TopologyAdapter):
                 continue
 
             # Fallback to class name if __tablename__ not explicitly defined
+            is_heuristic = False
             if not table_name:
-                table_name = node.name.lower() + "s"
+                table_name = _camel_to_snake_plural(node.name)
+                is_heuristic = True
 
             model_id = NormalizedEntity.make_id(ctx.service, "orm_model", node.name)
             table_id = NormalizedEntity.make_id(ctx.service, "database_table", table_name)
+
+            table_conf = 0.50 if is_heuristic else 1.0
+            table_evidence = (
+                f"Heuristic table name inferred from class '{node.name}' (no __tablename__)"
+                if is_heuristic
+                else f"__tablename__ = {table_name!r}"
+            )
+            table_classification = "heuristic_plural" if is_heuristic else "direct_static"
+            table_tier = "inferred_contract" if is_heuristic else "confirmed_direct"
 
             # 1. ORM Model Entity
             entities.append(
@@ -117,6 +128,7 @@ class PythonOrmAdapter(TopologyAdapter):
                         "class_name": node.name,
                         "table_name": table_name,
                         "evidence_classification": "direct_static",
+                        "is_heuristic": is_heuristic,
                     },
                 )
             )
@@ -132,13 +144,15 @@ class PythonOrmAdapter(TopologyAdapter):
                     line=node.lineno,
                     language="python",
                     framework="SQLAlchemy/ORM",
-                    source="framework_annotation",
-                    confidence=0.95,
-                    evidence=f"__tablename__ = {table_name!r}",
+                    source="naming_heuristic" if is_heuristic else "framework_annotation",
+                    confidence=table_conf,
+                    evidence=table_evidence,
                     attributes={
                         "table_name": table_name,
                         "model": node.name,
-                        "evidence_classification": "direct_static",
+                        "tier": table_tier,
+                        "evidence_classification": table_classification,
+                        "is_heuristic": is_heuristic,
                     },
                 )
             )
@@ -149,12 +163,14 @@ class PythonOrmAdapter(TopologyAdapter):
                     source_id=model_id,
                     target_id=table_id,
                     rel_type="maps_to",
-                    evidence=f"ORM model {node.name} maps to table {table_name}",
-                    confidence=1.0,
+                    evidence=f"ORM model {node.name} maps to table {table_name} ({'heuristic inference' if is_heuristic else 'explicit __tablename__'})",
+                    confidence=0.50 if is_heuristic else 1.0,
                     attributes={
                         "model": node.name,
                         "table": table_name,
-                        "evidence_classification": "direct_static",
+                        "tier": table_tier,
+                        "evidence_classification": table_classification,
+                        "is_heuristic": is_heuristic,
                     },
                 )
             )

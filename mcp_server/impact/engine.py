@@ -248,18 +248,25 @@ class UnifiedImpactEngine:
                             tbl_hop = svc_ent.hop_distance + 1
                             severity = ImpactSeverity.CRITICAL.value if rel_type == "writes_to" else ImpactSeverity.HIGH.value
 
+                            is_heur = bool(tbl_attrs.get("is_heuristic")) or tbl_attrs.get("evidence_classification") == "heuristic_plural" or (matching_tbl and float(matching_tbl.get("confidence", 1.0)) < 0.75)
+                            tbl_conf = 0.50 if is_heur else (0.85 if svc_ent.hop_distance > 1 else 1.0)
+                            tbl_tier = ConfidenceTier.INFERRED_CONTRACT.value if is_heur else (
+                                ConfidenceTier.CONFIRMED_TRANSITIVE.value if svc_ent.hop_distance > 1 else ConfidenceTier.CONFIRMED_DIRECT.value
+                            )
+                            tbl_class = "heuristic_service_database" if is_heur else f"service_database_{rel_type}"
+
                             if tbl_id not in entity_map:
                                 entity_map[tbl_id] = ImpactedEntity(
                                     id=tbl_id,
                                     entity_type="database_table",
                                     name=tbl_name,
                                     path=tbl_file,
-                                    confidence=0.85 if svc_ent.hop_distance > 1 else 1.0,
-                                    tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value if svc_ent.hop_distance > 1 else ConfidenceTier.CONFIRMED_DIRECT.value,
+                                    confidence=tbl_conf,
+                                    tier=tbl_tier,
                                     severity=severity,
                                     reason=f"Queried ({rel_type}) by service {svc_name}",
                                     evidence=rel.get("evidence") or f"{svc_name} {rel_type} {tbl_name}",
-                                    classification=f"service_database_{rel_type}",
+                                    classification=tbl_class,
                                     direct_or_transitive="direct" if svc_ent.hop_distance <= 1 else "transitive",
                                     hop_distance=tbl_hop,
                                     metadata=tbl_attrs,
@@ -271,11 +278,11 @@ class UnifiedImpactEngine:
                                     source=svc_ent.id,
                                     target=tbl_id,
                                     relationship=rel_type,
-                                    confidence=entity_map[tbl_id].confidence,
-                                    tier=entity_map[tbl_id].tier,
+                                    confidence=tbl_conf,
+                                    tier=tbl_tier,
                                     severity=severity,
                                     evidence=f"Service {svc_name} executes {rel_type} on table {tbl_name}",
-                                    classification=f"service_{rel_type}",
+                                    classification=tbl_class,
                                     hop_distance=tbl_hop,
                                 )
 
@@ -296,11 +303,38 @@ class UnifiedImpactEngine:
                 )
             )
             retained_entities = all_entities[: query.max_entities]
+            omitted_entities = all_entities[query.max_entities :]
             entity_map = {e.id: e for e in retained_entities}
+
+            omitted_direct = [e for e in omitted_entities if e.hop_distance == 1]
+            omitted_transitive = [e for e in omitted_entities if e.hop_distance > 1]
+
+            if omitted_direct:
+                omitted_ids_sample = ", ".join(e.id for e in omitted_direct[:5])
+                if len(omitted_direct) > 5:
+                    omitted_ids_sample += f", ... (+{len(omitted_direct) - 5} more)"
+                warnings.append(
+                    ImpactWarning(
+                        code="DIRECT_DEPENDENCIES_TRUNCATED",
+                        message=(
+                            f"Entity budget limit ({query.max_entities}) exceeded by direct dependencies. "
+                            f"{len(omitted_direct)} direct dependencies were omitted: [{omitted_ids_sample}]. "
+                            f"Consider increasing max_entities."
+                        ),
+                        severity="warning",
+                    )
+                )
+
             warnings.append(
                 ImpactWarning(
                     code="RESOURCE_BUDGET_EXCEEDED",
-                    message=f"Impacted entities truncated from {len(all_entities)} to budget limit of {query.max_entities}. Analysis is partial.",
+                    message=(
+                        f"Impacted entities truncated from {len(all_entities)} to budget limit of {query.max_entities}. "
+                        f"Retained {len(retained_entities)} (targets: {len([e for e in retained_entities if e.hop_distance == 0])}, "
+                        f"direct: {len([e for e in retained_entities if e.hop_distance == 1])}, "
+                        f"transitive: {len([e for e in retained_entities if e.hop_distance > 1])}). "
+                        f"Omitted {len(omitted_direct)} direct, {len(omitted_transitive)} transitive entities."
+                    ),
                     severity="warning",
                 )
             )
@@ -313,8 +347,10 @@ class UnifiedImpactEngine:
         ]
         if len(filtered_edges) > query.max_edges:
             truncated = True
+            # Prioritize edges where BOTH endpoints are retained entities
             filtered_edges.sort(
                 key=lambda edge: (
+                    0 if (edge.source in retained_ids and edge.target in retained_ids) else 1,
                     -SEVERITY_RANKS.get(edge.severity, 1),
                     -edge.confidence,
                     edge.hop_distance,
@@ -322,11 +358,12 @@ class UnifiedImpactEngine:
                     edge.target,
                 )
             )
+            omitted_edges = filtered_edges[query.max_edges :]
             filtered_edges = filtered_edges[: query.max_edges]
             warnings.append(
                 ImpactWarning(
-                    code="RESOURCE_BUDGET_EXCEEDED",
-                    message=f"Impacted relationships truncated to budget limit of {query.max_edges}",
+                    code="EDGES_BUDGET_EXCEEDED",
+                    message=f"Impacted relationships truncated from {len(filtered_edges) + len(omitted_edges)} to budget limit of {query.max_edges}. {len(omitted_edges)} edge(s) omitted.",
                     severity="warning",
                 )
             )

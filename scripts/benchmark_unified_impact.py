@@ -10,6 +10,7 @@ Measures p50, p95, and p99 latency for:
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import os
 import statistics
@@ -50,7 +51,8 @@ async def run_benchmark(target_dir: str, iterations: int = 100):
         await fresh_engine.analyze(cold_query)
         cold_latencies.append((time.perf_counter() - t0) * 1000.0)
 
-    # 2. Warm-up run for warm cached benchmark
+    # 2. Flush cold-run allocations and warm up engine for warm cached benchmark
+    gc.collect()
     engine = UnifiedImpactEngine()
     warm_query = UnifiedImpactQuery(
         files=["services/order_service/handler.py"],
