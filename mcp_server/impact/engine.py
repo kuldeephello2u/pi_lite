@@ -249,6 +249,8 @@ class UnifiedImpactEngine:
                             severity = ImpactSeverity.CRITICAL.value if rel_type == "writes_to" else ImpactSeverity.HIGH.value
 
                             is_heur = bool(tbl_attrs.get("is_heuristic")) or tbl_attrs.get("evidence_classification") == "heuristic_plural" or (matching_tbl and float(matching_tbl.get("confidence", 1.0)) < 0.75)
+                            inference_method = "naming heuristic" if is_heur else ("explicit ORM declaration" if matching_tbl and matching_tbl.get("file") else "schema evidence")
+                            tbl_attrs["inference_method"] = inference_method
                             tbl_conf = 0.50 if is_heur else (0.85 if svc_ent.hop_distance > 1 else 1.0)
                             tbl_tier = ConfidenceTier.INFERRED_CONTRACT.value if is_heur else (
                                 ConfidenceTier.CONFIRMED_TRANSITIVE.value if svc_ent.hop_distance > 1 else ConfidenceTier.CONFIRMED_DIRECT.value
@@ -264,8 +266,8 @@ class UnifiedImpactEngine:
                                     confidence=tbl_conf,
                                     tier=tbl_tier,
                                     severity=severity,
-                                    reason=f"Queried ({rel_type}) by service {svc_name}",
-                                    evidence=rel.get("evidence") or f"{svc_name} {rel_type} {tbl_name}",
+                                    reason=f"Queried ({rel_type}) by service {svc_name} (evidence: {inference_method})",
+                                    evidence=rel.get("evidence") or f"{svc_name} {rel_type} {tbl_name} [via {inference_method}]",
                                     classification=tbl_class,
                                     direct_or_transitive="direct" if svc_ent.hop_distance <= 1 else "transitive",
                                     hop_distance=tbl_hop,

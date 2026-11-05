@@ -31,7 +31,7 @@ from mcp_server.server import analyze_unified_impact
 
 async def run_benchmark(target_dir: str, iterations: int = 100):
     print("=" * 78)
-    print("Pi Lite Unified Impact Engine Performance Benchmark (Phase 6C)")
+    print("Pi Lite Unified Impact Engine Performance Benchmark (Phase 7)")
     print(f"Target Directory: {target_dir}")
     print(f"Warm Iterations:  {iterations}")
     print("=" * 78)
@@ -51,27 +51,35 @@ async def run_benchmark(target_dir: str, iterations: int = 100):
         await fresh_engine.analyze(cold_query)
         cold_latencies.append((time.perf_counter() - t0) * 1000.0)
 
-    # 2. Flush cold-run allocations and warm up engine for warm cached benchmark
-    gc.collect()
-    engine = UnifiedImpactEngine()
+    # 2. Benchmark Operational Warm Impact (normal Python GC active, directly after cold runs)
+    op_engine = UnifiedImpactEngine()
     warm_query = UnifiedImpactQuery(
         files=["services/order_service/handler.py"],
         symbols=["create_order"],
         workspace_root=target_dir,
     )
+    operational_latencies: list[float] = []
+    for _ in range(iterations):
+        t0 = time.perf_counter()
+        await op_engine.analyze(warm_query)
+        operational_latencies.append((time.perf_counter() - t0) * 1000.0)
+
+    # 3. Flush cold-run allocations and warm up engine for steady-state benchmark
+    gc.collect()
+    engine = UnifiedImpactEngine()
     warm_report = await engine.analyze(warm_query)
     print(f"Warmup Completed: {len(warm_report.impacted_services)} services, "
           f"{len(warm_report.impacted_routes)} routes, "
           f"{len(warm_report.impacted_databases)} DB entities.")
 
-    # 3. Benchmark Full 4-Provider Warm Impact Analysis
-    full_latencies: list[float] = []
+    # 4. Benchmark Steady-State 4-Provider Warm Impact Analysis (Controlled GC)
+    steady_latencies: list[float] = []
     for _ in range(iterations):
         t0 = time.perf_counter()
         await engine.analyze(warm_query)
-        full_latencies.append((time.perf_counter() - t0) * 1000.0)
+        steady_latencies.append((time.perf_counter() - t0) * 1000.0)
 
-    # 4. Benchmark Selective Impact Analysis (Code + Topology only)
+    # 5. Benchmark Selective Impact Analysis (Code + Topology only)
     selective_query = UnifiedImpactQuery(
         files=["services/order_service/handler.py"],
         symbols=["create_order"],
@@ -85,7 +93,7 @@ async def run_benchmark(target_dir: str, iterations: int = 100):
         await engine.analyze(selective_query)
         selective_latencies.append((time.perf_counter() - t0) * 1000.0)
 
-    # 5. Benchmark Bounded Traversal (max_depth=5)
+    # 6. Benchmark Bounded Traversal (max_depth=5)
     deep_query = UnifiedImpactQuery(
         files=["services/order_service/handler.py"],
         symbols=["create_order"],
@@ -98,7 +106,7 @@ async def run_benchmark(target_dir: str, iterations: int = 100):
         await engine.analyze(deep_query)
         deep_latencies.append((time.perf_counter() - t0) * 1000.0)
 
-    # 6. Benchmark Live MCP Tool Dispatch (end-to-end with envelope serialization)
+    # 7. Benchmark Live MCP Tool Dispatch (end-to-end with envelope serialization)
     mcp_latencies: list[float] = []
     for _ in range(iterations):
         t0 = time.perf_counter()
@@ -118,7 +126,8 @@ async def run_benchmark(target_dir: str, iterations: int = 100):
         return mean, p50, p95, p99
 
     c_mean, c_p50, c_p95, c_p99 = stats(cold_latencies)
-    f_mean, f_p50, f_p95, f_p99 = stats(full_latencies)
+    op_mean, op_p50, op_p95, op_p99 = stats(operational_latencies)
+    st_mean, st_p50, st_p95, st_p99 = stats(steady_latencies)
     s_mean, s_p50, s_p95, s_p99 = stats(selective_latencies)
     d_mean, d_p50, d_p95, d_p99 = stats(deep_latencies)
     m_mean, m_p50, m_p95, m_p99 = stats(mcp_latencies)
@@ -127,7 +136,8 @@ async def run_benchmark(target_dir: str, iterations: int = 100):
     print(f"{'Execution Mode':<36} | {'Runs':<5} | {'Mean (ms)':<10} | {'p50 (ms)':<10} | {'p95 (ms)':<10} | {'p99 (ms)':<10}")
     print("-" * 92)
     print(f"{'Cold Uncached Full Scan':<36} | {cold_iterations:<5} | {c_mean:<10.2f} | {c_p50:<10.2f} | {c_p95:<10.2f} | {c_p99:<10.2f}")
-    print(f"{'Warm 4-Provider Impact':<36} | {iterations:<5} | {f_mean:<10.2f} | {f_p50:<10.2f} | {f_p95:<10.2f} | {f_p99:<10.2f}")
+    print(f"{'Operational Warm Impact (Normal GC)':<36} | {iterations:<5} | {op_mean:<10.2f} | {op_p50:<10.2f} | {op_p95:<10.2f} | {op_p99:<10.2f}")
+    print(f"{'Steady-State Warm Impact (Flushed GC)':<36} | {iterations:<5} | {st_mean:<10.2f} | {st_p50:<10.2f} | {st_p95:<10.2f} | {st_p99:<10.2f}")
     print(f"{'Selective (Code + Topology)':<36} | {iterations:<5} | {s_mean:<10.2f} | {s_p50:<10.2f} | {s_p95:<10.2f} | {s_p99:<10.2f}")
     print(f"{'Deep Traversal (max_depth=5)':<36} | {iterations:<5} | {d_mean:<10.2f} | {d_p50:<10.2f} | {d_p95:<10.2f} | {d_p99:<10.2f}")
     print(f"{'Live MCP Tool analyze_unified_impact':<36} | {iterations:<5} | {m_mean:<10.2f} | {m_p50:<10.2f} | {m_p95:<10.2f} | {m_p99:<10.2f}")

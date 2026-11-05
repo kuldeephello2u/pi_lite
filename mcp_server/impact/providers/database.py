@@ -155,6 +155,8 @@ class DatabaseImpactProvider(ImpactProvider):
                     impacted_table_ids.add(tbl_id)
                     tbl_attrs = tbl.get("attributes", {})
                     is_heur = bool(tbl_attrs.get("is_heuristic")) or tbl_attrs.get("evidence_classification") == "heuristic_plural" or float(tbl.get("confidence", 1.0)) < 0.75
+                    inf_method = "naming heuristic" if is_heur else "explicit schema declaration"
+                    tbl_attrs["inference_method"] = inf_method
                     tbl_conf = 0.50 if is_heur else float(tbl.get("confidence", 1.0))
                     tbl_tier = ConfidenceTier.INFERRED_CONTRACT.value if is_heur else ConfidenceTier.CONFIRMED_DIRECT.value
                     entities.append(
@@ -166,7 +168,7 @@ class DatabaseImpactProvider(ImpactProvider):
                             confidence=tbl_conf,
                             tier=tbl_tier,
                             severity=ImpactSeverity.HIGH.value,
-                            reason=f"Database table defined/referenced in {tbl_file}",
+                            reason=f"Database table defined/referenced in {tbl_file} (evidence: {inf_method})",
                             evidence=tbl.get("evidence") or f"Schema declaration in {tbl_file}",
                             classification="heuristic_table" if is_heur else "database_table",
                             direct_or_transitive="direct",
