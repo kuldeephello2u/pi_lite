@@ -257,4 +257,3 @@ def test_subprocess_timeout_safety(tmp_path):
         assert ident.worktree_type == WorktreeType.UNKNOWN
         assert ident.is_git is False
         assert "timed out" in ident.error.lower()
-
