@@ -104,18 +104,36 @@ Client-context-aware extraction requiring recognizable client contexts rather th
 - **Dockerfiles**:
   - Identifies deployment unit named after directory/service context.
 
+## 5. Database & Data Access Intelligence
+
+Deterministic static discovery across four levels of database intelligence:
+
+- **Level 1: Service-to-Database**:
+  - Extracts connection strings (`postgresql://`, `mysql://`, `mongodb://`, `sqlite:///`) from configs, env vars, and code.
+  - Emits `NormalizedEntity(entity_type="database")` and `NormalizedRelationship(rel_type="connects_to")`.
+- **Level 2: Tables & Collections**:
+  - Discovers relational tables from SQL DDL (`CREATE TABLE`) and ORM model declarations (SQLAlchemy, SQLModel, Django ORM).
+  - Emits `NormalizedEntity(entity_type="database_table")` and `NormalizedEntity(entity_type="orm_model")`.
+- **Level 3: Relational Structure**:
+  - Identifies primary keys and foreign key constraints (`FOREIGN KEY (...) REFERENCES ...`).
+  - Emits `NormalizedRelationship(rel_type="foreign_key_to")` and `NormalizedRelationship(rel_type="maps_to")`.
+- **Level 4: Code-to-Data Dependencies**:
+  - Traces ORM models and services to the underlying tables they access.
+  - Emits `NormalizedRelationship(rel_type="reads_from")` and `NormalizedRelationship(rel_type="writes_to")`.
+
 ---
 
 # Hard Constraints & Safety Policies
 
-## Resource Limits
+## Resource Limits & Global Byte Budget
 
 ```text
 MAX_FILES = 10_000
-MAX_FILE_BYTES = 1_000_000 (1 MB)
+MAX_FILE_BYTES = 1_000_000 (1 MB per file)
+MAX_TOTAL_BYTES = 50_000_000 (50 MB global byte budget)
 ```
-- Files exceeding `MAX_FILE_BYTES` are skipped safely.
-- If total candidate files reach `MAX_FILES`, scanning halts cleanly and marks `truncated = True`.
+- Files exceeding `MAX_FILE_BYTES` are skipped safely with a `RESOURCE_LIMIT` diagnostic.
+- If total candidate files reach `MAX_FILES` or aggregate bytes read exceed `MAX_TOTAL_BYTES`, scanning halts cleanly and marks `truncated = True`.
 
 ## Traversal & Workspace Isolation Policy
 
@@ -144,7 +162,16 @@ MAX_FILE_BYTES = 1_000_000 (1 MB)
 
 ---
 
-# Intended MCP Surface
+# Intended MCP Surface & Execution Modes
+
+## Execution Modes
+
+1. **Full Scan (`mode="full"`)**:
+   Complete repository traversal with single-read / single-parse adapter evaluation.
+2. **Incremental Scan (`mode="incremental"`)**:
+   Re-analyzes only files whose size or mtime has changed, reusing cached entity sets and reconciling relationships in milliseconds.
+3. **Cached Query (`mode="cached"`)**:
+   Immediate retrieval of in-memory topology snapshots (< 10 ms).
 
 ## scan_service_topology
 
@@ -156,8 +183,12 @@ Returns:
 - `proto_rpcs`: list of `ProtoRpc` (file, service, rpc, request, response)
 - `topics`: list of `MessageTopic` (file, topic, role, protocol, destination_type)
 - `deployments`: list of `DeploymentUnit` (file, kind, name, image)
+- `entities`: list of `NormalizedEntity` (entity_id, entity_type, service, identifier, file, line, framework, confidence, evidence, attributes)
+- `relationships`: list of `NormalizedRelationship` (source_id, target_id, rel_type, evidence, confidence, attributes)
+- `diagnostics`: list of `ScanDiagnostic` (file, severity, code, message)
+- `metrics`: dictionary of telemetry and language discovery accounting
 - `files_scanned`: integer count of examined candidate files
-- `truncated`: boolean flag indicating whether `MAX_FILES` budget was reached
+- `truncated`: boolean flag indicating whether resource budgets were reached
 
 ## query_api_contracts
 

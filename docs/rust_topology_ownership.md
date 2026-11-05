@@ -1,8 +1,14 @@
-# Rust Topology Ownership
+# Rust Topology Ownership (Historical / Superseded)
 
-Production topology analysis is owned by Rust.
+> [!IMPORTANT]
+> **SUPERSEDED ARCHITECTURAL RECORD**:
+> This document is retained for historical provenance. Following the Clean Benchmark (CBM) migration which decommissioned `rust_core/`, microservice topology discovery is now owned by the modular edge Python engine.
+>
+> See the active Architecture Decision Record: [topology_engine_ownership.md](file:///home/kuldeep/Desktop/code/pi_lite/docs/architecture/topology_engine_ownership.md).
 
-## Source Of Truth
+---
+
+## Historical Context (Pre-CBM)
 
 - `rust_core/src/topology/mod.rs` owns service topology scanning.
 - `rust_core/src/main/rpc.rs` exposes `scan_topology` and `trace_service_flow`.

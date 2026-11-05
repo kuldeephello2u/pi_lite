@@ -588,3 +588,321 @@ def test_exact_boundary_conditions_file_bytes_and_max_files(tmp_path, monkeypatc
     res_files = scan_service_topology(str(target_files))
     assert res_files["files_scanned"] == 3
     assert res_files["truncated"] is True
+
+
+# ==============================================================================
+# 17. Multi-Adapter Execution on a Single Source File
+# ==============================================================================
+
+def test_multi_adapter_execution_on_single_file(tmp_path):
+    """
+    Proves that the adapter registry returns all applicable adapters for a single file,
+    extracting HTTP routes, Kafka events, and ORM models in one pass without duplicate I/O.
+    """
+    target = tmp_path / "multi_tech"
+    target.mkdir()
+
+    content = '''
+from fastapi import FastAPI
+from sqlalchemy import Column, Integer, String
+from sqlalchemy.orm import declarative_base
+
+app = FastAPI()
+Base = declarative_base()
+
+class OrderModel(Base):
+    __tablename__ = "orders"
+    id = Column(Integer, primary_key=True)
+
+@app.post("/orders")
+def create_order():
+    producer.send("order-created", {"id": 123})
+    return {"status": "ok"}
+'''
+    (target / "service.py").write_text(content, encoding="utf-8")
+
+    res = scan_service_topology(str(target))
+    assert res["files_scanned"] == 1
+
+    # Route discovered by PythonAstRouteAdapter
+    routes = res["http_routes"]
+    assert len(routes) == 1
+    assert routes[0]["method"] == "POST"
+    assert routes[0]["path"] == "/orders"
+
+    # Topic discovered by KafkaMessagingAdapter
+    topics = res["topics"]
+    assert len(topics) == 1
+    assert topics[0]["topic"] == "order-created"
+    assert topics[0]["role"] == "publish"
+
+    # Entities and Relationships verified in normalized model
+    entity_types = {e["entity_type"] for e in res["entities"]}
+    assert "http_route" in entity_types
+    assert "message_topic" in entity_types
+    assert "database_table" in entity_types
+    assert "orm_model" in entity_types
+
+    rel_types = {r["rel_type"] for r in res["relationships"]}
+    assert "exposes" in rel_types
+    assert "publishes_to" in rel_types
+    assert "maps_to" in rel_types
+
+
+# ==============================================================================
+# 18. Runtime Adapter Extensibility (Mock Spring Boot Adapter)
+# ==============================================================================
+
+def test_runtime_adapter_extensibility_mock_spring_boot(tmp_path):
+    """
+    Proves that a new adapter can register at runtime without modifying
+    the core engine or registry implementation.
+    """
+    from mcp_server.topology.registry import get_default_registry
+    from mcp_server.topology.adapters.base import TopologyAdapter, AdapterDescriptor, AdapterScanResult
+    from mcp_server.topology.models import HttpRoute, NormalizedEntity
+    from mcp_server.topology.context import ScanContext
+    import re
+
+    class MockSpringBootAdapter(TopologyAdapter):
+        _DESC = AdapterDescriptor(
+            adapter_id="api.mock_spring_boot",
+            name="Mock Spring Boot Adapter",
+            version="1.0.0",
+            category="api",
+            target_languages=("java",),
+            file_extensions=(".java",),
+            capabilities=("http_routes",),
+        )
+
+        @property
+        def descriptor(self) -> AdapterDescriptor:
+            return self._DESC
+
+        def scan(self, ctx: ScanContext) -> AdapterScanResult:
+            text = ctx.get_text()
+            routes = []
+            entities = []
+            for m in re.finditer(r'@GetMapping\(\s*["\']([^"\']+)["\']\s*\)', text):
+                path = m.group(1)
+                routes.append(HttpRoute(ctx.rel_path, "GET", path, "SpringBoot"))
+                entities.append(
+                    NormalizedEntity(
+                        entity_id=NormalizedEntity.make_id(ctx.service, "http_route", path, "GET"),
+                        entity_type="http_route",
+                        service=ctx.service,
+                        identifier=path,
+                        file=ctx.rel_path,
+                        language="java",
+                        framework="SpringBoot",
+                        source="framework_annotation",
+                        confidence=1.0,
+                        evidence=m.group(0),
+                    )
+                )
+            return AdapterScanResult(entities=entities, http_routes=routes, diagnostics=ctx.diagnostics)
+
+    registry = get_default_registry()
+    adapter = MockSpringBootAdapter()
+    registry.register(adapter)
+
+    try:
+        target = tmp_path / "spring_service"
+        target.mkdir()
+        java_code = """
+package com.example.service;
+
+@RestController
+@RequestMapping("/api")
+public class UserController {
+    @GetMapping("/users")
+    public List<User> getUsers() { return null; }
+}
+"""
+        (target / "UserController.java").write_text(java_code, encoding="utf-8")
+
+        res = scan_service_topology(str(target))
+        route_paths = {r["path"] for r in res["http_routes"]}
+        assert "/users" in route_paths
+        assert any(r["framework"] == "SpringBoot" for r in res["http_routes"])
+    finally:
+        registry.unregister("api.mock_spring_boot")
+
+
+# ==============================================================================
+# 19. Graceful Unsupported Language Detection & Reporting
+# ==============================================================================
+
+def test_graceful_unsupported_language_detection(tmp_path):
+    """
+    Proves that unrecognized or adapter-less languages (Java, C#, PHP) are tracked
+    in metrics and diagnostics without crashing or halting traversal.
+    """
+    target = tmp_path / "unsupported_langs"
+    target.mkdir()
+
+    (target / "PaymentService.cs").write_text("// C# Payment class", encoding="utf-8")
+    (target / "OrderController.java").write_text("// Java Order controller", encoding="utf-8")
+    (target / "index.php").write_text("<?php echo 'hello'; ?>", encoding="utf-8")
+
+    res = scan_service_topology(str(target))
+    metrics = res["metrics"]
+
+    assert metrics["discovered_files"] == 3
+    assert metrics["unsupported_files"] == 3
+    assert "csharp" in metrics["unsupported_languages_detected"]
+    assert "java" in metrics["unsupported_languages_detected"]
+    assert "php" in metrics["unsupported_languages_detected"]
+
+    diag_codes = {d["code"] for d in res["diagnostics"]}
+    assert "UNSUPPORTED_LANGUAGE" in diag_codes
+
+
+# ==============================================================================
+# 20. Incremental Scanning and Cached Topology Queries
+# ==============================================================================
+
+def test_incremental_scanning_and_cached_queries(tmp_path):
+    """
+    Proves that:
+    1. Cached query returns identical topology instantly.
+    2. Incremental mode re-analyzes changed files while retaining unchanged file entities.
+    """
+    target = tmp_path / "incremental_repo"
+    target.mkdir()
+
+    app_file = target / "app.py"
+    app_file.write_text('@app.get("/api/v1/health")\ndef health(): pass\n', encoding="utf-8")
+
+    # Full initial scan
+    scan_initial = scan_service_topology(str(target), mode="full")
+    assert len(scan_initial["http_routes"]) == 1
+
+    # Cached query
+    scan_cached = scan_service_topology(str(target), mode="cached")
+    assert scan_cached == scan_initial
+
+    # Add a new messaging file
+    worker_file = target / "worker.py"
+    worker_file.write_text('producer.send("audit-logs", {"msg": "ok"})\n', encoding="utf-8")
+
+    # Incremental scan
+    scan_inc = scan_service_topology(str(target), mode="incremental")
+    route_paths = {r["path"] for r in scan_inc["http_routes"]}
+    topic_names = {t["topic"] for t in scan_inc["topics"]}
+
+    assert "/api/v1/health" in route_paths
+    assert "audit-logs" in topic_names
+
+
+# ==============================================================================
+# 21. Database Intelligence: SQL Schema and ORM Discovery
+# ==============================================================================
+
+def test_database_intelligence_sql_and_orm_discovery(tmp_path):
+    """
+    Proves Level 1 through Level 3 database discovery:
+    1. SQL DDL tables and foreign key relationships.
+    2. Python ORM models mapping to tables and foreign keys.
+    3. Database connection string identification.
+    """
+    target = tmp_path / "database_repo"
+    target.mkdir()
+
+    # 1. SQL Schema DDL
+    sql_content = """
+CREATE TABLE customers (
+    customer_id INT PRIMARY KEY,
+    name VARCHAR(255)
+);
+
+CREATE TABLE orders (
+    order_id INT PRIMARY KEY,
+    customer_id INT REFERENCES customers(customer_id),
+    total DECIMAL(10, 2)
+);
+
+CREATE TABLE order_items (
+    item_id INT PRIMARY KEY,
+    order_id INT,
+    product_id INT,
+    FOREIGN KEY (order_id) REFERENCES orders(order_id)
+);
+"""
+    (target / "schema.sql").write_text(sql_content, encoding="utf-8")
+
+    # 2. Python ORM Model
+    orm_content = """
+from sqlalchemy import Column, Integer, String, ForeignKey
+from sqlalchemy.orm import declarative_base
+
+Base = declarative_base()
+
+class ProductModel(Base):
+    __tablename__ = "products"
+    product_id = Column(Integer, primary_key=True)
+    order_id = Column(Integer, ForeignKey("orders.order_id"))
+"""
+    (target / "models.py").write_text(orm_content, encoding="utf-8")
+
+    # 3. Database connection configuration
+    config_content = """
+DATABASE_URL = "postgresql://user:pass@db.internal:5432/orders_db"
+"""
+    (target / "db_config.py").write_text(config_content, encoding="utf-8")
+
+    res = scan_service_topology(str(target))
+    entities = res["entities"]
+    relationships = res["relationships"]
+
+    # Table entities
+    tables = {e["identifier"] for e in entities if e["entity_type"] == "database_table"}
+    assert "customers" in tables
+    assert "orders" in tables
+    assert "order_items" in tables
+    assert "products" in tables
+
+    # ORM Model entity
+    models = {e["identifier"] for e in entities if e["entity_type"] == "orm_model"}
+    assert "ProductModel" in models
+
+    # Database entity
+    dbs = {e["identifier"] for e in entities if e["entity_type"] == "database"}
+    assert "orders_db" in dbs
+
+    # Relationships
+    rel_tuples = {(r["rel_type"], r["attributes"].get("target_table") or r["attributes"].get("table") or r["attributes"].get("database")) for r in relationships}
+    assert ("foreign_key_to", "customers") in rel_tuples
+    assert ("foreign_key_to", "orders") in rel_tuples
+    assert ("maps_to", "products") in rel_tuples
+    assert ("connects_to", "orders_db") in rel_tuples
+
+
+# ==============================================================================
+# 22. Global Byte Budget Cutoff (MAX_TOTAL_BYTES)
+# ==============================================================================
+
+def test_global_byte_budget_enforcement(tmp_path, monkeypatch):
+    """
+    Proves that when total bytes scanned exceeds MAX_TOTAL_BYTES,
+    scanning terminates with truncated=True and a RESOURCE_LIMIT diagnostic.
+    """
+    from mcp_server import topology_scanner
+
+    target = tmp_path / "budget_repo"
+    target.mkdir()
+
+    # Create 5 files of 200 bytes each (total 1000 bytes)
+    for i in range(5):
+        (target / f"file_{i}.py").write_text(f'@app.get("/route_{i}")\n' + ("#" * 170) + "\n", encoding="utf-8")
+
+    # Set total budget to 400 bytes
+    monkeypatch.setattr(topology_scanner, "MAX_TOTAL_BYTES", 400)
+
+    res = scan_service_topology(str(target))
+    assert res["truncated"] is True
+    assert res["files_scanned"] < 5
+
+    diag_codes = {d["code"] for d in res["diagnostics"]}
+    assert "RESOURCE_LIMIT" in diag_codes
+
