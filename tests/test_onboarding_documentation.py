@@ -92,6 +92,61 @@ async def test_mentioned_mcp_tools_match_registered_tools():
     assert not missing_from_server, f"Tools referenced in docs not found in server: {missing_from_server}"
 
 
+@pytest.mark.asyncio
+async def test_workspace_parameter_matrix_matches_tool_schemas():
+    """
+    Validates that the documented workspace parameter matrix in 02_workspace_configuration.md
+    strictly matches the actual registered FastMCP tool schemas:
+    1. Every tool documented as accepting 'workspace' must expose 'workspace' in its parameters.
+    2. Every tool documented as ambient (no workspace) must NOT expose 'workspace' in its parameters.
+    """
+    tools = await mcp.list_tools()
+    tool_map = {t.name: t for t in tools}
+
+    documented_explicit_workspace_tools = {
+        "task_started",
+        "edit_completed",
+        "tests_run",
+        "commit_created",
+        "analyze_impact",
+        "trace_dependencies",
+        "status",
+        "check_architecture",
+        "scan_topology",
+        "preflight_batch",
+        "postflight_batch",
+        "record_outcome",
+        "bridge_info",
+        "explore_repository",
+        "map_concept",
+    }
+
+    documented_ambient_tools = {
+        "search_graph",
+        "query_graph",
+        "manage_adr",
+    }
+
+    def _get_properties(tool_obj) -> set[str]:
+        params = getattr(tool_obj, "parameters", None)
+        if isinstance(params, dict) and "properties" in params:
+            return set(params["properties"].keys())
+        schema = getattr(tool_obj, "inputSchema", None)
+        if isinstance(schema, dict) and "properties" in schema:
+            return set(schema["properties"].keys())
+        return set()
+
+    for tool_name in documented_explicit_workspace_tools:
+        assert tool_name in tool_map, f"Documented tool '{tool_name}' not found in registered tools"
+        props = _get_properties(tool_map[tool_name])
+        assert "workspace" in props, f"Tool '{tool_name}' is documented as accepting 'workspace', but schema lacks it: {props}"
+
+    for tool_name in documented_ambient_tools:
+        assert tool_name in tool_map, f"Documented ambient tool '{tool_name}' not found in registered tools"
+        props = _get_properties(tool_map[tool_name])
+        assert "workspace" not in props, f"Tool '{tool_name}' is documented as ambient, but schema exposes 'workspace': {props}"
+
+
 def test_zero_listing_engine_leakage_in_reusable_docs():
     """Proves that reusable onboarding docs are free of hardcoded listing_engine paths and seller IDs."""
     forbidden_terms = [
