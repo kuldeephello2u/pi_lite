@@ -19,7 +19,7 @@ router.put('/api/v1/orders/:id', (req, res) => {
     res.send();
 });
 
-// Positive 4: Recognized custom router delete
+// Positive 4: Recognized custom router delete (bound to express.Router())
 customRouter.delete('/api/v1/items/:id', (req, res) => {
     res.status(204).send();
 });
@@ -36,3 +36,9 @@ emitter.emit('close');
 socket.on('message', (msg) => {
     socket.send('ack');
 });
+
+// Negative 3: Unrelated object with .get() or .post() (e.g. Map or Cache)
+const cache = new Map();
+cache.get('/unrelated/cached/key');
+const store = { get: (k) => k };
+store.get('/another/non/route');

@@ -1,11 +1,12 @@
 """Deterministic microservice topology scanner for Pi Lite.
 
-This module intentionally lives at the MCP edge, not inside the Rust graph
-substrate. It extracts high-signal service/API/deployment topology using
-bounded, regex-based passes over known config and source files.
+This module lives at the MCP edge layer, providing deterministic, bounded,
+static discovery of microservice topology (HTTP routes, RPCs, topics, and deployments)
+independent of the core graph indexing substrate.
 """
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass, asdict
 from pathlib import Path
 import json
@@ -15,6 +16,7 @@ from typing import Any, Iterable
 IGNORE_DIRS = {
     ".git", "target", "node_modules", ".pi_lite", "venv", ".venv",
     "__pycache__", "dist", "build", ".pytest_cache", "coverage", "tmp", "logs",
+    ".worktrees",
 }
 SOURCE_EXTS = {".py", ".js", ".jsx", ".ts", ".tsx", ".go", ".rs"}
 CONTRACT_EXTS = {".proto", ".graphql", ".gql", ".json", ".yaml", ".yml"}
@@ -79,8 +81,17 @@ class ServiceTopology:
         }
 
 
-def _is_ignored(path: Path) -> bool:
-    return any(part in IGNORE_DIRS for part in path.parts)
+def _is_ignored(root: Path, path: Path) -> bool:
+    """
+    Evaluates whether a path is excluded relative to the workspace root.
+    Ensures parent directories outside the workspace (e.g. /tmp/pytest-...)
+    do not accidentally trigger exclusion.
+    """
+    try:
+        rel = path.relative_to(root)
+    except ValueError:
+        rel = path
+    return any(part in IGNORE_DIRS for part in rel.parts)
 
 
 def _iter_candidate_files(root: Path) -> Iterable[Path]:
@@ -88,7 +99,7 @@ def _iter_candidate_files(root: Path) -> Iterable[Path]:
     for path in root.rglob("*"):
         if seen >= MAX_FILES:
             break
-        if not path.is_file() or _is_ignored(path):
+        if not path.is_file() or _is_ignored(root, path):
             continue
         name = path.name.lower()
         if path.suffix in SOURCE_EXTS or path.suffix in CONTRACT_EXTS or name.startswith("dockerfile"):
@@ -122,53 +133,282 @@ def _infer_service_from_path(path: Path) -> str:
     return parts[0] if parts else "root"
 
 
+# ==============================================================================
+# Python AST Route Visitor (FastAPI & Flask)
+# ==============================================================================
+
+class _PythonRouteVisitor(ast.NodeVisitor):
+    def __init__(self, rel_path: str):
+        self.rel_path = rel_path
+        self.routes: list[HttpRoute] = []
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._check_decorators(node.decorator_list)
+        self.generic_visit(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._check_decorators(node.decorator_list)
+        self.generic_visit(node)
+
+    def _check_decorators(self, decorators: list[ast.expr]) -> None:
+        for dec in decorators:
+            if not isinstance(dec, ast.Call):
+                continue
+            if not isinstance(dec.func, ast.Attribute):
+                continue
+
+            receiver = dec.func.value
+            method_name = dec.func.attr.lower()
+
+            # 1. Standard HTTP methods: .get, .post, .put, .delete, .patch, .options, .head
+            if method_name in {"get", "post", "put", "delete", "patch", "options", "head"}:
+                path_val = self._extract_path(dec)
+                if path_val:
+                    framework = "FastAPI"
+                    if isinstance(receiver, ast.Name) and receiver.id in {"bp", "blueprint"}:
+                        framework = "Flask"
+                    self.routes.append(HttpRoute(self.rel_path, method_name.upper(), path_val, framework))
+
+            # 2. Flask @app.route("/path", methods=[...])
+            elif method_name == "route":
+                path_val = self._extract_path(dec)
+                if path_val:
+                    methods = self._extract_methods(dec) or ["GET"]
+                    for m in methods:
+                        self.routes.append(HttpRoute(self.rel_path, m.upper(), path_val, "Flask"))
+
+            # 3. FastAPI @app.api_route("/path", methods=[...])
+            elif method_name == "api_route":
+                path_val = self._extract_path(dec)
+                if path_val:
+                    methods = self._extract_methods(dec) or ["GET"]
+                    for m in methods:
+                        self.routes.append(HttpRoute(self.rel_path, m.upper(), path_val, "FastAPI"))
+
+    def _extract_path(self, call_node: ast.Call) -> str | None:
+        if call_node.args and isinstance(call_node.args[0], ast.Constant) and isinstance(call_node.args[0].value, str):
+            return call_node.args[0].value
+        for kw in call_node.keywords:
+            if kw.arg in {"path", "rule"} and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                return kw.value.value
+        return None
+
+    def _extract_methods(self, call_node: ast.Call) -> list[str]:
+        methods = []
+        for kw in call_node.keywords:
+            if kw.arg == "methods":
+                if isinstance(kw.value, (ast.List, ast.Tuple)):
+                    for elt in kw.value.elts:
+                        if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                            methods.append(elt.value)
+        return methods
+
+
 def _scan_http_routes(root: Path, path: Path, text: str) -> list[HttpRoute]:
     rel = _rel(root, path)
     routes: list[HttpRoute] = []
-    patterns = [
-        ("FastAPI", re.compile(r"@\w+\.(get|post|put|patch|delete|options|head)\(\s*[\"']([^\"']+)[\"']", re.I)),
-        ("Flask", re.compile(r"@\w+\.route\(\s*[\"']([^\"']+)[\"'](?:.*?methods\s*=\s*\[([^\]]+)\])?", re.I | re.S)),
-        ("Express", re.compile(r"(?:app|router)\.(get|post|put|patch|delete|options|head)\(\s*[\"']([^\"']+)[\"']", re.I)),
-        ("Go", re.compile(r"(?:HandleFunc|Handle)\(\s*[\"']([^\"']+)[\"']", re.I)),
-        ("Rust", re.compile(r"\.route\(\s*[\"']([^\"']+)[\"']\s*,\s*(get|post|put|patch|delete)", re.I)),
-    ]
-    for framework, regex in patterns:
-        for match in regex.finditer(text):
-            if framework == "Flask":
-                path_s = match.group(1)
-                methods = re.findall(r"[\"']([A-Z]+)[\"']", match.group(2) or "") or ["GET"]
-                for method in methods:
-                    routes.append(HttpRoute(rel, method.upper(), path_s, framework))
-            elif framework in {"Go"}:
-                routes.append(HttpRoute(rel, "ANY", match.group(1), framework))
-            elif framework == "Rust":
-                routes.append(HttpRoute(rel, match.group(2).upper(), match.group(1), framework))
-            else:
-                routes.append(HttpRoute(rel, match.group(1).upper(), match.group(2), framework))
+
+    # 1. Python AST Route Extraction (FastAPI & Flask)
+    if path.suffix == ".py":
+        try:
+            tree = ast.parse(text, filename=rel)
+            visitor = _PythonRouteVisitor(rel)
+            visitor.visit(tree)
+            return visitor.routes
+        except (SyntaxError, ValueError):
+            return []
+
+    # 2. Express (JavaScript / TypeScript)
+    elif path.suffix in {".js", ".jsx", ".ts", ".tsx"}:
+        # Only parse if file references express
+        if "express" in text or "Router" in text:
+            # Discover declared routers: const custom = express.Router();
+            custom_routers = set(re.findall(r"\b(?:const|let|var)\s+(\w+)\s*=\s*(?:express\.)?Router\(", text))
+            router_names = {"app", "router"}.union(custom_routers)
+            router_pat = "|".join(re.escape(name) for name in router_names)
+
+            regex = re.compile(
+                rf"\b({router_pat})\.(get|post|put|patch|delete|options|head)\(\s*[\"']([^\"']+)[\"']",
+                re.I,
+            )
+            for m in regex.finditer(text):
+                routes.append(HttpRoute(rel, m.group(2).upper(), m.group(3), "Express"))
+
+    # 3. Go (net/http and Gin)
+    elif path.suffix == ".go":
+        # Standard net/http
+        for m in re.finditer(r"\bhttp\.(?:HandleFunc|Handle)\(\s*[\"']([^\"']+)[\"']", text):
+            routes.append(HttpRoute(rel, "ANY", m.group(1), "Go"))
+
+        # Gin framework routes
+        if "gin" in text:
+            gin_routers = set(re.findall(r"\b(\w+)\s*:?=\s*gin\.(?:Default|New)\(", text))
+            router_names = {"r", "router", "engine", "api", "group"}.union(gin_routers)
+            router_pat = "|".join(re.escape(name) for name in router_names)
+            regex = re.compile(
+                rf"\b({router_pat})\.(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)\(\s*[\"']([^\"']+)[\"']"
+            )
+            for m in regex.finditer(text):
+                routes.append(HttpRoute(rel, m.group(2).upper(), m.group(3), "Go"))
+
+    # 4. Rust (Axum and Actix-web)
+    elif path.suffix == ".rs":
+        # Filter out line comments
+        clean_lines = [line for line in text.splitlines() if not line.strip().startswith("//")]
+        clean_text = "\n".join(clean_lines)
+
+        # Axum router
+        for m in re.finditer(r"\.route\(\s*[\"']([^\"']+)[\"']\s*,\s*(?:axum_)?(get|post|put|patch|delete)", clean_text):
+            routes.append(HttpRoute(rel, m.group(2).upper(), m.group(1), "Rust"))
+
+        # Actix macros: #[get("/path")], #[post("/path")]
+        for m in re.finditer(r"#\[(?:actix_web::)?(get|post|put|patch|delete|head)\(\s*[\"']([^\"']+)[\"']\s*\)\]", clean_text):
+            routes.append(HttpRoute(rel, m.group(1).upper(), m.group(2), "Rust"))
+
+        # Actix route attribute: #[route("/path", method = "GET")]
+        for m in re.finditer(r"#\[(?:actix_web::)?route\(\s*[\"']([^\"']+)[\"']\s*,\s*method\s*=\s*[\"']([A-Za-z]+)[\"']\s*\)\]", clean_text):
+            routes.append(HttpRoute(rel, m.group(2).upper(), m.group(1), "Rust"))
+
     return routes
 
 
 def _scan_proto(root: Path, path: Path, text: str) -> list[ProtoRpc]:
     rel = _rel(root, path)
     rpcs: list[ProtoRpc] = []
-    for service_match in re.finditer(r"service\s+(\w+)\s*\{(?P<body>.*?)\n\}", text, re.S):
+
+    # Strip line comments before parsing
+    clean_lines = [line for line in text.splitlines() if not line.strip().startswith("//")]
+    clean_text = "\n".join(clean_lines)
+
+    for service_match in re.finditer(r"\bservice\s+(\w+)\s*\{(?P<body>.*?)\}", clean_text, re.S):
         service = service_match.group(1)
         body = service_match.group("body")
-        for rpc in re.finditer(r"rpc\s+(\w+)\s*\(\s*([\w.]+)\s*\)\s*returns\s*\(\s*([\w.]+)\s*\)", body):
-            rpcs.append(ProtoRpc(rel, service, rpc.group(1), rpc.group(2), rpc.group(3)))
+        for rpc in re.finditer(r"\brpc\s+(\w+)\s*\(\s*([^)]+)\s*\)\s*returns\s*\(\s*([^)]+)\s*\)", body):
+            req = rpc.group(2).strip()
+            res = rpc.group(3).strip()
+            rpcs.append(ProtoRpc(rel, service, rpc.group(1), req, res))
     return rpcs
 
 
+# ==============================================================================
+# Python AST Topic Visitor (Kafka, RabbitMQ, Redis)
+# ==============================================================================
+
+class _PythonTopicVisitor(ast.NodeVisitor):
+    def __init__(self, rel_path: str):
+        self.rel_path = rel_path
+        self.topics: list[MessageTopic] = []
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+            receiver = node.func.value.id.lower()
+            method = node.func.attr.lower()
+
+            # 1. Kafka: producer.send("topic", ...), producer.produce("topic", ...)
+            if receiver in {"producer", "kafka_producer", "kafka"} and method in {"send", "produce"}:
+                topic = self._extract_first_str_arg(node)
+                if topic:
+                    self.topics.append(MessageTopic(self.rel_path, topic, "publish", "kafka"))
+
+            # Kafka: consumer.subscribe(["topic", ...])
+            elif receiver in {"consumer", "kafka_consumer"} and method == "subscribe":
+                topic = self._extract_str_or_list_first(node)
+                if topic:
+                    self.topics.append(MessageTopic(self.rel_path, topic, "consume", "kafka"))
+
+            # 2. RabbitMQ: channel.basic_publish(..., routing_key="topic")
+            elif receiver in {"channel", "ch"} and method == "basic_publish":
+                topic = self._extract_kw_arg(node, "routing_key") or self._extract_first_str_arg(node)
+                if topic:
+                    self.topics.append(MessageTopic(self.rel_path, topic, "publish", "rabbitmq"))
+
+            # RabbitMQ: channel.basic_consume(..., queue="topic")
+            elif receiver in {"channel", "ch"} and method == "basic_consume":
+                topic = self._extract_kw_arg(node, "queue") or self._extract_first_str_arg(node)
+                if topic:
+                    self.topics.append(MessageTopic(self.rel_path, topic, "consume", "rabbitmq"))
+
+            # 3. Redis: redis.publish("channel", ...)
+            elif receiver in {"redis", "redis_client", "r", "client"} and method == "publish":
+                topic = self._extract_first_str_arg(node)
+                if topic:
+                    self.topics.append(MessageTopic(self.rel_path, topic, "publish", "redis"))
+
+            # Redis: pubsub.subscribe("channel")
+            elif receiver in {"pubsub", "p"} and method == "subscribe":
+                topic = self._extract_first_str_arg(node)
+                if topic:
+                    self.topics.append(MessageTopic(self.rel_path, topic, "consume", "redis"))
+
+        self.generic_visit(node)
+
+    def _extract_first_str_arg(self, call_node: ast.Call) -> str | None:
+        if call_node.args and isinstance(call_node.args[0], ast.Constant) and isinstance(call_node.args[0].value, str):
+            return call_node.args[0].value
+        return None
+
+    def _extract_kw_arg(self, call_node: ast.Call, kw_name: str) -> str | None:
+        for kw in call_node.keywords:
+            if kw.arg == kw_name and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                return kw.value.value
+        return None
+
+    def _extract_str_or_list_first(self, call_node: ast.Call) -> str | None:
+        if not call_node.args:
+            return None
+        arg = call_node.args[0]
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            return arg.value
+        if isinstance(arg, (ast.List, ast.Tuple)) and arg.elts:
+            first = arg.elts[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                return first.value
+        return None
+
+
 def _scan_topics(root: Path, path: Path, text: str) -> list[MessageTopic]:
+    """
+    Extracts message broker topics with strict client-context awareness
+    to reject false positives (sockets, generic event emitters, error logs, dictionary lookups).
+    """
     rel = _rel(root, path)
     topics: list[MessageTopic] = []
-    for pattern, role, protocol in [
-        (r"(?:topic|topics|channel)\s*[:=]\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "unknown", "message"),
-        (r"(?:producer|send|publish)\([^\)]*[\"']([A-Za-z0-9_.:/-]+)[\"']", "publish", "message"),
-        (r"(?:consumer|subscribe|on|listen)\([^\)]*[\"']([A-Za-z0-9_.:/-]+)[\"']", "consume", "message"),
-    ]:
-        for match in re.finditer(pattern, text, re.I):
-            topics.append(MessageTopic(rel, match.group(1), role, protocol))
+
+    # 1. Python AST parsing
+    if path.suffix == ".py":
+        try:
+            tree = ast.parse(text, filename=rel)
+            visitor = _PythonTopicVisitor(rel)
+            visitor.visit(tree)
+            return visitor.topics
+        except (SyntaxError, ValueError):
+            return []
+
+    # 2. Non-Python (JS/TS, Go, etc.) regex passes with strict client prefixes
+    kafka_patterns = [
+        (r"\b(?:kafka_producer|producer)\.(?:send|produce)\(\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "publish", "kafka"),
+        (r"\b(?:kafka_consumer|consumer)\.subscribe\(\s*\[?\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "consume", "kafka"),
+    ]
+    for pat, role, proto in kafka_patterns:
+        for m in re.finditer(pat, text):
+            topics.append(MessageTopic(rel, m.group(1), role, proto))
+
+    rabbitmq_patterns = [
+        (r"\bchannel\.basic_publish\([^)]*routing_key\s*=\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "publish", "rabbitmq"),
+        (r"\bchannel\.basic_consume\([^)]*queue\s*=\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "consume", "rabbitmq"),
+    ]
+    for pat, role, proto in rabbitmq_patterns:
+        for m in re.finditer(pat, text):
+            topics.append(MessageTopic(rel, m.group(1), role, proto))
+
+    redis_patterns = [
+        (r"\b(?:redis|redis_client|r|client)\.publish\(\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "publish", "redis"),
+        (r"\b(?:pubsub|p)\.subscribe\(\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "consume", "redis"),
+    ]
+    for pat, role, proto in redis_patterns:
+        for m in re.finditer(pat, text):
+            topics.append(MessageTopic(rel, m.group(1), role, proto))
+
     return topics
 
 
@@ -176,24 +416,64 @@ def _scan_deployments(root: Path, path: Path, text: str) -> list[DeploymentUnit]
     rel = _rel(root, path)
     name = path.name.lower()
     units: list[DeploymentUnit] = []
+
+    # 1. Docker Compose (tolerating any valid space indentation, excluding non-service sections)
     if name.startswith("docker-compose") or "docker-compose" in rel:
+        lines = text.splitlines()
         in_services = False
-        for line in text.splitlines():
+        service_indent: int | None = None
+
+        for line in lines:
+            # Check for top-level services: header
             if re.match(r"^services:\s*$", line):
                 in_services = True
+                service_indent = None
                 continue
+
+            # If inside services and another top-level section starts, exit services
+            if in_services and re.match(r"^[a-zA-Z0-9_.-]+:\s*$", line):
+                in_services = False
+                continue
+
             if in_services:
-                m = re.match(r"^\s{2}([A-Za-z0-9_.-]+):\s*$", line)
-                if m:
-                    units.append(DeploymentUnit(rel, "compose_service", m.group(1)))
-    if path.suffix in {".yaml", ".yml"}:
-        kind = re.search(r"^kind:\s*([A-Za-z]+)\s*$", text, re.M)
-        meta_name = re.search(r"^metadata:\s*\n(?:\s+.*\n)*?\s+name:\s*([A-Za-z0-9_.-]+)\s*$", text, re.M)
-        image = re.search(r"^\s*image:\s*([^\s]+)\s*$", text, re.M)
-        if kind and meta_name:
-            units.append(DeploymentUnit(rel, kind.group(1), meta_name.group(1), image.group(1) if image else None))
+                # Detect the indentation level of the first service definition
+                if service_indent is None:
+                    m_indent = re.match(r"^(\s+)[a-zA-Z0-9_.-]+:\s*$", line)
+                    if m_indent:
+                        service_indent = len(m_indent.group(1))
+
+                if service_indent is not None:
+                    pat = rf"^ {{{service_indent}}}([a-zA-Z0-9_.-]+):\s*$"
+                    m = re.match(pat, line)
+                    if m:
+                        units.append(DeploymentUnit(rel, "compose_service", m.group(1)))
+
+    # 2. Kubernetes manifests (supporting multi-document YAML and intervening metadata)
+    if path.suffix in {".yaml", ".yml"} and not ("docker-compose" in name or "docker-compose" in rel):
+        # Split on YAML document boundaries
+        documents = re.split(r"^---\s*$", text, flags=re.M)
+        for doc in documents:
+            m_kind = re.search(r"^kind:\s*([A-Za-z]+)\s*$", doc, re.M)
+            if not m_kind:
+                continue
+            kind = m_kind.group(1)
+
+            # Extract name inside metadata block allowing any intervening fields
+            m_meta = re.search(r"^metadata:\s*\n(?:\s+.*\n)*?\s+name:\s*([A-Za-z0-9_.-]+)\s*$", doc, re.M)
+            m_image = re.search(r"^\s*image:\s*([^\s]+)\s*$", doc, re.M)
+
+            if m_meta:
+                units.append(DeploymentUnit(
+                    rel,
+                    kind,
+                    m_meta.group(1),
+                    m_image.group(1) if m_image else None,
+                ))
+
+    # 3. Dockerfile
     if name.startswith("dockerfile"):
         units.append(DeploymentUnit(rel, "dockerfile", _infer_service_from_path(path)))
+
     return units
 
 

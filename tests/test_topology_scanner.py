@@ -35,6 +35,7 @@ def test_message_broker_positive_and_negative_precision(tmp_path):
     (target / "message_brokers.py").write_text(source_file.read_text(encoding="utf-8"), encoding="utf-8")
 
     res = scan_service_topology(str(target))
+    assert res["files_scanned"] >= 1
     topics = res["topics"]
     topic_names = {t["topic"] for t in topics}
 
@@ -67,6 +68,7 @@ def test_fastapi_route_discovery_and_multiline_support(tmp_path):
     (target / "app.py").write_text((FIXTURES_DIR / "fastapi_app.py").read_text(encoding="utf-8"), encoding="utf-8")
 
     res = scan_service_topology(str(target))
+    assert res["files_scanned"] >= 1
     routes = res["http_routes"]
     route_map = {(r["method"], r["path"]): r["framework"] for r in routes}
 
@@ -97,6 +99,7 @@ def test_flask_route_discovery_and_tuple_methods(tmp_path):
     (target / "app.py").write_text((FIXTURES_DIR / "flask_app.py").read_text(encoding="utf-8"), encoding="utf-8")
 
     res = scan_service_topology(str(target))
+    assert res["files_scanned"] >= 1
     routes = res["http_routes"]
     route_map = {(r["method"], r["path"]): r["framework"] for r in routes}
 
@@ -123,13 +126,14 @@ def test_flask_route_discovery_and_tuple_methods(tmp_path):
 def test_express_route_discovery_and_event_listener_exclusion(tmp_path):
     """
     Proves Express route extraction detects app, router, and recognized custom router instances,
-    while strictly rejecting EventEmitter and socket .on() calls.
+    while strictly rejecting EventEmitter and socket .on() calls as well as non-router objects.
     """
     target = tmp_path / "express_test"
     target.mkdir()
     (target / "app.js").write_text((FIXTURES_DIR / "express_app.js").read_text(encoding="utf-8"), encoding="utf-8")
 
     res = scan_service_topology(str(target))
+    assert res["files_scanned"] == 1
     routes = res["http_routes"]
     route_map = {(r["method"], r["path"]): r["framework"] for r in routes}
 
@@ -139,7 +143,12 @@ def test_express_route_discovery_and_event_listener_exclusion(tmp_path):
     assert ("PUT", "/api/v1/orders/:id") in route_map
     assert ("DELETE", "/api/v1/items/:id") in route_map
 
-    # Negative Assertions: EventEmitter .on('data') or socket .on('message') must NOT become topics
+    # Negative Route Assertions: Non-router objects (Map, cache) must not become routes
+    route_paths = {r["path"] for r in routes}
+    assert "/unrelated/cached/key" not in route_paths
+    assert "/another/non/route" not in route_paths
+
+    # Negative Topic Assertions: EventEmitter .on('data') or socket .on('message') must NOT become topics
     topics = {t["topic"] for t in res["topics"]}
     assert "data" not in topics
     assert "message" not in topics
@@ -153,13 +162,15 @@ def test_express_route_discovery_and_event_listener_exclusion(tmp_path):
 
 def test_go_http_and_gin_route_discovery(tmp_path):
     """
-    Proves Go route discovery extracts standard net/http handlers and Gin framework routes.
+    Proves Go route discovery extracts standard net/http handlers and Gin framework routes,
+    while rejecting unrelated object methods.
     """
     target = tmp_path / "go_test"
     target.mkdir()
     (target / "main.go").write_text((FIXTURES_DIR / "go_service.go").read_text(encoding="utf-8"), encoding="utf-8")
 
     res = scan_service_topology(str(target))
+    assert res["files_scanned"] == 1
     routes = res["http_routes"]
     route_map = {(r["method"], r["path"]): r["framework"] for r in routes}
 
@@ -168,6 +179,10 @@ def test_go_http_and_gin_route_discovery(tmp_path):
     assert ("ANY", "/metrics") in route_map
     assert ("GET", "/api/ping") in route_map
     assert ("POST", "/api/submit") in route_map
+
+    # Negative Assertions: Unrelated struct method with GET name
+    route_paths = {r["path"] for r in routes}
+    assert "/unrelated/cache/key" not in route_paths
 
 
 # ==============================================================================
@@ -184,12 +199,16 @@ def test_rust_axum_and_actix_route_discovery(tmp_path):
     (target / "main.rs").write_text((FIXTURES_DIR / "rust_service.rs").read_text(encoding="utf-8"), encoding="utf-8")
 
     res = scan_service_topology(str(target))
+    assert res["files_scanned"] == 1
     routes = res["http_routes"]
     route_map = {(r["method"], r["path"]): r["framework"] for r in routes}
 
-    # Positive Assertions
+    # Positive Assertions: Actix
     assert ("GET", "/health") in route_map
     assert ("POST", "/submit") in route_map
+    assert ("GET", "/custom") in route_map
+
+    # Positive Assertions: Axum
     assert ("GET", "/users") in route_map
     assert ("POST", "/orders") in route_map
 
@@ -213,6 +232,7 @@ def test_protobuf_rpc_extraction(tmp_path):
     (target / "service.proto").write_text((FIXTURES_DIR / "service.proto").read_text(encoding="utf-8"), encoding="utf-8")
 
     res = scan_service_topology(str(target))
+    assert res["files_scanned"] >= 1
     rpcs = res["proto_rpcs"]
     rpc_signatures = {(r["service"], r["rpc"], r["request"], r["response"]) for r in rpcs}
 
@@ -240,6 +260,7 @@ def test_docker_compose_multi_indentation_support(tmp_path):
     (target / "docker-compose.worker.yml").write_text((FIXTURES_DIR / "docker_compose_4space.yml").read_text(encoding="utf-8"), encoding="utf-8")
 
     res = scan_service_topology(str(target))
+    assert res["files_scanned"] >= 1
     deployments = res["deployments"]
     compose_services = {d["name"] for d in deployments if d["kind"] == "compose_service"}
 
@@ -267,6 +288,7 @@ def test_kubernetes_interleaved_metadata_and_multidoc_support(tmp_path):
     (target / "deploy.yaml").write_text((FIXTURES_DIR / "kubernetes.yaml").read_text(encoding="utf-8"), encoding="utf-8")
 
     res = scan_service_topology(str(target))
+    assert res["files_scanned"] >= 1
     deployments = res["deployments"]
     k8s_units = {(d["kind"], d["name"]): d.get("image") for d in deployments}
 
