@@ -103,7 +103,7 @@ Pi Lite strictly forbids force-deletion (`git worktree remove --force` and `git 
 When `safe_remove_worktree()` is called, it evaluates five safety rules before removing any folder:
 
 1. **Active CWD Rule**:
-   Refuses removal (`REFUSED_ACTIVE_CWD`) if the worktree is the active working directory of the current process or any active task.
+   Refuses removal (`REFUSED_ACTIVE_CWD`) if the worktree matches the current process working directory or any explicitly supplied active worktree directories (`active_cwds`).
 2. **Dirty Status Rule**:
    Runs `git status --porcelain`. If any uncommitted, staged, or untracked changes exist, refuses removal (`REFUSED_DIRTY_WORKTREE`) to ensure valuable work is never deleted.
 3. **Unmerged Branch Rule**:
