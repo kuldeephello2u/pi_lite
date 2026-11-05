@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, asdict
+import os
 from pathlib import Path
 import json
 import re
@@ -47,6 +48,7 @@ class MessageTopic:
     topic: str
     role: str
     protocol: str
+    destination_type: str = "topic"  # "topic" | "queue" | "routing_key" | "channel"
 
 
 @dataclass(frozen=True)
@@ -96,15 +98,49 @@ def _is_ignored(root: Path, path: Path) -> bool:
 
 def _iter_candidate_files(root: Path) -> Iterable[Path]:
     seen = 0
-    for path in root.rglob("*"):
-        if seen >= MAX_FILES:
-            break
-        if not path.is_file() or _is_ignored(root, path):
-            continue
-        name = path.name.lower()
-        if path.suffix in SOURCE_EXTS or path.suffix in CONTRACT_EXTS or name.startswith("dockerfile"):
-            seen += 1
-            yield path
+    canon_root = root.resolve()
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dp = Path(dirpath)
+        # Filter subdirectories in-place: skip symlinked directories and ignored paths
+        filtered_dirs = []
+        for d in dirnames:
+            sub = dp / d
+            if sub.is_symlink():
+                # Explicit safety policy: Do not traverse symlinked directories
+                continue
+            if not _is_ignored(root, sub):
+                filtered_dirs.append(d)
+        dirnames[:] = filtered_dirs
+
+        for fname in sorted(filenames):
+            if seen >= MAX_FILES:
+                return
+            file_path = dp / fname
+
+            # Enforce symlink safety policy for files
+            if file_path.is_symlink():
+                try:
+                    resolved = file_path.resolve(strict=True)
+                except (OSError, RuntimeError):
+                    # Skip broken symlinks or recursive loops
+                    continue
+                try:
+                    resolved.relative_to(canon_root)
+                except ValueError:
+                    # Target resolves outside workspace boundary: refuse to scan
+                    continue
+                if not resolved.is_file():
+                    continue
+            elif not file_path.is_file():
+                continue
+
+            if _is_ignored(root, file_path):
+                continue
+
+            name = fname.lower()
+            if file_path.suffix in SOURCE_EXTS or file_path.suffix in CONTRACT_EXTS or name.startswith("dockerfile"):
+                seen += 1
+                yield file_path
 
 
 def _read_text(path: Path) -> str:
@@ -308,37 +344,37 @@ class _PythonTopicVisitor(ast.NodeVisitor):
             if receiver in {"producer", "kafka_producer", "kafka"} and method in {"send", "produce"}:
                 topic = self._extract_first_str_arg(node)
                 if topic:
-                    self.topics.append(MessageTopic(self.rel_path, topic, "publish", "kafka"))
+                    self.topics.append(MessageTopic(self.rel_path, topic, "publish", "kafka", destination_type="topic"))
 
             # Kafka: consumer.subscribe(["topic", ...])
             elif receiver in {"consumer", "kafka_consumer"} and method == "subscribe":
                 topic = self._extract_str_or_list_first(node)
                 if topic:
-                    self.topics.append(MessageTopic(self.rel_path, topic, "consume", "kafka"))
+                    self.topics.append(MessageTopic(self.rel_path, topic, "consume", "kafka", destination_type="topic"))
 
             # 2. RabbitMQ: channel.basic_publish(..., routing_key="topic")
             elif receiver in {"channel", "ch"} and method == "basic_publish":
                 topic = self._extract_kw_arg(node, "routing_key") or self._extract_first_str_arg(node)
                 if topic:
-                    self.topics.append(MessageTopic(self.rel_path, topic, "publish", "rabbitmq"))
+                    self.topics.append(MessageTopic(self.rel_path, topic, "publish", "rabbitmq", destination_type="routing_key"))
 
             # RabbitMQ: channel.basic_consume(..., queue="topic")
             elif receiver in {"channel", "ch"} and method == "basic_consume":
                 topic = self._extract_kw_arg(node, "queue") or self._extract_first_str_arg(node)
                 if topic:
-                    self.topics.append(MessageTopic(self.rel_path, topic, "consume", "rabbitmq"))
+                    self.topics.append(MessageTopic(self.rel_path, topic, "consume", "rabbitmq", destination_type="queue"))
 
             # 3. Redis: redis.publish("channel", ...)
             elif receiver in {"redis", "redis_client", "r", "client"} and method == "publish":
                 topic = self._extract_first_str_arg(node)
                 if topic:
-                    self.topics.append(MessageTopic(self.rel_path, topic, "publish", "redis"))
+                    self.topics.append(MessageTopic(self.rel_path, topic, "publish", "redis", destination_type="channel"))
 
             # Redis: pubsub.subscribe("channel")
             elif receiver in {"pubsub", "p"} and method == "subscribe":
                 topic = self._extract_first_str_arg(node)
                 if topic:
-                    self.topics.append(MessageTopic(self.rel_path, topic, "consume", "redis"))
+                    self.topics.append(MessageTopic(self.rel_path, topic, "consume", "redis", destination_type="channel"))
 
         self.generic_visit(node)
 
@@ -386,28 +422,28 @@ def _scan_topics(root: Path, path: Path, text: str) -> list[MessageTopic]:
 
     # 2. Non-Python (JS/TS, Go, etc.) regex passes with strict client prefixes
     kafka_patterns = [
-        (r"\b(?:kafka_producer|producer)\.(?:send|produce)\(\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "publish", "kafka"),
-        (r"\b(?:kafka_consumer|consumer)\.subscribe\(\s*\[?\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "consume", "kafka"),
+        (r"\b(?:kafka_producer|producer)\.(?:send|produce)\(\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "publish", "kafka", "topic"),
+        (r"\b(?:kafka_consumer|consumer)\.subscribe\(\s*\[?\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "consume", "kafka", "topic"),
     ]
-    for pat, role, proto in kafka_patterns:
+    for pat, role, proto, dest_type in kafka_patterns:
         for m in re.finditer(pat, text):
-            topics.append(MessageTopic(rel, m.group(1), role, proto))
+            topics.append(MessageTopic(rel, m.group(1), role, proto, destination_type=dest_type))
 
     rabbitmq_patterns = [
-        (r"\bchannel\.basic_publish\([^)]*routing_key\s*=\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "publish", "rabbitmq"),
-        (r"\bchannel\.basic_consume\([^)]*queue\s*=\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "consume", "rabbitmq"),
+        (r"\bchannel\.basic_publish\([^)]*routing_key\s*=\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "publish", "rabbitmq", "routing_key"),
+        (r"\bchannel\.basic_consume\([^)]*queue\s*=\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "consume", "rabbitmq", "queue"),
     ]
-    for pat, role, proto in rabbitmq_patterns:
+    for pat, role, proto, dest_type in rabbitmq_patterns:
         for m in re.finditer(pat, text):
-            topics.append(MessageTopic(rel, m.group(1), role, proto))
+            topics.append(MessageTopic(rel, m.group(1), role, proto, destination_type=dest_type))
 
     redis_patterns = [
-        (r"\b(?:redis|redis_client|r|client)\.publish\(\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "publish", "redis"),
-        (r"\b(?:pubsub|p)\.subscribe\(\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "consume", "redis"),
+        (r"\b(?:redis|redis_client|r|client)\.publish\(\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "publish", "redis", "channel"),
+        (r"\b(?:pubsub|p)\.subscribe\(\s*[\"']([A-Za-z0-9_.:/-]+)[\"']", "consume", "redis", "channel"),
     ]
-    for pat, role, proto in redis_patterns:
+    for pat, role, proto, dest_type in redis_patterns:
         for m in re.finditer(pat, text):
-            topics.append(MessageTopic(rel, m.group(1), role, proto))
+            topics.append(MessageTopic(rel, m.group(1), role, proto, destination_type=dest_type))
 
     return topics
 
@@ -417,50 +453,65 @@ def _scan_deployments(root: Path, path: Path, text: str) -> list[DeploymentUnit]
     name = path.name.lower()
     units: list[DeploymentUnit] = []
 
-    # 1. Docker Compose (tolerating any valid space indentation, excluding non-service sections)
+    # 1. Docker Compose (tolerating any valid space indentation, anchors, quotes, and comments)
     if name.startswith("docker-compose") or "docker-compose" in rel:
         lines = text.splitlines()
         in_services = False
         service_indent: int | None = None
 
         for line in lines:
+            clean = line.strip()
+            # Ignore empty lines and full-line comments
+            if not clean or clean.startswith("#"):
+                continue
+
             # Check for top-level services: header
-            if re.match(r"^services:\s*$", line):
+            if re.match(r"^services:\s*(?:#.*)?$", line):
                 in_services = True
                 service_indent = None
                 continue
 
             # If inside services and another top-level section starts, exit services
-            if in_services and re.match(r"^[a-zA-Z0-9_.-]+:\s*$", line):
+            if in_services and re.match(r"^[a-zA-Z0-9_.-]+:\s*(?:#.*)?$", line):
                 in_services = False
                 continue
 
             if in_services:
+                # Ignore YAML anchor definition or merge keys inside services (e.g. <<: *anchor)
+                if clean.startswith("<<:") or clean.startswith("&") or clean.startswith("*"):
+                    continue
+
                 # Detect the indentation level of the first service definition
                 if service_indent is None:
-                    m_indent = re.match(r"^(\s+)[a-zA-Z0-9_.-]+:\s*$", line)
+                    m_indent = re.match(r"^(\s+)[\"']?[a-zA-Z0-9_.-]+[\"']?:\s*(?:#.*)?$", line)
                     if m_indent:
                         service_indent = len(m_indent.group(1))
 
                 if service_indent is not None:
-                    pat = rf"^ {{{service_indent}}}([a-zA-Z0-9_.-]+):\s*$"
+                    pat = rf"^ {{{service_indent}}}[\"']?([a-zA-Z0-9_.-]+)[\"']?:\s*(?:#.*)?$"
                     m = re.match(pat, line)
                     if m:
-                        units.append(DeploymentUnit(rel, "compose_service", m.group(1)))
+                        svc_name = m.group(1)
+                        # Ensure service name is not an anchor merge key
+                        if svc_name not in {"<<", "labels", "environment", "image"}:
+                            units.append(DeploymentUnit(rel, "compose_service", svc_name))
 
-    # 2. Kubernetes manifests (supporting multi-document YAML and intervening metadata)
+    # 2. Kubernetes manifests (supporting multi-document YAML, comments, quotes, and intervening metadata)
     if path.suffix in {".yaml", ".yml"} and not ("docker-compose" in name or "docker-compose" in rel):
         # Split on YAML document boundaries
         documents = re.split(r"^---\s*$", text, flags=re.M)
         for doc in documents:
-            m_kind = re.search(r"^kind:\s*([A-Za-z]+)\s*$", doc, re.M)
+            clean_doc_lines = [l for l in doc.splitlines() if not l.strip().startswith("#")]
+            clean_doc = "\n".join(clean_doc_lines)
+
+            m_kind = re.search(r"^kind:\s*[\"']?([A-Za-z]+)[\"']?\s*$", clean_doc, re.M)
             if not m_kind:
                 continue
             kind = m_kind.group(1)
 
             # Extract name inside metadata block allowing any intervening fields
-            m_meta = re.search(r"^metadata:\s*\n(?:\s+.*\n)*?\s+name:\s*([A-Za-z0-9_.-]+)\s*$", doc, re.M)
-            m_image = re.search(r"^\s*image:\s*([^\s]+)\s*$", doc, re.M)
+            m_meta = re.search(r"^metadata:\s*\n(?:\s+.*\n)*?\s+name:\s*[\"']?([A-Za-z0-9_.-]+)[\"']?\s*$", clean_doc, re.M)
+            m_image = re.search(r"^\s*image:\s*[\"']?([^\s\"']+)[\"']?\s*$", clean_doc, re.M)
 
             if m_meta:
                 units.append(DeploymentUnit(

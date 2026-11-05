@@ -3,10 +3,12 @@ package main
 import (
 	"log"
 	"net/http"
+
 	"github.com/gin-gonic/gin"
 )
 
 type MyCache struct{}
+
 func (c *MyCache) GET(k string) string { return "" }
 
 func main() {
