@@ -1,0 +1,41 @@
+{
+  "task_id": "schema_migration",
+  "title": "Database Schema Migration: order_total to total_amount_cents",
+  "category": "database_migration",
+  "difficulty": "medium",
+  "expected_affected_entities": [
+    "service:order_service",
+    "service:billing_service",
+    "orm_model:Order",
+    "database_table:orders",
+    "file:services/order_service/models.py",
+    "file:services/order_service/services.py",
+    "file:services/billing_service/app/main.py",
+    "file:migrations/002_total_cents.sql"
+  ],
+  "expected_affected_relationships": [
+    {
+      "source": "service:order_service",
+      "target": "database_table:orders",
+      "type": "writes_to"
+    },
+    {
+      "source": "service:order_service",
+      "target": "database_table:orders",
+      "type": "reads_from"
+    },
+    {
+      "source": "orm_model:Order",
+      "target": "database_table:orders",
+      "type": "maps_to"
+    }
+  ],
+  "mandatory_documentation_paths": [
+    "docs/database.md"
+  ],
+  "verification_tests": [
+    "services/order_service/tests/test_orders.py",
+    "services/billing_service/tests/test_invoices.py"
+  ]
+}
+

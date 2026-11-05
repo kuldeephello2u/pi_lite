@@ -1,0 +1,35 @@
+{
+  "task_id": "endpoint_deprecation",
+  "title": "API Endpoint Deprecation: /api/checkout to /v1/checkout",
+  "category": "api_evolution",
+  "difficulty": "medium",
+  "expected_affected_entities": [
+    "service:gateway_proxy",
+    "service:customer_api",
+    "http_route:gateway_proxy:post:/api/checkout",
+    "http_route:gateway_proxy:post:/v1/checkout",
+    "file:services/gateway_proxy/index.js",
+    "file:apps/customer_api/server.js",
+    "file:tests/test_checkout_flow.py"
+  ],
+  "expected_affected_relationships": [
+    {
+      "source": "service:gateway_proxy",
+      "target": "http_route:gateway_proxy:post:/v1/checkout",
+      "type": "exposes"
+    },
+    {
+      "source": "service:customer_api",
+      "target": "service:gateway_proxy",
+      "type": "calls"
+    }
+  ],
+  "mandatory_documentation_paths": [
+    "docs/api.md"
+  ],
+  "verification_tests": [
+    "services/gateway_proxy/tests/gateway.test.js",
+    "tests/test_checkout_flow.py"
+  ]
+}
+

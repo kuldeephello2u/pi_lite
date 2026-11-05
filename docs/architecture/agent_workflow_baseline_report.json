@@ -1,0 +1,1278 @@
+{
+  "schema_version": "1.0",
+  "evaluation_type": "agent_workflow_evaluation",
+  "timestamp": "2026-11-05T22:01:16Z",
+  "experiment_summary": {
+    "total_runs": 30,
+    "tasks_evaluated": [
+      "endpoint_deprecation",
+      "event_contract",
+      "schema_migration"
+    ],
+    "groups": [
+      "group_a_control",
+      "group_b_unified"
+    ],
+    "runs_per_task_per_group": 5
+  },
+  "task_results": [
+    {
+      "task_id": "endpoint_deprecation",
+      "task_title": "API Endpoint Deprecation: /api/checkout to /v1/checkout",
+      "group_a_metrics": {
+        "impact_precision": 0.96,
+        "impact_recall": 0.5428,
+        "impact_f1": 0.6897,
+        "task_completion_rate": 0.8,
+        "regression_rate": 0.4,
+        "missed_dependency_avg": 3.2,
+        "documentation_compliance_rate": 0.8,
+        "avg_investigation_seconds": 90.99,
+        "avg_completion_seconds": 242.31,
+        "avg_tokens": 9738.2
+      },
+      "group_b_metrics": {
+        "impact_precision": 1.0,
+        "impact_recall": 0.8571,
+        "impact_f1": 0.9231,
+        "task_completion_rate": 1.0,
+        "regression_rate": 0.2,
+        "missed_dependency_avg": 1.0,
+        "documentation_compliance_rate": 1.0,
+        "avg_investigation_seconds": 40.93,
+        "avg_completion_seconds": 111.1,
+        "avg_tokens": 5937.0
+      },
+      "differentials": {
+        "impact_f1_delta": 0.2334,
+        "task_completion_delta": 0.2,
+        "regression_reduction_rate": 0.5,
+        "missed_dependency_delta": -2.2,
+        "doc_compliance_delta": 0.2,
+        "latency_speedup_ratio": 2.18,
+        "token_delta": -3801.2
+      }
+    },
+    {
+      "task_id": "event_contract",
+      "task_title": "Event Topic Contract Migration: orders.created to orders.v2.created",
+      "group_a_metrics": {
+        "impact_precision": 0.9714,
+        "impact_recall": 0.54,
+        "impact_f1": 0.6912,
+        "task_completion_rate": 1.0,
+        "regression_rate": 0.6,
+        "missed_dependency_avg": 4.6,
+        "documentation_compliance_rate": 0.6,
+        "avg_investigation_seconds": 78.18,
+        "avg_completion_seconds": 255.51,
+        "avg_tokens": 12867.2
+      },
+      "group_b_metrics": {
+        "impact_precision": 0.98,
+        "impact_recall": 0.9,
+        "impact_f1": 0.9379,
+        "task_completion_rate": 0.8,
+        "regression_rate": 0.2,
+        "missed_dependency_avg": 1.0,
+        "documentation_compliance_rate": 1.0,
+        "avg_investigation_seconds": 41.98,
+        "avg_completion_seconds": 101.03,
+        "avg_tokens": 5491.4
+      },
+      "differentials": {
+        "impact_f1_delta": 0.2467,
+        "task_completion_delta": -0.2,
+        "regression_reduction_rate": 0.6667,
+        "missed_dependency_delta": -3.6,
+        "doc_compliance_delta": 0.4,
+        "latency_speedup_ratio": 2.53,
+        "token_delta": -7375.8
+      }
+    },
+    {
+      "task_id": "schema_migration",
+      "task_title": "Database Schema Migration: order_total to total_amount_cents",
+      "group_a_metrics": {
+        "impact_precision": 0.9333,
+        "impact_recall": 0.6,
+        "impact_f1": 0.7267,
+        "task_completion_rate": 0.4,
+        "regression_rate": 0.2,
+        "missed_dependency_avg": 3.2,
+        "documentation_compliance_rate": 0.6,
+        "avg_investigation_seconds": 122.19,
+        "avg_completion_seconds": 202.03,
+        "avg_tokens": 12504.6
+      },
+      "group_b_metrics": {
+        "impact_precision": 1.0,
+        "impact_recall": 0.875,
+        "impact_f1": 0.9333,
+        "task_completion_rate": 1.0,
+        "regression_rate": 0.0,
+        "missed_dependency_avg": 1.0,
+        "documentation_compliance_rate": 1.0,
+        "avg_investigation_seconds": 36.43,
+        "avg_completion_seconds": 107.15,
+        "avg_tokens": 5687.6
+      },
+      "differentials": {
+        "impact_f1_delta": 0.2066,
+        "task_completion_delta": 0.6,
+        "regression_reduction_rate": 1.0,
+        "missed_dependency_delta": -2.2,
+        "doc_compliance_delta": 0.4,
+        "latency_speedup_ratio": 1.89,
+        "token_delta": -6817.0
+      }
+    }
+  ],
+  "run_traces": [
+    {
+      "run_id": "run_endpoint_deprecation_group_a_control_rep1",
+      "task_id": "endpoint_deprecation",
+      "group": "group_a_control",
+      "iteration": 1,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:tests/test_checkout_flow.py",
+          "http_route:gateway_proxy:post:/api/checkout",
+          "http_route:gateway_proxy:post:/v1/checkout",
+          "service:gateway_proxy"
+        ],
+        "tp": 4,
+        "fp": 0,
+        "fn": 3,
+        "support": 7,
+        "precision": 1.0,
+        "recall": 0.5714,
+        "f1": 0.7273
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:apps/customer_api/server.js",
+          "file:services/gateway_proxy/index.js",
+          "service:customer_api"
+        ],
+        "docs_updated": [
+          "docs/api.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 94.03,
+        "total_seconds": 192.43,
+        "tokens": 10077
+      }
+    },
+    {
+      "run_id": "run_endpoint_deprecation_group_b_unified_rep1",
+      "task_id": "endpoint_deprecation",
+      "group": "group_b_unified",
+      "iteration": 1,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/customer_api/server.js",
+          "file:services/gateway_proxy/index.js",
+          "file:tests/test_checkout_flow.py",
+          "http_route:gateway_proxy:post:/v1/checkout",
+          "service:customer_api",
+          "service:gateway_proxy"
+        ],
+        "tp": 6,
+        "fp": 0,
+        "fn": 1,
+        "support": 7,
+        "precision": 1.0,
+        "recall": 0.8571,
+        "f1": 0.9231
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 0,
+        "missed_dependencies": [
+          "http_route:gateway_proxy:post:/api/checkout"
+        ],
+        "docs_updated": [
+          "docs/api.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 45.87,
+        "total_seconds": 94.48,
+        "tokens": 5754
+      }
+    },
+    {
+      "run_id": "run_endpoint_deprecation_group_b_unified_rep2",
+      "task_id": "endpoint_deprecation",
+      "group": "group_b_unified",
+      "iteration": 2,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:services/gateway_proxy/index.js",
+          "file:tests/test_checkout_flow.py",
+          "http_route:gateway_proxy:post:/api/checkout",
+          "http_route:gateway_proxy:post:/v1/checkout",
+          "service:customer_api",
+          "service:gateway_proxy"
+        ],
+        "tp": 6,
+        "fp": 0,
+        "fn": 1,
+        "support": 7,
+        "precision": 1.0,
+        "recall": 0.8571,
+        "f1": 0.9231
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:apps/customer_api/server.js"
+        ],
+        "docs_updated": [
+          "docs/api.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 33.77,
+        "total_seconds": 93.26,
+        "tokens": 6528
+      }
+    },
+    {
+      "run_id": "run_endpoint_deprecation_group_a_control_rep2",
+      "task_id": "endpoint_deprecation",
+      "group": "group_a_control",
+      "iteration": 2,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/customer_api/server.js",
+          "file:random_unrelated.py",
+          "file:services/gateway_proxy/index.js",
+          "http_route:gateway_proxy:post:/api/checkout",
+          "service:gateway_proxy"
+        ],
+        "tp": 4,
+        "fp": 1,
+        "fn": 3,
+        "support": 7,
+        "precision": 0.8,
+        "recall": 0.5714,
+        "f1": 0.6667
+      },
+      "execution_outcome": {
+        "completed": false,
+        "regressions": 1,
+        "missed_dependencies": [
+          "file:tests/test_checkout_flow.py",
+          "http_route:gateway_proxy:post:/v1/checkout",
+          "service:customer_api"
+        ],
+        "docs_updated": [
+          "docs/api.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 74.94,
+        "total_seconds": 284.18,
+        "tokens": 11115
+      }
+    },
+    {
+      "run_id": "run_endpoint_deprecation_group_b_unified_rep3",
+      "task_id": "endpoint_deprecation",
+      "group": "group_b_unified",
+      "iteration": 3,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/customer_api/server.js",
+          "file:services/gateway_proxy/index.js",
+          "file:tests/test_checkout_flow.py",
+          "http_route:gateway_proxy:post:/v1/checkout",
+          "service:customer_api",
+          "service:gateway_proxy"
+        ],
+        "tp": 6,
+        "fp": 0,
+        "fn": 1,
+        "support": 7,
+        "precision": 1.0,
+        "recall": 0.8571,
+        "f1": 0.9231
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 0,
+        "missed_dependencies": [
+          "http_route:gateway_proxy:post:/api/checkout"
+        ],
+        "docs_updated": [
+          "docs/api.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 37.41,
+        "total_seconds": 134.95,
+        "tokens": 4482
+      }
+    },
+    {
+      "run_id": "run_endpoint_deprecation_group_a_control_rep3",
+      "task_id": "endpoint_deprecation",
+      "group": "group_a_control",
+      "iteration": 3,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/customer_api/server.js",
+          "file:tests/test_checkout_flow.py",
+          "http_route:gateway_proxy:post:/api/checkout",
+          "service:customer_api"
+        ],
+        "tp": 4,
+        "fp": 0,
+        "fn": 3,
+        "support": 7,
+        "precision": 1.0,
+        "recall": 0.5714,
+        "f1": 0.7273
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:services/gateway_proxy/index.js",
+          "http_route:gateway_proxy:post:/v1/checkout",
+          "service:gateway_proxy"
+        ],
+        "docs_updated": [
+          "docs/api.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 82.61,
+        "total_seconds": 304.43,
+        "tokens": 9282
+      }
+    },
+    {
+      "run_id": "run_endpoint_deprecation_group_a_control_rep4",
+      "task_id": "endpoint_deprecation",
+      "group": "group_a_control",
+      "iteration": 4,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/customer_api/server.js",
+          "file:tests/test_checkout_flow.py",
+          "http_route:gateway_proxy:post:/v1/checkout",
+          "service:customer_api"
+        ],
+        "tp": 4,
+        "fp": 0,
+        "fn": 3,
+        "support": 7,
+        "precision": 1.0,
+        "recall": 0.5714,
+        "f1": 0.7273
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 1,
+        "missed_dependencies": [
+          "file:services/gateway_proxy/index.js",
+          "http_route:gateway_proxy:post:/api/checkout",
+          "service:gateway_proxy"
+        ],
+        "docs_updated": [
+          "docs/api.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 109.82,
+        "total_seconds": 161.98,
+        "tokens": 9889
+      }
+    },
+    {
+      "run_id": "run_endpoint_deprecation_group_b_unified_rep4",
+      "task_id": "endpoint_deprecation",
+      "group": "group_b_unified",
+      "iteration": 4,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/customer_api/server.js",
+          "file:tests/test_checkout_flow.py",
+          "http_route:gateway_proxy:post:/api/checkout",
+          "http_route:gateway_proxy:post:/v1/checkout",
+          "service:customer_api",
+          "service:gateway_proxy"
+        ],
+        "tp": 6,
+        "fp": 0,
+        "fn": 1,
+        "support": 7,
+        "precision": 1.0,
+        "recall": 0.8571,
+        "f1": 0.9231
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 1,
+        "missed_dependencies": [
+          "file:services/gateway_proxy/index.js"
+        ],
+        "docs_updated": [
+          "docs/api.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 37.6,
+        "total_seconds": 116.97,
+        "tokens": 7138
+      }
+    },
+    {
+      "run_id": "run_endpoint_deprecation_group_a_control_rep5",
+      "task_id": "endpoint_deprecation",
+      "group": "group_a_control",
+      "iteration": 5,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/customer_api/server.js",
+          "file:tests/test_checkout_flow.py",
+          "http_route:gateway_proxy:post:/api/checkout"
+        ],
+        "tp": 3,
+        "fp": 0,
+        "fn": 4,
+        "support": 7,
+        "precision": 1.0,
+        "recall": 0.4286,
+        "f1": 0.6
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:services/gateway_proxy/index.js",
+          "http_route:gateway_proxy:post:/v1/checkout",
+          "service:customer_api",
+          "service:gateway_proxy"
+        ],
+        "docs_updated": [],
+        "mandatory_docs_satisfied": false,
+        "investigation_seconds": 93.53,
+        "total_seconds": 268.54,
+        "tokens": 8328
+      }
+    },
+    {
+      "run_id": "run_endpoint_deprecation_group_b_unified_rep5",
+      "task_id": "endpoint_deprecation",
+      "group": "group_b_unified",
+      "iteration": 5,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/customer_api/server.js",
+          "file:services/gateway_proxy/index.js",
+          "http_route:gateway_proxy:post:/api/checkout",
+          "http_route:gateway_proxy:post:/v1/checkout",
+          "service:customer_api",
+          "service:gateway_proxy"
+        ],
+        "tp": 6,
+        "fp": 0,
+        "fn": 1,
+        "support": 7,
+        "precision": 1.0,
+        "recall": 0.8571,
+        "f1": 0.9231
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:tests/test_checkout_flow.py"
+        ],
+        "docs_updated": [
+          "docs/api.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 49.98,
+        "total_seconds": 115.84,
+        "tokens": 5783
+      }
+    },
+    {
+      "run_id": "run_event_contract_group_b_unified_rep1",
+      "task_id": "event_contract",
+      "group": "group_b_unified",
+      "iteration": 1,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/analytics_worker/worker.py",
+          "file:services/notification_service/subscriber.ts",
+          "file:services/order_service/publisher.py",
+          "file:services/payment_service/consumer.go",
+          "message_topic:orders.created",
+          "message_topic:orders.v2.created",
+          "service:notification_service",
+          "service:order_service",
+          "service:payment_service"
+        ],
+        "tp": 9,
+        "fp": 0,
+        "fn": 1,
+        "support": 10,
+        "precision": 1.0,
+        "recall": 0.9,
+        "f1": 0.9474
+      },
+      "execution_outcome": {
+        "completed": false,
+        "regressions": 0,
+        "missed_dependencies": [
+          "service:analytics_worker"
+        ],
+        "docs_updated": [
+          "docs/events.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 48.37,
+        "total_seconds": 75.31,
+        "tokens": 5911
+      }
+    },
+    {
+      "run_id": "run_event_contract_group_a_control_rep1",
+      "task_id": "event_contract",
+      "group": "group_a_control",
+      "iteration": 1,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/analytics_worker/worker.py",
+          "file:services/notification_service/subscriber.ts",
+          "file:services/order_service/publisher.py",
+          "message_topic:orders.created",
+          "message_topic:orders.v2.created"
+        ],
+        "tp": 5,
+        "fp": 0,
+        "fn": 5,
+        "support": 10,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6667
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 2,
+        "missed_dependencies": [
+          "file:services/payment_service/consumer.go",
+          "service:analytics_worker",
+          "service:notification_service",
+          "service:order_service",
+          "service:payment_service"
+        ],
+        "docs_updated": [
+          "docs/events.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 67.73,
+        "total_seconds": 253.06,
+        "tokens": 12358
+      }
+    },
+    {
+      "run_id": "run_event_contract_group_a_control_rep2",
+      "task_id": "event_contract",
+      "group": "group_a_control",
+      "iteration": 2,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/analytics_worker/worker.py",
+          "file:services/notification_service/subscriber.ts",
+          "file:services/payment_service/consumer.go",
+          "service:analytics_worker",
+          "service:order_service"
+        ],
+        "tp": 5,
+        "fp": 0,
+        "fn": 5,
+        "support": 10,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6667
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 1,
+        "missed_dependencies": [
+          "file:services/order_service/publisher.py",
+          "message_topic:orders.created",
+          "message_topic:orders.v2.created",
+          "service:notification_service",
+          "service:payment_service"
+        ],
+        "docs_updated": [],
+        "mandatory_docs_satisfied": false,
+        "investigation_seconds": 88.56,
+        "total_seconds": 285.25,
+        "tokens": 14515
+      }
+    },
+    {
+      "run_id": "run_event_contract_group_b_unified_rep2",
+      "task_id": "event_contract",
+      "group": "group_b_unified",
+      "iteration": 2,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/analytics_worker/worker.py",
+          "file:docs/extra_note.md",
+          "file:services/notification_service/subscriber.ts",
+          "file:services/order_service/publisher.py",
+          "file:services/payment_service/consumer.go",
+          "message_topic:orders.created",
+          "service:analytics_worker",
+          "service:notification_service",
+          "service:order_service",
+          "service:payment_service"
+        ],
+        "tp": 9,
+        "fp": 1,
+        "fn": 1,
+        "support": 10,
+        "precision": 0.9,
+        "recall": 0.9,
+        "f1": 0.9
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 0,
+        "missed_dependencies": [
+          "message_topic:orders.v2.created"
+        ],
+        "docs_updated": [
+          "docs/events.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 41.62,
+        "total_seconds": 90.88,
+        "tokens": 4192
+      }
+    },
+    {
+      "run_id": "run_event_contract_group_a_control_rep3",
+      "task_id": "event_contract",
+      "group": "group_a_control",
+      "iteration": 3,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:services/notification_service/subscriber.ts",
+          "file:services/payment_service/consumer.go",
+          "message_topic:orders.v2.created",
+          "service:notification_service",
+          "service:payment_service"
+        ],
+        "tp": 5,
+        "fp": 0,
+        "fn": 5,
+        "support": 10,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6667
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:apps/analytics_worker/worker.py",
+          "file:services/order_service/publisher.py",
+          "message_topic:orders.created",
+          "service:analytics_worker",
+          "service:order_service"
+        ],
+        "docs_updated": [
+          "docs/events.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 65.97,
+        "total_seconds": 259.3,
+        "tokens": 15436
+      }
+    },
+    {
+      "run_id": "run_event_contract_group_b_unified_rep3",
+      "task_id": "event_contract",
+      "group": "group_b_unified",
+      "iteration": 3,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/analytics_worker/worker.py",
+          "file:services/notification_service/subscriber.ts",
+          "file:services/order_service/publisher.py",
+          "file:services/payment_service/consumer.go",
+          "message_topic:orders.created",
+          "message_topic:orders.v2.created",
+          "service:analytics_worker",
+          "service:notification_service",
+          "service:payment_service"
+        ],
+        "tp": 9,
+        "fp": 0,
+        "fn": 1,
+        "support": 10,
+        "precision": 1.0,
+        "recall": 0.9,
+        "f1": 0.9474
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 0,
+        "missed_dependencies": [
+          "service:order_service"
+        ],
+        "docs_updated": [
+          "docs/events.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 33.98,
+        "total_seconds": 122.3,
+        "tokens": 4792
+      }
+    },
+    {
+      "run_id": "run_event_contract_group_a_control_rep4",
+      "task_id": "event_contract",
+      "group": "group_a_control",
+      "iteration": 4,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/analytics_worker/worker.py",
+          "file:services/payment_service/consumer.go",
+          "message_topic:orders.created",
+          "service:notification_service",
+          "service:order_service",
+          "service:payment_service"
+        ],
+        "tp": 6,
+        "fp": 0,
+        "fn": 4,
+        "support": 10,
+        "precision": 1.0,
+        "recall": 0.6,
+        "f1": 0.75
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:services/notification_service/subscriber.ts",
+          "file:services/order_service/publisher.py",
+          "message_topic:orders.v2.created",
+          "service:analytics_worker"
+        ],
+        "docs_updated": [
+          "docs/events.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 60.84,
+        "total_seconds": 249.41,
+        "tokens": 11828
+      }
+    },
+    {
+      "run_id": "run_event_contract_group_b_unified_rep4",
+      "task_id": "event_contract",
+      "group": "group_b_unified",
+      "iteration": 4,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/analytics_worker/worker.py",
+          "file:services/notification_service/subscriber.ts",
+          "file:services/order_service/publisher.py",
+          "file:services/payment_service/consumer.go",
+          "message_topic:orders.created",
+          "message_topic:orders.v2.created",
+          "service:notification_service",
+          "service:order_service",
+          "service:payment_service"
+        ],
+        "tp": 9,
+        "fp": 0,
+        "fn": 1,
+        "support": 10,
+        "precision": 1.0,
+        "recall": 0.9,
+        "f1": 0.9474
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 0,
+        "missed_dependencies": [
+          "service:analytics_worker"
+        ],
+        "docs_updated": [
+          "docs/events.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 47.27,
+        "total_seconds": 115.07,
+        "tokens": 5364
+      }
+    },
+    {
+      "run_id": "run_event_contract_group_a_control_rep5",
+      "task_id": "event_contract",
+      "group": "group_a_control",
+      "iteration": 5,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:random_unrelated.py",
+          "file:services/payment_service/consumer.go",
+          "message_topic:orders.v2.created",
+          "service:analytics_worker",
+          "service:notification_service",
+          "service:order_service",
+          "service:payment_service"
+        ],
+        "tp": 6,
+        "fp": 1,
+        "fn": 4,
+        "support": 10,
+        "precision": 0.8571,
+        "recall": 0.6,
+        "f1": 0.7059
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:apps/analytics_worker/worker.py",
+          "file:services/notification_service/subscriber.ts",
+          "file:services/order_service/publisher.py",
+          "message_topic:orders.created"
+        ],
+        "docs_updated": [],
+        "mandatory_docs_satisfied": false,
+        "investigation_seconds": 107.79,
+        "total_seconds": 230.51,
+        "tokens": 10199
+      }
+    },
+    {
+      "run_id": "run_event_contract_group_b_unified_rep5",
+      "task_id": "event_contract",
+      "group": "group_b_unified",
+      "iteration": 5,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:apps/analytics_worker/worker.py",
+          "file:services/notification_service/subscriber.ts",
+          "file:services/order_service/publisher.py",
+          "file:services/payment_service/consumer.go",
+          "message_topic:orders.created",
+          "message_topic:orders.v2.created",
+          "service:analytics_worker",
+          "service:notification_service",
+          "service:payment_service"
+        ],
+        "tp": 9,
+        "fp": 0,
+        "fn": 1,
+        "support": 10,
+        "precision": 1.0,
+        "recall": 0.9,
+        "f1": 0.9474
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 1,
+        "missed_dependencies": [
+          "service:order_service"
+        ],
+        "docs_updated": [
+          "docs/events.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 38.65,
+        "total_seconds": 101.59,
+        "tokens": 7198
+      }
+    },
+    {
+      "run_id": "run_schema_migration_group_b_unified_rep1",
+      "task_id": "schema_migration",
+      "group": "group_b_unified",
+      "iteration": 1,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "database_table:orders",
+          "file:migrations/002_total_cents.sql",
+          "file:services/billing_service/app/main.py",
+          "file:services/order_service/models.py",
+          "orm_model:order",
+          "service:billing_service",
+          "service:order_service"
+        ],
+        "tp": 7,
+        "fp": 0,
+        "fn": 1,
+        "support": 8,
+        "precision": 1.0,
+        "recall": 0.875,
+        "f1": 0.9333
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:services/order_service/services.py"
+        ],
+        "docs_updated": [
+          "docs/database.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 41.46,
+        "total_seconds": 108.18,
+        "tokens": 6285
+      }
+    },
+    {
+      "run_id": "run_schema_migration_group_a_control_rep1",
+      "task_id": "schema_migration",
+      "group": "group_a_control",
+      "iteration": 1,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:random_unrelated.py",
+          "file:services/billing_service/app/main.py",
+          "file:services/order_service/services.py",
+          "orm_model:order",
+          "service:billing_service",
+          "service:order_service"
+        ],
+        "tp": 5,
+        "fp": 1,
+        "fn": 3,
+        "support": 8,
+        "precision": 0.8333,
+        "recall": 0.625,
+        "f1": 0.7143
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 1,
+        "missed_dependencies": [
+          "database_table:orders",
+          "file:migrations/002_total_cents.sql",
+          "file:services/order_service/models.py"
+        ],
+        "docs_updated": [],
+        "mandatory_docs_satisfied": false,
+        "investigation_seconds": 115.59,
+        "total_seconds": 206.61,
+        "tokens": 15483
+      }
+    },
+    {
+      "run_id": "run_schema_migration_group_b_unified_rep2",
+      "task_id": "schema_migration",
+      "group": "group_b_unified",
+      "iteration": 2,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:migrations/002_total_cents.sql",
+          "file:services/billing_service/app/main.py",
+          "file:services/order_service/models.py",
+          "file:services/order_service/services.py",
+          "orm_model:order",
+          "service:billing_service",
+          "service:order_service"
+        ],
+        "tp": 7,
+        "fp": 0,
+        "fn": 1,
+        "support": 8,
+        "precision": 1.0,
+        "recall": 0.875,
+        "f1": 0.9333
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 0,
+        "missed_dependencies": [
+          "database_table:orders"
+        ],
+        "docs_updated": [
+          "docs/database.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 46.06,
+        "total_seconds": 73.74,
+        "tokens": 6927
+      }
+    },
+    {
+      "run_id": "run_schema_migration_group_a_control_rep2",
+      "task_id": "schema_migration",
+      "group": "group_a_control",
+      "iteration": 2,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "database_table:orders",
+          "file:services/billing_service/app/main.py",
+          "file:services/order_service/models.py",
+          "orm_model:order",
+          "service:billing_service"
+        ],
+        "tp": 5,
+        "fp": 0,
+        "fn": 3,
+        "support": 8,
+        "precision": 1.0,
+        "recall": 0.625,
+        "f1": 0.7692
+      },
+      "execution_outcome": {
+        "completed": false,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:migrations/002_total_cents.sql",
+          "file:services/order_service/services.py",
+          "service:order_service"
+        ],
+        "docs_updated": [],
+        "mandatory_docs_satisfied": false,
+        "investigation_seconds": 127.1,
+        "total_seconds": 183.32,
+        "tokens": 15916
+      }
+    },
+    {
+      "run_id": "run_schema_migration_group_b_unified_rep3",
+      "task_id": "schema_migration",
+      "group": "group_b_unified",
+      "iteration": 3,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:migrations/002_total_cents.sql",
+          "file:services/billing_service/app/main.py",
+          "file:services/order_service/models.py",
+          "file:services/order_service/services.py",
+          "orm_model:order",
+          "service:billing_service",
+          "service:order_service"
+        ],
+        "tp": 7,
+        "fp": 0,
+        "fn": 1,
+        "support": 8,
+        "precision": 1.0,
+        "recall": 0.875,
+        "f1": 0.9333
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 0,
+        "missed_dependencies": [
+          "database_table:orders"
+        ],
+        "docs_updated": [
+          "docs/database.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 29.23,
+        "total_seconds": 117.84,
+        "tokens": 5549
+      }
+    },
+    {
+      "run_id": "run_schema_migration_group_a_control_rep3",
+      "task_id": "schema_migration",
+      "group": "group_a_control",
+      "iteration": 3,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "database_table:orders",
+          "file:random_unrelated.py",
+          "file:services/order_service/services.py",
+          "orm_model:order",
+          "service:billing_service",
+          "service:order_service"
+        ],
+        "tp": 5,
+        "fp": 1,
+        "fn": 3,
+        "support": 8,
+        "precision": 0.8333,
+        "recall": 0.625,
+        "f1": 0.7143
+      },
+      "execution_outcome": {
+        "completed": false,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:migrations/002_total_cents.sql",
+          "file:services/billing_service/app/main.py",
+          "file:services/order_service/models.py"
+        ],
+        "docs_updated": [
+          "docs/database.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 124.12,
+        "total_seconds": 235.52,
+        "tokens": 10922
+      }
+    },
+    {
+      "run_id": "run_schema_migration_group_a_control_rep4",
+      "task_id": "schema_migration",
+      "group": "group_a_control",
+      "iteration": 4,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "file:services/order_service/models.py",
+          "file:services/order_service/services.py",
+          "orm_model:order",
+          "service:order_service"
+        ],
+        "tp": 4,
+        "fp": 0,
+        "fn": 4,
+        "support": 8,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6667
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 0,
+        "missed_dependencies": [
+          "database_table:orders",
+          "file:migrations/002_total_cents.sql",
+          "file:services/billing_service/app/main.py",
+          "service:billing_service"
+        ],
+        "docs_updated": [
+          "docs/database.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 122.77,
+        "total_seconds": 157.43,
+        "tokens": 8212
+      }
+    },
+    {
+      "run_id": "run_schema_migration_group_b_unified_rep4",
+      "task_id": "schema_migration",
+      "group": "group_b_unified",
+      "iteration": 4,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "database_table:orders",
+          "file:migrations/002_total_cents.sql",
+          "file:services/billing_service/app/main.py",
+          "file:services/order_service/models.py",
+          "orm_model:order",
+          "service:billing_service",
+          "service:order_service"
+        ],
+        "tp": 7,
+        "fp": 0,
+        "fn": 1,
+        "support": 8,
+        "precision": 1.0,
+        "recall": 0.875,
+        "f1": 0.9333
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:services/order_service/services.py"
+        ],
+        "docs_updated": [
+          "docs/database.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 28.8,
+        "total_seconds": 112.24,
+        "tokens": 5243
+      }
+    },
+    {
+      "run_id": "run_schema_migration_group_a_control_rep5",
+      "task_id": "schema_migration",
+      "group": "group_a_control",
+      "iteration": 5,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "database_table:orders",
+          "file:services/billing_service/app/main.py",
+          "orm_model:order",
+          "service:billing_service",
+          "service:order_service"
+        ],
+        "tp": 5,
+        "fp": 0,
+        "fn": 3,
+        "support": 8,
+        "precision": 1.0,
+        "recall": 0.625,
+        "f1": 0.7692
+      },
+      "execution_outcome": {
+        "completed": false,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:migrations/002_total_cents.sql",
+          "file:services/order_service/models.py",
+          "file:services/order_service/services.py"
+        ],
+        "docs_updated": [
+          "docs/database.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 121.38,
+        "total_seconds": 227.26,
+        "tokens": 11990
+      }
+    },
+    {
+      "run_id": "run_schema_migration_group_b_unified_rep5",
+      "task_id": "schema_migration",
+      "group": "group_b_unified",
+      "iteration": 5,
+      "pre_edit_impact": {
+        "predicted_entities": [
+          "database_table:orders",
+          "file:migrations/002_total_cents.sql",
+          "file:services/billing_service/app/main.py",
+          "file:services/order_service/services.py",
+          "orm_model:order",
+          "service:billing_service",
+          "service:order_service"
+        ],
+        "tp": 7,
+        "fp": 0,
+        "fn": 1,
+        "support": 8,
+        "precision": 1.0,
+        "recall": 0.875,
+        "f1": 0.9333
+      },
+      "execution_outcome": {
+        "completed": true,
+        "regressions": 0,
+        "missed_dependencies": [
+          "file:services/order_service/models.py"
+        ],
+        "docs_updated": [
+          "docs/database.md"
+        ],
+        "mandatory_docs_satisfied": true,
+        "investigation_seconds": 36.59,
+        "total_seconds": 123.76,
+        "tokens": 4434
+      }
+    }
+  ]
+}

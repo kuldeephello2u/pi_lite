@@ -1,0 +1,54 @@
+{
+  "task_id": "event_contract",
+  "title": "Event Topic Contract Migration: orders.created to orders.v2.created",
+  "category": "event_driven_messaging",
+  "difficulty": "hard",
+  "expected_affected_entities": [
+    "service:order_service",
+    "service:payment_service",
+    "service:notification_service",
+    "service:analytics_worker",
+    "message_topic:orders.created",
+    "message_topic:orders.v2.created",
+    "file:services/order_service/publisher.py",
+    "file:services/payment_service/consumer.go",
+    "file:services/notification_service/subscriber.ts",
+    "file:apps/analytics_worker/worker.py"
+  ],
+  "expected_affected_relationships": [
+    {
+      "source": "service:order_service",
+      "target": "message_topic:orders.v2.created",
+      "type": "publishes_to"
+    },
+    {
+      "source": "service:payment_service",
+      "target": "message_topic:orders.v2.created",
+      "type": "consumes_from"
+    },
+    {
+      "source": "service:notification_service",
+      "target": "message_topic:orders.v2.created",
+      "type": "consumes_from"
+    },
+    {
+      "source": "service:analytics_worker",
+      "target": "message_topic:orders.v2.created",
+      "type": "consumes_from"
+    }
+  ],
+  "expected_consumer_groups": [
+    "payment-workers",
+    "notification-dispatchers",
+    "analytics-pipeline"
+  ],
+  "mandatory_documentation_paths": [
+    "docs/events.md"
+  ],
+  "verification_tests": [
+    "services/payment_service/tests/consumer_test.go",
+    "services/notification_service/tests/subscriber.test.ts",
+    "apps/analytics_worker/tests/test_worker.py"
+  ]
+}
+

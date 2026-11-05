@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PiLiteAgentWorkflowEvaluationReport",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "evaluation_type",
+    "timestamp",
+    "experiment_summary",
+    "task_results",
+    "run_traces"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": ["1.0"]
+    },
+    "evaluation_type": {
+      "type": "string",
+      "enum": ["agent_workflow_evaluation"]
+    },
+    "timestamp": {
+      "type": "string"
+    },
+    "experiment_summary": {
+      "type": "object",
+      "required": [
+        "total_runs",
+        "tasks_evaluated",
+        "groups",
+        "runs_per_task_per_group"
+      ],
+      "properties": {
+        "total_runs": { "type": "integer", "minimum": 1 },
+        "tasks_evaluated": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "groups": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "runs_per_task_per_group": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "task_results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "task_title",
+          "group_a_metrics",
+          "group_b_metrics",
+          "differentials"
+        ],
+        "properties": {
+          "task_id": { "type": "string" },
+          "task_title": { "type": "string" },
+          "group_a_metrics": { "$ref": "#/$defs/group_metrics" },
+          "group_b_metrics": { "$ref": "#/$defs/group_metrics" },
+          "differentials": {
+            "type": "object",
+            "required": [
+              "impact_f1_delta",
+              "task_completion_delta",
+              "regression_reduction_rate",
+              "missed_dependency_delta",
+              "doc_compliance_delta"
+            ],
+            "properties": {
+              "impact_f1_delta": { "type": ["number", "null"] },
+              "task_completion_delta": { "type": "number" },
+              "regression_reduction_rate": { "type": "number" },
+              "missed_dependency_delta": { "type": "number" },
+              "doc_compliance_delta": { "type": "number" },
+              "latency_speedup_ratio": { "type": ["number", "null"] },
+              "token_delta": { "type": ["number", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "run_traces": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "task_id",
+          "group",
+          "iteration",
+          "pre_edit_impact",
+          "execution_outcome"
+        ],
+        "properties": {
+          "run_id": { "type": "string" },
+          "task_id": { "type": "string" },
+          "group": { "type": "string", "enum": ["group_a_control", "group_b_unified"] },
+          "iteration": { "type": "integer" },
+          "pre_edit_impact": {
+            "type": "object",
+            "required": ["predicted_entities", "tp", "fp", "fn", "precision", "recall", "f1"],
+            "properties": {
+              "predicted_entities": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "tp": { "type": "integer" },
+              "fp": { "type": "integer" },
+              "fn": { "type": "integer" },
+              "support": { "type": "integer" },
+              "precision": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+              "recall": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+              "f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
+            }
+          },
+          "execution_outcome": {
+            "type": "object",
+            "required": [
+              "completed",
+              "regressions",
+              "missed_dependencies",
+              "docs_updated",
+              "mandatory_docs_satisfied",
+              "investigation_seconds",
+              "total_seconds",
+              "tokens"
+            ],
+            "properties": {
+              "completed": { "type": "boolean" },
+              "regressions": { "type": "integer" },
+              "missed_dependencies": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "docs_updated": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "mandatory_docs_satisfied": { "type": "boolean" },
+              "investigation_seconds": { "type": "number" },
+              "total_seconds": { "type": "number" },
+              "tokens": { "type": "integer" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "group_metrics": {
+      "type": "object",
+      "required": [
+        "impact_f1",
+        "task_completion_rate",
+        "regression_rate",
+        "missed_dependency_avg",
+        "documentation_compliance_rate",
+        "avg_investigation_seconds",
+        "avg_completion_seconds",
+        "avg_tokens"
+      ],
+      "properties": {
+        "impact_precision": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "impact_recall": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "impact_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "task_completion_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "regression_rate": { "type": "number", "minimum": 0 },
+        "missed_dependency_avg": { "type": "number", "minimum": 0 },
+        "documentation_compliance_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "avg_investigation_seconds": { "type": "number" },
+        "avg_completion_seconds": { "type": "number" },
+        "avg_tokens": { "type": "number" }
+      }
+    }
+  }
+}
+
