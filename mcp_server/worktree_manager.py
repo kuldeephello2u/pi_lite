@@ -321,15 +321,27 @@ def safe_remove_worktree(
     if route.db_path:
         candidate_db_paths.append(Path(route.db_path))
 
-    for db_path in candidate_db_paths:
-        lock_file = get_generation_lock_path(db_path)
-        if lock_file.exists():
-            fd = None
+    seen_paths = set()
+    unique_candidates: List[Path] = []
+    for p in candidate_db_paths:
+        norm = os.path.normpath(str(p))
+        if norm not in seen_paths:
+            seen_paths.add(norm)
+            unique_candidates.append(Path(norm))
+
+    acquired_locks: List[tuple[int, Path]] = []
+    try:
+        # Open/create stable lock files and acquire non-blocking EXCLUSIVE locks
+        for db_path in unique_candidates:
+            lock_file = get_generation_lock_path(db_path)
+            lock_file.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(lock_file), os.O_CREAT | os.O_RDWR)
             try:
-                fd = os.open(str(lock_file), os.O_RDWR)
-                # Attempt non-blocking EXCLUSIVE lock: fails with BlockingIOError if any process holds LOCK_SH or LOCK_EX
+                # Fails with BlockingIOError if any process holds LOCK_SH (reader lease) or LOCK_EX
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired_locks.append((fd, lock_file))
             except (OSError, BlockingIOError):
+                os.close(fd)
                 return WorktreeCleanupResult(
                     success=False,
                     disposition=CleanupDisposition.REFUSED_ACTIVE_LEASE,
@@ -337,50 +349,54 @@ def safe_remove_worktree(
                     branch_name=ident.branch,
                     reason=f"Active reader lease or lock held on generation lockfile: {lock_file}",
                 )
-            finally:
-                if fd is not None:
-                    try:
-                        fcntl.flock(fd, fcntl.LOCK_UN)
-                        os.close(fd)
-                    except OSError:
-                        pass
 
-    # Safe removal (Never use --force!)
-    proc_rm = subprocess.run(
-        ["git", "-C", str(canonical_root), "worktree", "remove", wt_str],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    if proc_rm.returncode != 0:
-        return WorktreeCleanupResult(
-            success=False,
-            disposition=CleanupDisposition.ERROR,
-            worktree_path=wt_str,
-            branch_name=ident.branch,
-            error=f"git worktree remove failed: {proc_rm.stderr.strip()}",
-        )
-
-    # Prune worktree metadata in .git
-    subprocess.run(["git", "-C", str(canonical_root), "worktree", "prune"], check=False)
-
-    # Delete branch if requested and fully merged (-d only, never -D!)
-    branch_deleted = False
-    if delete_branch and ident.branch:
-        proc_del = subprocess.run(
-            ["git", "-C", str(canonical_root), "branch", "-d", ident.branch],
+        # Safe removal (Never use --force!) held strictly under the exclusive locks above
+        proc_rm = subprocess.run(
+            ["git", "-C", str(canonical_root), "worktree", "remove", wt_str],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
         )
-        branch_deleted = (proc_del.returncode == 0)
+        if proc_rm.returncode != 0:
+            return WorktreeCleanupResult(
+                success=False,
+                disposition=CleanupDisposition.ERROR,
+                worktree_path=wt_str,
+                branch_name=ident.branch,
+                error=f"git worktree remove failed: {proc_rm.stderr.strip()}",
+            )
 
-    clear_resolver_cache()
+        # Prune worktree metadata in .git
+        subprocess.run(["git", "-C", str(canonical_root), "worktree", "prune"], check=False)
 
-    return WorktreeCleanupResult(
-        success=True,
-        disposition=CleanupDisposition.REMOVED,
-        worktree_path=wt_str,
-        branch_name=ident.branch,
-        reason=f"Worktree removed cleanly; branch {'deleted' if branch_deleted else 'retained'}",
-    )
+        # Delete branch if requested and fully merged (-d only, never -D!)
+        branch_deleted = False
+        if delete_branch and ident.branch:
+            proc_del = subprocess.run(
+                ["git", "-C", str(canonical_root), "branch", "-d", ident.branch],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            branch_deleted = (proc_del.returncode == 0)
+
+        clear_resolver_cache()
+
+        return WorktreeCleanupResult(
+            success=True,
+            disposition=CleanupDisposition.REMOVED,
+            worktree_path=wt_str,
+            branch_name=ident.branch,
+            reason=f"Worktree removed cleanly; branch {'deleted' if branch_deleted else 'retained'}",
+        )
+    finally:
+        # Release all exclusive locks and close descriptors only AFTER worktree removal completes
+        for fd, lock_file in acquired_locks:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
