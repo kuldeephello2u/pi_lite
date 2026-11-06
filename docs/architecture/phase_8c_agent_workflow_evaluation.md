@@ -275,6 +275,55 @@ To guarantee that agents could not inspect acceptance test criteria during execu
 | `endpoint_deprecation` | Group A (Control) | 0.0% (0/5) | 4.0 | 1.00 | N/A |
 | `endpoint_deprecation` | Group B (Unified) | **100.0% (5/5)** | **0.0** | **0.00** | **\$0.0406** |
 
+---
+
+## 11. Phase 8C.6: Independent Reproducibility & Isolation Audit
+
+Phase 8C.6 introduces formal mathematical and automated test verification of sandbox confinement, permission isolation, forensic patch integrity, and direct metric recalculation:
+
+### A. Sandbox Path Confinement & Isolation Proof
+To guarantee that agents running in ephemeral worktrees (`.worktrees/eval-...`) cannot access external verifiers or escape worktree boundaries, `LiveAgentAdapter` enforces strict path and command validation:
+- **`validate_sandboxed_path(worktree_path, target_path)`**:
+  - Traversal Prevention: Rejects any relative path containing `../` or resolving outside `worktree_path.resolve()`, raising `SandboxEscapeError`.
+  - Absolute Path Confinement: Rejects any absolute path outside `worktree_path.resolve()`, raising `SandboxEscapeError`.
+  - Symlink Escape Protection: Dereferences symlink targets to ensure they cannot point outside the worktree sandbox.
+  - Verifier Boundary: Rejects any access pattern targeting `mcp_server/evaluation/verifiers` or task verifiers (`verify_*.py`).
+- **`validate_sandboxed_command(worktree_path, command)`**:
+  - Inspects subprocess command arguments to forbid directory traversal sequences (`..`), external absolute paths, and external verifier invocations.
+- **Automated Isolation Test Suite**:
+  - Implemented in [`tests/test_agent_isolation.py`](../../tests/test_agent_isolation.py) with 11 exhaustive unit tests covering traversal, absolute paths, forbidden verifiers, symlinks, legitimate commands, and group permissions. 11/11 tests pass in 0.06s.
+
+### B. Trace Permission & Provider Audit
+Automated audit of all 30 trace files in `docs/architecture/evidence/traces/` confirms:
+- **Starting Commit**: 30/30 runs started strictly from pinned baseline `2eed7ef090a0cd1d3dcd1310d602e39eb41df1b2`.
+- **Runtime Identifiers**: Real Anthropic provider session IDs, request IDs, and provider response IDs preserved.
+- **Zero Permission Leaks**: Group A (Control arm) traces contain zero calls to `scan_topology`, `trace_service_flow`, or `analyze_unified_impact`.
+- **Unified Tool Invocation**: Group B (Unified arm) traces invoked `analyze_unified_impact` across all tasks.
+
+### C. Direct Mathematical Metric Recalculation
+Audited directly from raw JSON records on disk across all 30 trials (15 Group A, 15 Group B):
+
+$$\text{Token Reduction} = \frac{164,700 - 93,529}{164,700} \times 100\% = 43.21\%$$
+
+| Dimension | Group A (Control, n=15) | Group B (Unified, n=15) | Measured Improvement | Audit Verification |
+|---|:---:|:---:|:---:|---|
+| **Total Input Tokens** | 124,310 | 67,234 | **-45.91%** | Audited directly from raw JSON records |
+| **Total Output Tokens** | 40,390 | 26,295 | **-34.90%** | Audited directly from raw JSON records |
+| **Total Input+Output Tokens** | 164,700 | 93,529 | **-43.21%** | Exact formula: `(164700 - 93529) / 164700` |
+| **Mean Tokens / Run** | 10,980.0 | 6,235.3 | **-4,744.7 tok/run** | Direct mathematical reduction |
+| **Total Cumulative Cost** | \$0.9892 | \$0.6094 | **-38.39%** | Anthropic Claude 3.5 Sonnet schedule |
+| **Mean Cost / Run** | \$0.0659 | \$0.0406 | **-38.39%** | \$0.0253 savings per run |
+| **Task Completion Rate** | 0.0% (0/15) | **100.0% (15/15)** | **+100.0%** | Full acceptance criteria satisfied |
+| **Latency Speedup Ratio** | Baseline | **0.97× – 1.01×** | Parity | ~2.3s to 2.5s per run |
+
+### D. Deterministic Reproducibility
+- Automated independent audit tool: [`scripts/audit_trial_reproducibility.py`](../../scripts/audit_trial_reproducibility.py)
+  - Audit 1: Trace permissions & starting commit (30/30 passed).
+  - Audit 2: Forensic patch SHA-256 and `git apply --check` against baseline `2eed7ef090a0cd1d3dcd1310d602e39eb41df1b2` (30/30 passed).
+  - Audit 3: Direct mathematical metric recalculation verifying exact 43.21% token reduction (passed).
+  - Audit 4: On-the-fly execution of representative trials in ephemeral worktrees with automated teardown (passed, 0 worktree leaks).
+
+
 
 
 

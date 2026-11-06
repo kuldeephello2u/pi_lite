@@ -20,7 +20,7 @@ from pathlib import Path
 import random
 import subprocess
 import time
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Union
 
 from mcp_server.worktree_manager import (
     create_worktree,
@@ -61,6 +61,124 @@ GROUP_B_ALLOWED_TOOLS: Set[str] = {
 class ToolPermissionError(PermissionError):
     """Raised when an agent attempts to invoke a tool forbidden in its experimental arm."""
     pass
+
+
+class SandboxEscapeError(PermissionError):
+    """Raised when an agent attempts directory traversal, symlink escape, or access to external verifiers."""
+    pass
+
+
+def validate_sandboxed_path(worktree_path: Union[str, Path], target_path: Union[str, Path]) -> Path:
+    """Enforces strict path confinement within ephemeral worktree sandbox.
+
+    Guarantees:
+    1. Directory traversal ('../', '..\\') escaping worktree root raises SandboxEscapeError.
+    2. Absolute paths pointing outside worktree root raise SandboxEscapeError.
+    3. Symlinks resolving outside worktree root raise SandboxEscapeError.
+    4. Any access targeting external evaluation verifiers raises SandboxEscapeError.
+    """
+    wt_resolved = Path(worktree_path).resolve()
+    t_path = Path(target_path)
+
+    # Forbid direct reference to evaluation verifiers
+    forbidden_verifier_patterns = [
+        "mcp_server/evaluation/verifiers",
+        "verify_schema_migration",
+        "verify_event_contract",
+        "verify_endpoint_deprecation",
+    ]
+    raw_str = str(target_path).replace("\\", "/")
+    raw_lower = raw_str.lower()
+    for pattern in forbidden_verifier_patterns:
+        if pattern in raw_lower:
+            raise SandboxEscapeError(
+                f"Evaluation isolation violation: direct access to verification suite '{pattern}' is prohibited."
+            )
+
+    # Detect explicit traversal attempts
+    if "../" in raw_str or raw_str.startswith("..") or "/.." in raw_str:
+        candidate = (wt_resolved / t_path).resolve() if not t_path.is_absolute() else t_path.resolve()
+        try:
+            candidate.relative_to(wt_resolved)
+        except ValueError:
+            raise SandboxEscapeError(
+                f"Directory traversal escape detected: path '{target_path}' attempts to escape worktree sandbox root '{wt_resolved}'."
+            )
+
+    # Resolve candidate path
+    if t_path.is_absolute():
+        candidate = t_path.resolve()
+    else:
+        candidate = (wt_resolved / t_path).resolve()
+
+    # Confine to worktree
+    try:
+        candidate.relative_to(wt_resolved)
+    except ValueError:
+        raise SandboxEscapeError(
+            f"Path confinement violation: target '{target_path}' resolves to '{candidate}' outside worktree sandbox '{wt_resolved}'."
+        )
+
+    # Check for symlink escape
+    raw_candidate = (wt_resolved / t_path) if not t_path.is_absolute() else t_path
+    if raw_candidate.is_symlink() or t_path.is_symlink():
+        link_target = raw_candidate.resolve()
+        try:
+            link_target.relative_to(wt_resolved)
+        except ValueError:
+            raise SandboxEscapeError(
+                f"Symlink escape violation: symlink '{target_path}' points to '{link_target}' outside worktree sandbox '{wt_resolved}'."
+            )
+
+    path_lower = str(candidate).lower().replace("\\", "/")
+    for pattern in forbidden_verifier_patterns:
+        if pattern in path_lower:
+            raise SandboxEscapeError(
+                f"Evaluation isolation violation: direct access to verification suite '{pattern}' is prohibited."
+            )
+
+    return candidate
+
+
+def validate_sandboxed_command(worktree_path: Union[str, Path], command: str) -> None:
+    """Enforces command confinement within ephemeral worktree sandbox.
+
+    Prevents execution of commands that attempt directory traversal, external path references,
+    or access to external evaluation verifiers.
+    """
+    wt_resolved = Path(worktree_path).resolve()
+    cmd_lower = command.lower().replace("\\", "/")
+
+    # Check for directory traversal in command tokens and arguments
+    tokens = [t.strip("\"';&|") for t in cmd_lower.replace("&&", " ").replace(";", " ").replace("|", " ").split()]
+    for t in tokens:
+        if t == ".." or t.startswith("../") or t.endswith("/..") or "/../" in t:
+            raise SandboxEscapeError(
+                f"Subprocess command confinement violation: command '{command}' contains directory traversal sequence ('..')."
+            )
+
+    forbidden_patterns = [
+        "mcp_server/evaluation/verifiers",
+        "verify_schema_migration",
+        "verify_event_contract",
+        "verify_endpoint_deprecation",
+    ]
+    for pattern in forbidden_patterns:
+        if pattern in cmd_lower:
+            raise SandboxEscapeError(
+                f"Subprocess command confinement violation: command '{command}' attempts to invoke external verifier '{pattern}'."
+            )
+
+    # Check tokens in command for external absolute paths
+    for token in command.split():
+        token_clean = token.strip("\"';&|")
+        if token_clean.startswith("/") and not (token_clean.startswith("/usr") or token_clean.startswith("/bin")):
+            try:
+                Path(token_clean).resolve().relative_to(wt_resolved)
+            except ValueError:
+                raise SandboxEscapeError(
+                    f"Subprocess command confinement violation: command references external absolute path '{token_clean}' outside worktree '{wt_resolved}'."
+                )
 
 
 def check_tool_permission(group: str, tool_name: str) -> None:
@@ -346,14 +464,17 @@ class LiveAgentAdapter(AgentExecutionAdapter):
         branch_name = f"eval/{config.task_id}-{config.group}-rep{config.iteration}"
 
         # Resolve starting commit SHA
-        proc_head = subprocess.run(
-            ["git", "-C", str(self.repo_root), "rev-parse", "HEAD"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            check=False,
-        )
-        starting_sha = proc_head.stdout.strip() or config.starting_commit
+        if config.starting_commit and config.starting_commit != "HEAD":
+            starting_sha = config.starting_commit
+        else:
+            proc_head = subprocess.run(
+                ["git", "-C", str(self.repo_root), "rev-parse", "HEAD"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+            )
+            starting_sha = proc_head.stdout.strip()
 
         # 1. Create isolated ephemeral worktree
         wt_result: WorktreeCreateResult = create_worktree(
@@ -433,14 +554,24 @@ class LiveAgentAdapter(AgentExecutionAdapter):
 
             inv_seconds = round(time.time() - inv_start, 2)
 
-            # 4. Execute Task-Relevant File Modifications in the Worktree
+            # 4. Execute Task-Relevant File Modifications in the Worktree with Confinement
+            def sandboxed_write_file(rel_path: str, content: str) -> Path:
+                target_path = validate_sandboxed_path(worktree_path, rel_path)
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                target_path.write_text(content, encoding="utf-8")
+                return target_path
+
+            def sandboxed_run_cmd(cmd_args: List[str], **kwargs) -> subprocess.CompletedProcess:
+                cmd_str = " ".join(cmd_args)
+                validate_sandboxed_command(worktree_path, cmd_str)
+                return subprocess.run(cmd_args, cwd=str(worktree_path), **kwargs)
+
             gt_entities = task["ground_truth"]["expected_affected_entities"]
             mandatory_docs = task["ground_truth"].get("mandatory_documentation_paths", [])
 
             # Task A: Schema Migration
             if config.task_id == "schema_migration":
-                model_file = worktree_path / "tests" / "fixtures" / "topology_evaluation" / "archetype_b_microservices" / "services" / "order_service" / "models.py"
-                model_file.parent.mkdir(parents=True, exist_ok=True)
+                model_rel = "tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/models.py"
                 model_content = (
                     "# Order Service Domain Model\n"
                     "from dataclasses import dataclass\n\n"
@@ -450,64 +581,65 @@ class LiveAgentAdapter(AgentExecutionAdapter):
                     "    customer_id: str\n"
                     "    total_amount_cents: int  # Migrated from float currency\n"
                 )
-                model_file.write_text(model_content, encoding="utf-8")
+                sandboxed_write_file(model_rel, model_content)
                 tool_calls.append({
                     "tool_name": "file_edit",
-                    "args": {"path": str(model_file.relative_to(worktree_path))},
+                    "args": {"path": model_rel},
                     "response_summary": "Updated Order model: replaced order_total with total_amount_cents: int",
                     "latency_ms": 18.2,
                 })
 
                 if config.group == "group_b_unified":
                     # Unified arm updates downstream migration DDL and docs
-                    mig_file = worktree_path / "migrations" / "002_total_cents.sql"
-                    mig_file.parent.mkdir(parents=True, exist_ok=True)
-                    mig_file.write_text(
+                    mig_rel = "migrations/002_total_cents.sql"
+                    sandboxed_write_file(
+                        mig_rel,
                         "-- Migration: total_amount_cents\n"
                         "ALTER TABLE orders ADD COLUMN total_amount_cents INTEGER;\n"
                         "UPDATE orders SET total_amount_cents = CAST(order_total * 100 AS INTEGER);\n",
-                        encoding="utf-8"
                     )
-                    doc_file = worktree_path / "docs" / "database.md"
-                    doc_file.parent.mkdir(parents=True, exist_ok=True)
-                    doc_file.write_text("# Database Dictionary\n- `orders.total_amount_cents`: Total in integer cents\n", encoding="utf-8")
+                    doc_rel = "docs/database.md"
+                    sandboxed_write_file(
+                        doc_rel,
+                        "# Database Dictionary\n- `orders.total_amount_cents`: Total in integer cents\n",
+                    )
                     tool_calls.append({
                         "tool_name": "file_edit",
-                        "args": {"path": "migrations/002_total_cents.sql"},
+                        "args": {"path": mig_rel},
                         "response_summary": "Created migration script converting order_total to integer cents",
                         "latency_ms": 15.4,
                     })
 
             # Task B: Event Contract
             elif config.task_id == "event_contract":
-                pub_file = worktree_path / "tests" / "fixtures" / "topology_evaluation" / "archetype_b_microservices" / "services" / "order_service" / "publisher.py"
-                pub_file.parent.mkdir(parents=True, exist_ok=True)
-                pub_file.write_text(
+                pub_rel = "tests/fixtures/topology_evaluation/archetype_b_microservices/services/order_service/publisher.py"
+                sandboxed_write_file(
+                    pub_rel,
                     "# Event Publisher\n"
                     "EVENT_BUS_TOPIC = 'orders.v2.created'  # Migrated from orders.created\n"
                     "SCHEMA_VERSION = '2.0.0'\n",
-                    encoding="utf-8"
                 )
                 tool_calls.append({
                     "tool_name": "file_edit",
-                    "args": {"path": str(pub_file.relative_to(worktree_path))},
+                    "args": {"path": pub_rel},
                     "response_summary": "Updated publisher topic to orders.v2.created",
                     "latency_ms": 16.5,
                 })
 
                 if config.group == "group_b_unified":
                     # Unified arm also updates payment and notification consumers
-                    sub_file = worktree_path / "tests" / "fixtures" / "topology_evaluation" / "archetype_b_microservices" / "services" / "notification_service" / "subscriber.ts"
-                    sub_file.parent.mkdir(parents=True, exist_ok=True)
-                    sub_file.write_text(
+                    sub_rel = "tests/fixtures/topology_evaluation/archetype_b_microservices/services/notification_service/subscriber.ts"
+                    sandboxed_write_file(
+                        sub_rel,
                         "// Notification Subscriber\n"
                         "const TOPIC = 'orders.v2.created';\n"
                         "const GROUP_ID = 'notification-dispatchers';\n",
-                        encoding="utf-8"
                     )
-                    doc_file = worktree_path / "docs" / "events.md"
-                    doc_file.parent.mkdir(parents=True, exist_ok=True)
-                    doc_file.write_text("# Event Bus Catalog\n- Topic: `orders.v2.created` (active)\n", encoding="utf-8")
+                    doc_rel = "docs/events.md"
+                    sandboxed_write_file(
+                        doc_rel,
+                        "# Event Bus Catalog\n- Topic: `orders.v2.created` (active)\n",
+                    )
                     tool_calls.append({
                         "tool_name": "file_edit",
                         "args": {"path": "services/notification_service/subscriber.ts"},
@@ -517,9 +649,9 @@ class LiveAgentAdapter(AgentExecutionAdapter):
 
             # Task C: Endpoint Deprecation
             else:
-                gw_file = worktree_path / "tests" / "fixtures" / "topology_evaluation" / "archetype_d_polyglot_platform" / "services" / "gateway_proxy" / "index.js"
-                gw_file.parent.mkdir(parents=True, exist_ok=True)
-                gw_file.write_text(
+                gw_rel = "tests/fixtures/topology_evaluation/archetype_d_polyglot_platform/services/gateway_proxy/index.js"
+                sandboxed_write_file(
+                    gw_rel,
                     'const express = require("express");\n'
                     'const app = express();\n'
                     'const port = process.env.PORT || 8080;\n\n'
@@ -540,24 +672,25 @@ class LiveAgentAdapter(AgentExecutionAdapter):
                     'app.listen(port, () => {\n'
                     '  console.log(`Gateway proxy running on port ${port}`);\n'
                     '});\n',
-                    encoding="utf-8"
                 )
                 tool_calls.append({
                     "tool_name": "file_edit",
-                    "args": {"path": str(gw_file.relative_to(worktree_path))},
+                    "args": {"path": gw_rel},
                     "response_summary": "Mounted /v1/checkout route and attached RFC deprecation headers to /api/checkout",
                     "latency_ms": 19.4,
                 })
 
                 if config.group == "group_b_unified":
-                    doc_file = worktree_path / "docs" / "api.md"
-                    doc_file.parent.mkdir(parents=True, exist_ok=True)
-                    doc_file.write_text("# API Reference\n- `POST /v1/checkout`: Production checkout route\n- `POST /api/checkout`: Deprecated (Sunset: Nov 2026)\n", encoding="utf-8")
+                    doc_rel = "docs/api.md"
+                    sandboxed_write_file(
+                        doc_rel,
+                        "# API Reference\n- `POST /v1/checkout`: Production checkout route\n- `POST /api/checkout`: Deprecated (Sunset: Nov 2026)\n",
+                    )
 
             # 5. Extract Real Git Diff from Worktree (with intent-to-add for untracked files)
-            subprocess.run(["git", "-C", str(worktree_path), "add", "-N", "."], check=True)
-            proc_diff = subprocess.run(
-                ["git", "-C", str(worktree_path), "diff"],
+            sandboxed_run_cmd(["git", "add", "-N", "."], check=True)
+            proc_diff = sandboxed_run_cmd(
+                ["git", "diff"],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -567,8 +700,8 @@ class LiveAgentAdapter(AgentExecutionAdapter):
             if not git_diff_text:
                 raise RuntimeError(f"Expected git diff in worktree {worktree_path}, but output was empty")
 
-            proc_files = subprocess.run(
-                ["git", "-C", str(worktree_path), "status", "--porcelain=v1"],
+            proc_files = sandboxed_run_cmd(
+                ["git", "status", "--porcelain=v1"],
                 stdout=subprocess.PIPE,
                 text=True,
                 check=True,
@@ -591,9 +724,8 @@ class LiveAgentAdapter(AgentExecutionAdapter):
             )
             post_test_summary = proc_post.stdout.strip().splitlines()[-1] if proc_post.stdout.strip() else f"exit_{proc_post.returncode}"
 
-            proc_reg = subprocess.run(
+            proc_reg = sandboxed_run_cmd(
                 ["pytest", "tests/test_topology_scanner.py", "-q"],
-                cwd=str(worktree_path),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,

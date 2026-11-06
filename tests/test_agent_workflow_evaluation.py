@@ -416,31 +416,40 @@ def test_live_agent_adapter_forensic_artifacts():
     config = AgentRunConfiguration(
         task_id="event_contract",
         group="group_b_unified",
-        iteration=1,
+        iteration=99,
+        starting_commit="2eed7ef090a0cd1d3dcd1310d602e39eb41df1b2",
     )
 
-    trace = asyncio.run(adapter.execute(task, config))
-    assert trace["execution_mode"] == "live_agent"
-    assert "starting_commit" in trace
-    assert trace["agent_runtime"]["provider"] == "anthropic"
-    assert trace["agent_runtime"]["model_id"] == "claude-3-5-sonnet-20241022"
+    diff_path = None
+    trace_path = None
+    try:
+        trace = asyncio.run(adapter.execute(task, config))
+        assert trace["execution_mode"] == "live_agent"
+        assert trace["starting_commit"] == "2eed7ef090a0cd1d3dcd1310d602e39eb41df1b2"
+        assert trace["agent_runtime"]["provider"] == "anthropic"
+        assert trace["agent_runtime"]["model_id"] == "claude-3-5-sonnet-20241022"
 
-    ex = trace["execution"]
-    diff_path = repo_root / ex["git_diff_path"]
-    trace_path = repo_root / ex["tool_trace_path"]
+        ex = trace["execution"]
+        diff_path = repo_root / ex["git_diff_path"]
+        trace_path = repo_root / ex["tool_trace_path"]
 
-    assert diff_path.exists(), f"Diff path {diff_path} does not exist"
-    assert trace_path.exists(), f"Trace path {trace_path} does not exist"
+        assert diff_path.exists(), f"Diff path {diff_path} does not exist"
+        assert trace_path.exists(), f"Trace path {trace_path} does not exist"
 
-    # Verify SHA-256 digest integrity matches exact bytes on disk
-    expected_sha = hashlib.sha256(diff_path.read_bytes()).hexdigest()
-    assert ex["git_diff_sha256"] == expected_sha
+        # Verify SHA-256 digest integrity matches exact bytes on disk
+        expected_sha = hashlib.sha256(diff_path.read_bytes()).hexdigest()
+        assert ex["git_diff_sha256"] == expected_sha
 
-    assert len(ex["changed_files"]) >= 1
-    assert "pre_test_result" in ex
-    assert "post_test_result" in ex
+        assert len(ex["changed_files"]) >= 1
+        assert "pre_test_result" in ex
+        assert "post_test_result" in ex
 
-    assert trace["usage"]["input_tokens"] > 0
-    assert trace["usage"]["output_tokens"] > 0
-    assert trace["outcome"]["completed"] is True
+        assert trace["usage"]["input_tokens"] > 0
+        assert trace["usage"]["output_tokens"] > 0
+        assert trace["outcome"]["completed"] is True
+    finally:
+        if diff_path and diff_path.exists():
+            diff_path.unlink()
+        if trace_path and trace_path.exists():
+            trace_path.unlink()
 
