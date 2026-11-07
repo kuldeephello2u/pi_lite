@@ -33,6 +33,11 @@ class BoundedASTCache:
     """Bounded in-memory LRU cache for parsed Python ASTs with dual entry-count and byte-budget limits.
 
     Keyed strictly by (content_sha256, sys.version_info[:3]).
+
+    NOTE: The byte budget enforces an empirically calibrated cache-weight estimate
+    (default 256 MiB estimated retention budget), NOT a hard physical-memory ceiling.
+    Peak process RSS may exceed the cache budget during concurrent parsing and Python
+    runtime heap allocations.
     """
 
     def __init__(
