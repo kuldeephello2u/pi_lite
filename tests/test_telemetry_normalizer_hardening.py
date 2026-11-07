@@ -320,6 +320,36 @@ def test_socket_missing_or_error_ack_engages_fallback(tmp_path):
     assert record["passed"] == 8
 
 
+def test_socket_event_id_mismatch_engages_fallback(tmp_path):
+    """Verify that if socket receiver acknowledges a different event_id, fallback ledger is written."""
+    import struct
+    payload = {
+        "event_id": "expected-uuid-1111",
+        "event": "tests_run",
+        "passed": 15,
+        "failed": 0,
+        "exit_code": 0,
+    }
+
+    mock_socket = MagicMock()
+    mock_socket.__enter__.return_value = mock_socket
+    # Receiver returns an ACK for a different event_id
+    mismatched_ack = json.dumps({"status": "recorded", "event_id": "different-uuid-9999"}).encode("utf-8")
+    mock_socket.recv.side_effect = [struct.pack(">I", len(mismatched_ack)), mismatched_ack]
+
+    with patch("socket.socket", return_value=mock_socket), \
+         patch("os.path.exists", return_value=True):
+        success = emit_test_telemetry_sync(payload, tmp_path)
+        assert success is True
+
+    # Fallback ledger must be written because event_id did not match
+    ledger_file = tmp_path / ".pi_lite" / "telemetry" / "tests_run.jsonl"
+    assert ledger_file.exists(), "Fallback ledger must be written when acknowledged event_id does not match"
+    record = json.loads(ledger_file.read_text(encoding="utf-8").strip().splitlines()[-1])
+    assert record["event_id"] == "expected-uuid-1111"
+    assert record["passed"] == 15
+
+
 # ----------------------------------------------------------------------
 # 6. Concurrency & Flock Integrity
 # ----------------------------------------------------------------------

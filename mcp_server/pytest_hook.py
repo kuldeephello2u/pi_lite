@@ -85,6 +85,13 @@ def emit_test_telemetry_sync(payload: Dict[str, Any], workspace: Path) -> bool:
                                 ack = json.loads(resp_bytes.decode("utf-8"))
                                 # Verify durable acknowledgement from receiver
                                 if ack.get("status") in ("recorded", "ok", "success") or ack.get("success") is True or "result" in ack:
+                                    # If receiver returns an event_id, verify it matches the submitted event_id
+                                    if "event_id" in ack and ack["event_id"] != payload.get("event_id"):
+                                        logger.warning(
+                                            "Event ID mismatch in socket acknowledgement: expected %s, got %s",
+                                            payload.get("event_id"), ack["event_id"],
+                                        )
+                                        continue
                                     return True
                                 else:
                                     logger.warning("Socket receiver responded without positive acknowledgement: %s", ack)
