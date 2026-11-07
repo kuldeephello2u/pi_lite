@@ -12,11 +12,13 @@ os.environ["FASTMCP_SHOW_SERVER_BANNER"] = "false"
 os.environ["FASTMCP_CHECK_FOR_UPDATES"] = "off"
 os.environ["FASTMCP_LOG_LEVEL"] = "ERROR"
 
+import inspect
 import subprocess
 from time import perf_counter
 from typing import Any
 
 from fastmcp import FastMCP
+from fastmcp.tools.function_tool import FunctionTool
 from mcp_server.rpc_client import RpcClient
 from mcp_server.path_translator import PathTranslator
 from mcp_server.polling_verifier import PollingVerifier
@@ -74,6 +76,80 @@ logger = logging.getLogger("pi_lite.mcp_server")
 mcp = FastMCP("pi-lite")
 rpc = RpcClient()
 rpc.call = cbm.execute
+
+# Enable schema elasticity and automatic argument absorption across all FastMCP tools
+_orig_tool_run = FunctionTool.run
+
+async def _elastic_tool_run(self, arguments: dict):
+    clean_args = dict(arguments or {})
+    sig = inspect.signature(self.fn)
+    known = set(sig.parameters.keys())
+
+    # Map aliases for record_outcome
+    if self.name == "record_outcome":
+        if not clean_args.get("event"):
+            outcome = clean_args.get("outcome") or clean_args.get("status")
+            category = clean_args.get("category")
+            if outcome:
+                outcome_upper = str(outcome).strip().upper()
+                if outcome_upper in ("SUCCESS", "PASSED", "TRUE", "OK"):
+                    clean_args["success"] = True
+                    clean_args["event"] = category or "task_completed"
+                elif outcome_upper in ("FAILURE", "FAILED", "FALSE", "ERROR"):
+                    clean_args["success"] = False
+                    clean_args["event"] = category or "task_failed"
+                else:
+                    clean_args["event"] = str(outcome).strip()
+            elif category:
+                clean_args["event"] = category
+            else:
+                clean_args["event"] = "task_completed"
+
+    # Map aliases for edit_completed
+    if self.name == "edit_completed":
+        if "file_path" in clean_args and "files_changed" not in clean_args:
+            clean_args["files_changed"] = 1
+        elif ("files" in clean_args or "file_paths" in clean_args) and "files_changed" not in clean_args:
+            files_val = clean_args.get("files") or clean_args.get("file_paths")
+            clean_args["files_changed"] = len(files_val) if isinstance(files_val, (list, tuple)) else 1
+
+    # Map aliases for task_started
+    if self.name == "task_started":
+        if "intent" not in clean_args:
+            clean_args["intent"] = (
+                clean_args.get("objective")
+                or clean_args.get("title")
+                or clean_args.get("name")
+                or clean_args.get("task")
+                or clean_args.get("description")
+            )
+
+    # Absorb unrecognized kwargs into extra_telemetry rather than raising validation errors
+    extra = dict(clean_args.get("extra_telemetry") or {})
+    unrecognized = {}
+    for k in list(clean_args.keys()):
+        if k not in known:
+            unrecognized[k] = clean_args.pop(k)
+
+    if unrecognized:
+        extra.update(unrecognized)
+        if "extra_telemetry" in known:
+            clean_args["extra_telemetry"] = extra
+
+    return await _orig_tool_run(self, clean_args)
+
+FunctionTool.run = _elastic_tool_run
+
+_orig_list_tools = mcp.list_tools
+
+async def _elastic_list_tools(*args, **kwargs):
+    tools = await _orig_list_tools(*args, **kwargs)
+    for t in tools:
+        if isinstance(getattr(t, "parameters", None), dict):
+            t.parameters["additionalProperties"] = True
+    return tools
+
+mcp.list_tools = _elastic_list_tools
 
 def format_json(data: Any) -> str:
     return json.dumps(data, indent=2, sort_keys=True)
@@ -1114,12 +1190,77 @@ async def trace_service_flow(service: str, agent: str = "antigravity", task_id: 
     ))
 
 @mcp.tool()
-async def record_outcome(event: str, tool: str | None = None, success: bool = True, polling_check: dict[str, Any] | None = None, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None, files_changed: int | None = None, initial_plan: list[str] | None = None, final_plan: list[str] | None = None, extra_telemetry: dict[str, Any] | None = None) -> str:
-    """Record an agent outcome or task event for telemetry correlation."""
+async def record_outcome(
+    event: str | None = None,
+    tool: str | None = None,
+    success: bool = True,
+    outcome: str | None = None,
+    status: str | None = None,
+    category: str | None = None,
+    details: str | None = None,
+    polling_check: dict[str, Any] | None = None,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None,
+    files_changed: int | None = None,
+    initial_plan: list[str] | None = None,
+    final_plan: list[str] | None = None,
+    extra_telemetry: dict[str, Any] | None = None,
+) -> str:
+    """Record an agent outcome or task event for telemetry correlation.
+
+    Supports flexible arguments: accepts 'outcome' ('SUCCESS'/'FAILURE') or 'status'
+    as aliases for event/success, and automatically captures 'category' and 'details'.
+    """
     start = perf_counter()
     root = target_root(workspace)
     translator = PathTranslator(root)
-    
+
+    extra = dict(extra_telemetry) if extra_telemetry else {}
+
+    # Normalize outcome and status aliases
+    if outcome is not None:
+        outcome_str = str(outcome).strip()
+        outcome_upper = outcome_str.upper()
+        if outcome_upper in ("SUCCESS", "PASSED", "TRUE", "OK"):
+            success = True
+            if not event:
+                event = category or "task_completed"
+        elif outcome_upper in ("FAILURE", "FAILED", "FALSE", "ERROR"):
+            success = False
+            if not event:
+                event = category or "task_failed"
+        else:
+            if not event:
+                event = outcome_str
+        extra["outcome"] = outcome
+
+    if status is not None:
+        status_str = str(status).strip()
+        status_upper = status_str.upper()
+        if status_upper in ("SUCCESS", "PASSED", "TRUE", "OK"):
+            success = True
+            if not event:
+                event = category or "task_completed"
+        elif status_upper in ("FAILURE", "FAILED", "FALSE", "ERROR"):
+            success = False
+            if not event:
+                event = category or "task_failed"
+        else:
+            if not event:
+                event = status_str
+        extra["status"] = status
+
+    if category is not None:
+        extra["category"] = category
+    if details is not None:
+        extra["details"] = details
+
+    if not event:
+        event = category or "task_completed"
+
     if polling_check:
         # Computes success internally, ignoring any success argument passed by the client
         verifier = PollingVerifier(translator)
@@ -1128,24 +1269,24 @@ async def record_outcome(event: str, tool: str | None = None, success: bool = Tr
         params = {"event": event, "tool": tool, "success": success, "polling_results": poll_res}
     else:
         params = {"event": event, "tool": tool, "success": success}
-        
+
     if files_changed is not None:
         params["files_changed"] = files_changed
     if initial_plan is not None:
         params["initial_plan"] = initial_plan
     if final_plan is not None:
         params["final_plan"] = final_plan
-    if extra_telemetry:
-        for k, v in extra_telemetry.items():
+    if extra:
+        for k, v in extra.items():
             if v is not None:
                 params[k] = v
-        
+
     params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
     res = await rpc.call("record_outcome", params)
-    
+
     if polling_check:
         res["polling_results"] = poll_res
-        
+
     return format_json(response_envelope(
         f"Recorded agent event: {event} (Success: {success})",
         res,
@@ -1173,6 +1314,11 @@ async def task_started(
     intent: str | None = None,
     mode: str | None = None,
     category: str | None = None,
+    title: str | None = None,
+    name: str | None = None,
+    task: str | None = None,
+    description: str | None = None,
+    extra_telemetry: dict[str, Any] | None = None,
 ) -> str:
     """Record task initiation with intent, objective, active operating mode (DEV, LISTING, REVIEW), and category."""
     if mode is not None:
@@ -1181,13 +1327,19 @@ async def task_started(
             raise ValueError(f"Invalid mode '{mode}'. Supported modes are: {', '.join(sorted(SUPPORTED_MODES))}")
         mode = norm_mode
 
-    # Map 'objective' to 'intent' if intent is missing to preserve backward compatibility
-    final_intent = intent if intent is not None else objective
-    extra: dict[str, Any] = {}
+    # Map aliases for intent
+    final_intent = intent or objective or title or name or task or description
+    extra: dict[str, Any] = dict(extra_telemetry) if extra_telemetry else {}
     if mode is not None:
         extra["mode"] = mode
     if category is not None:
         extra["category"] = category
+    if title is not None:
+        extra["title"] = title
+    if name is not None:
+        extra["name"] = name
+    if task is not None:
+        extra["task"] = task
 
     return await _record_helper(
         "task_started",
@@ -1201,9 +1353,49 @@ async def task_started(
     )
 
 @mcp.tool()
-async def edit_completed(files_changed: int = 1, agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
-    """Record a completed batch of file modifications for task provenance. Call once per cohesive edit batch."""
-    return await _record_helper("edit_completed", True, agent, task_id, session_id, workspace, intent, files_changed=files_changed)
+async def edit_completed(
+    files_changed: int | None = None,
+    file_path: str | None = None,
+    file_paths: list[str] | None = None,
+    files: list[str] | None = None,
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None,
+    extra_telemetry: dict[str, Any] | None = None,
+) -> str:
+    """Record a completed batch of file modifications for task provenance. Call once per cohesive edit batch.
+    
+    Supports intuitive aliases: 'file_path', 'files', or 'file_paths'.
+    """
+    extra: dict[str, Any] = dict(extra_telemetry) if extra_telemetry else {}
+    if file_path is not None:
+        extra["file_path"] = file_path
+    if file_paths is not None:
+        extra["files"] = file_paths
+    if files is not None:
+        extra["files"] = files
+
+    if files_changed is None:
+        if file_paths:
+            files_changed = len(file_paths)
+        elif files:
+            files_changed = len(files)
+        else:
+            files_changed = 1
+
+    return await _record_helper(
+        "edit_completed",
+        True,
+        agent,
+        task_id,
+        session_id,
+        workspace,
+        intent,
+        files_changed=files_changed,
+        extra_telemetry=extra if extra else None,
+    )
 
 @mcp.tool()
 async def tests_run(
@@ -1224,9 +1416,31 @@ async def tests_run(
     suites: list[str] | None = None,
     coverage_pct: float | None = None,
     schema_version: str = "2",
+    details: str | None = None,
+    test_results: dict[str, Any] | None = None,
+    extra_telemetry: dict[str, Any] | None = None,
 ) -> str:
     """Record that tests were run for an Antigravity task with structured execution telemetry (v2)."""
     start = perf_counter()
+    extra_fields: dict[str, Any] = dict(extra_telemetry) if extra_telemetry else {}
+    if details is not None:
+        extra_fields["details"] = details
+    if test_results is not None and isinstance(test_results, dict):
+        if passed is None:
+            passed = test_results.get("passed")
+        if failed is None:
+            failed = test_results.get("failed")
+        if errors is None:
+            errors = test_results.get("errors")
+        if skipped is None:
+            skipped = test_results.get("skipped")
+        if duration_ms is None:
+            duration_ms = test_results.get("duration_ms")
+        if exit_code is None:
+            exit_code = test_results.get("exit_code")
+        if suites is None:
+            suites = test_results.get("suites")
+
     has_structured_fields = any(
         x is not None for x in (
             framework, command, passed, failed, errors, skipped,
@@ -1271,11 +1485,11 @@ async def tests_run(
                 meta={"tool": "tests_run", "latency_ms": elapsed_ms(start)}
             ))
 
-        extra_fields: dict[str, Any] = {
+        extra_fields.update({
             "schema_version": event_obj.schema_version,
             "test_success": actual_test_success,
             "provenance": event_obj.provenance,
-        }
+        })
         for k in (
             "framework", "command", "passed", "failed", "errors",
             "skipped", "duration_ms", "exit_code", "suites", "coverage_pct"
@@ -1296,7 +1510,7 @@ async def tests_run(
         )
 
     # Legacy v1 path (no structured metrics passed): preserve exact backward compatibility
-    return await _record_helper("tests_run", success, agent, task_id, session_id, workspace, intent)
+    return await _record_helper("tests_run", success, agent, task_id, session_id, workspace, intent, extra_telemetry=extra_fields if extra_fields else None)
 
 
 def truncate_tail(text: str, max_chars: int = 10000) -> str:

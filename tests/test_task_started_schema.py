@@ -100,7 +100,8 @@ async def test_task_started_schema_file_invariants():
         schema = json.load(f)
     
     params = schema["parameters"]
-    assert params["additionalProperties"] is False
+    # Schema elasticity enables additionalProperties to absorb arbitrary caller kwargs
+    assert params["additionalProperties"] is True
     assert "mode" in params["properties"]
     assert "category" in params["properties"]
     assert "intent" in params["properties"]
