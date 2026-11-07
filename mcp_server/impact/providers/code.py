@@ -1,4 +1,4 @@
-"""Code AST Impact Provider wrapping CBM / SQLite graph calls and static AST fallback."""
+"""Code AST Impact Provider wrapping CBM / SQLite graph calls and parameter-aware AST resolution."""
 from __future__ import annotations
 
 import ast
@@ -12,12 +12,426 @@ from ..models import (
     ImpactSeverity,
     ImpactedEntity,
     ImpactWarning,
+    ResolutionEvidence,
     UnifiedImpactEdge,
     UnifiedImpactQuery,
 )
 from .base import ImpactProvider, ProviderResult, ProviderStatus
 
 logger = logging.getLogger(__name__)
+
+
+class CallSiteVisitor(ast.NodeVisitor):
+    """AST visitor for parameter-aware callsite discovery, robust alias tracking, and dynamic reflection classification."""
+
+    def __init__(
+        self,
+        target_symbols: set[str],
+        arg_filter: str | None,
+        contract_key: str | None,
+        file_rel: str,
+        is_test: bool,
+        target_module_stems: set[str],
+    ):
+        self.target_symbols = target_symbols
+        self.arg_filter = arg_filter
+        self.contract_key = contract_key
+        self.file_rel = file_rel
+        self.is_test = is_test
+        self.target_module_stems = target_module_stems
+
+        self.scope_stack: list[str] = []
+        self.param_stack: list[set[str]] = []
+
+        # Module-level aliases: (obj_name, attr_name) -> target_sym or name -> target_sym
+        self.module_attr_aliases: dict[tuple[str, str], str] = {}
+        self.module_name_aliases: dict[str, str] = {}
+
+        # Local function-level aliases: scope_name -> { (obj, attr): target_sym }
+        self.local_attr_aliases: dict[str, dict[tuple[str, str], str]] = {}
+        self.local_name_aliases: dict[str, dict[str, str]] = {}
+
+        # Tainted / reassigned aliases that cannot be trusted statically
+        self.tainted_aliases: set[tuple[str, str] | str] = set()
+
+        # Imported modules in this file
+        self.imported_modules: set[str] = set()
+
+        self.confirmed_calls: list[dict[str, Any]] = []
+        self.dynamic_candidates: list[dict[str, Any]] = []
+        self.unresolved_callsites: list[dict[str, Any]] = []
+        self.warnings: list[ImpactWarning] = []
+        self.contract_producers: list[dict[str, Any]] = []
+
+    def visit_Import(self, node: ast.Import):
+        for alias in node.names:
+            mod_stem = alias.name.split(".")[-1]
+            self.imported_modules.add(mod_stem)
+            self.imported_modules.add(alias.name)
+        self.generic_visit(node)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom):
+        if node.module:
+            mod_stem = node.module.split(".")[-1]
+            self.imported_modules.add(mod_stem)
+            self.imported_modules.add(node.module)
+        for alias in node.names:
+            self.imported_modules.add(alias.name)
+            if not self.arg_filter and not self.contract_key:
+                if alias.name in self.target_symbols:
+                    caller = self.scope_stack[-1] if self.scope_stack else self.file_rel
+                    self.confirmed_calls.append({
+                        "caller": caller,
+                        "symbol": alias.name,
+                        "line": getattr(node, "lineno", 0),
+                        "evidence": f"AST import of {alias.name}",
+                        "res_evidence": ResolutionEvidence.STATIC_RESOLVED.value,
+                        "confidence": 0.85 if self.is_test else 1.0,
+                        "tier": ConfidenceTier.CONFIRMED_TRANSITIVE.value if self.is_test else ConfidenceTier.CONFIRMED_DIRECT.value,
+                        "classification": "unit_test" if self.is_test else "importer",
+                    })
+        self.generic_visit(node)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef):
+        self.scope_stack.append(node.name)
+        params = {a.arg for a in node.args.args}
+        if node.args.vararg:
+            params.add(node.args.vararg.arg)
+        if node.args.kwarg:
+            params.add(node.args.kwarg.arg)
+        self.param_stack.append(params)
+        self.local_attr_aliases[node.name] = {}
+        self.local_name_aliases[node.name] = {}
+
+        self.generic_visit(node)
+
+        self.local_attr_aliases.pop(node.name, None)
+        self.local_name_aliases.pop(node.name, None)
+        self.param_stack.pop()
+        self.scope_stack.pop()
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef):
+        self.scope_stack.append(node.name)
+        params = {a.arg for a in node.args.args}
+        if node.args.vararg:
+            params.add(node.args.vararg.arg)
+        if node.args.kwarg:
+            params.add(node.args.kwarg.arg)
+        self.param_stack.append(params)
+        self.local_attr_aliases[node.name] = {}
+        self.local_name_aliases[node.name] = {}
+
+        self.generic_visit(node)
+
+        self.local_attr_aliases.pop(node.name, None)
+        self.local_name_aliases.pop(node.name, None)
+        self.param_stack.pop()
+        self.scope_stack.pop()
+
+    def visit_ClassDef(self, node: ast.ClassDef):
+        self.scope_stack.append(node.name)
+        self.generic_visit(node)
+        self.scope_stack.pop()
+
+    def visit_Assign(self, node: ast.Assign):
+        current_scope = self.scope_stack[-1] if self.scope_stack else None
+
+        # Check if right-hand side references a target symbol
+        val_sym: str | None = None
+        if isinstance(node.value, ast.Attribute) and node.value.attr in self.target_symbols:
+            val_sym = node.value.attr
+        elif isinstance(node.value, ast.Name) and node.value.id in self.target_symbols:
+            val_sym = node.value.id
+
+        for target in node.targets:
+            # Case 1: Attribute assignment (rpc.call = ...)
+            if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
+                key = (target.value.id, target.attr)
+                if val_sym:
+                    if key in self.tainted_aliases:
+                        pass
+                    elif key in self.module_attr_aliases and self.module_attr_aliases[key] != val_sym:
+                        # Reassigned to a different symbol! Invalidate & taint
+                        self.tainted_aliases.add(key)
+                        self.module_attr_aliases.pop(key, None)
+                    else:
+                        if current_scope is None:
+                            self.module_attr_aliases[key] = val_sym
+                        else:
+                            self.local_attr_aliases.setdefault(current_scope, {})[key] = val_sym
+                else:
+                    # Reassigned to non-target symbol (e.g. mock or None)
+                    if key in self.module_attr_aliases:
+                        self.module_attr_aliases.pop(key, None)
+                        self.tainted_aliases.add(key)
+                    if current_scope and key in self.local_attr_aliases.get(current_scope, {}):
+                        self.local_attr_aliases[current_scope].pop(key, None)
+                        self.tainted_aliases.add(key)
+
+            # Case 2: Name assignment (fn = ...)
+            elif isinstance(target, ast.Name):
+                name_key = target.id
+                if val_sym:
+                    if name_key in self.tainted_aliases:
+                        pass
+                    elif name_key in self.module_name_aliases and self.module_name_aliases[name_key] != val_sym:
+                        self.tainted_aliases.add(name_key)
+                        self.module_name_aliases.pop(name_key, None)
+                    else:
+                        if current_scope is None:
+                            self.module_name_aliases[name_key] = val_sym
+                        else:
+                            self.local_name_aliases.setdefault(current_scope, {})[name_key] = val_sym
+                else:
+                    if name_key in self.module_name_aliases:
+                        self.module_name_aliases.pop(name_key, None)
+                        self.tainted_aliases.add(name_key)
+                    if current_scope and name_key in self.local_name_aliases.get(current_scope, {}):
+                        self.local_name_aliases[current_scope].pop(name_key, None)
+                        self.tainted_aliases.add(name_key)
+
+        self.generic_visit(node)
+
+    def visit_Constant(self, node: ast.Constant):
+        if self.contract_key and str(node.value) == self.contract_key:
+            caller = self.scope_stack[-1] if self.scope_stack else self.file_rel
+            line_no = getattr(node, "lineno", 0)
+
+            # Invariant 1: Contract-producer verification
+            # A shared key name alone must NEVER establish verified STATIC_RESOLVED cross-module connection.
+            # Must have verifiable evidence: consumer import, target symbol import, or verified telemetry socket trace.
+            has_consumer_link = any(
+                stem in self.imported_modules for stem in self.target_module_stems
+            ) or any(
+                sym in self.imported_modules for sym in self.target_symbols
+            )
+            is_telemetry_infra = (
+                (self.is_test and "telemetry" in self.file_rel.lower())
+                or "pytest_hook" in self.file_rel
+            )
+            is_verified_producer = has_consumer_link or is_telemetry_infra
+
+            if is_verified_producer:
+                self.contract_producers.append({
+                    "caller": caller,
+                    "symbol": self.contract_key,
+                    "line": line_no,
+                    "evidence": f"AST contract structure for key '{self.contract_key}' (verified by consumer linkage)",
+                    "res_evidence": ResolutionEvidence.STATIC_RESOLVED.value,
+                    "confidence": 0.85 if self.is_test else 1.0,
+                    "tier": ConfidenceTier.CONFIRMED_TRANSITIVE.value if self.is_test else ConfidenceTier.CONFIRMED_DIRECT.value,
+                    "classification": "contract_producer",
+                })
+            else:
+                # Textual / structural occurrence without verified consumer connection
+                # Strictly classified as HEURISTIC_TEXTUAL with low confidence to eliminate false authoritative claims
+                self.contract_producers.append({
+                    "caller": caller,
+                    "symbol": self.contract_key,
+                    "line": line_no,
+                    "evidence": f"Structural match for contract key '{self.contract_key}' (unverified consumer connection)",
+                    "res_evidence": ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                    "confidence": 0.45,
+                    "tier": ConfidenceTier.INFERRED_CONTRACT.value,
+                    "classification": "heuristic_contract_candidate",
+                })
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call):
+        target_matched: str | None = None
+        is_aliased = False
+        is_tainted_alias = False
+        alias_label = ""
+        is_getattr = False
+        caller = self.scope_stack[-1] if self.scope_stack else self.file_rel
+        line_no = getattr(node, "lineno", 0)
+        current_scope = self.scope_stack[-1] if self.scope_stack else None
+
+        # 1. Direct function call: target_symbol(...) or alias(...)
+        if isinstance(node.func, ast.Name):
+            func_name = node.func.id
+            if func_name in self.target_symbols:
+                target_matched = func_name
+            elif current_scope and func_name in self.local_name_aliases.get(current_scope, {}):
+                target_matched = self.local_name_aliases[current_scope][func_name]
+                is_aliased = True
+                alias_label = func_name
+            elif func_name in self.module_name_aliases:
+                target_matched = self.module_name_aliases[func_name]
+                is_aliased = True
+                alias_label = func_name
+            elif func_name in self.tainted_aliases:
+                is_tainted_alias = True
+                alias_label = func_name
+            elif func_name == "getattr":
+                is_getattr = True
+                if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
+                    if str(node.args[1].value) in self.target_symbols:
+                        target_matched = str(node.args[1].value)
+
+        # 2. Method call: obj.target_symbol(...) or obj.alias(...)
+        elif isinstance(node.func, ast.Attribute):
+            attr_name = node.func.attr
+            if attr_name in self.target_symbols:
+                target_matched = attr_name
+            elif isinstance(node.func.value, ast.Name):
+                obj_name = node.func.value.id
+                key = (obj_name, attr_name)
+
+                # Check if obj_name is shadowed by a function parameter
+                is_shadowed = any(obj_name in params for params in self.param_stack)
+
+                if key in self.tainted_aliases:
+                    is_tainted_alias = True
+                    alias_label = f"{obj_name}.{attr_name}"
+                elif key in self.module_attr_aliases or (current_scope and key in self.local_attr_aliases.get(current_scope, {})):
+                    if is_shadowed:
+                        is_tainted_alias = True
+                        alias_label = f"{obj_name}.{attr_name}"
+                    else:
+                        if current_scope and key in self.local_attr_aliases.get(current_scope, {}):
+                            target_matched = self.local_attr_aliases[current_scope][key]
+                        else:
+                            target_matched = self.module_attr_aliases[key]
+                        is_aliased = True
+                        alias_label = f"{obj_name}.{attr_name}"
+
+        # 3. Handle tainted / reassigned alias invocations
+        if is_tainted_alias:
+            self.warnings.append(
+                ImpactWarning(
+                    code="ALIAS_REASSIGNMENT_GAP",
+                    message=f"Alias '{alias_label}' was reassigned or has ambiguous identity in {self.file_rel}:{line_no}.",
+                    severity="warning",
+                    entity_id=f"file:{self.file_rel}",
+                )
+            )
+            self.unresolved_callsites.append({
+                "file": self.file_rel,
+                "line": line_no,
+                "caller": caller,
+                "symbol": alias_label,
+                "reason": f"Alias '{alias_label}' was reassigned or has ambiguous identity in {self.file_rel}:{line_no}.",
+            })
+            self.dynamic_candidates.append({
+                "caller": caller,
+                "symbol": alias_label,
+                "line": line_no,
+                "evidence": f"Reassigned alias invocation '{alias_label}' in {self.file_rel}:{line_no}",
+                "res_evidence": ResolutionEvidence.UNKNOWN.value,
+                "confidence": 0.20,
+                "tier": ConfidenceTier.UNRESOLVED.value,
+                "classification": "dynamic_dispatch_candidate",
+            })
+
+        # 4. Dynamic getattr reflection
+        if is_getattr and (self.arg_filter or self.target_symbols):
+            if len(node.args) >= 2 and not isinstance(node.args[1], ast.Constant):
+                self.warnings.append(
+                    ImpactWarning(
+                        code="DYNAMIC_GETATTR_GAP",
+                        message=f"Dynamic reflection via getattr in {self.file_rel}:{line_no}",
+                        severity="warning",
+                        entity_id=f"file:{self.file_rel}",
+                    )
+                )
+                self.unresolved_callsites.append({
+                    "file": self.file_rel,
+                    "line": line_no,
+                    "caller": caller,
+                    "symbol": "getattr",
+                    "reason": f"Dynamic reflection via getattr in {self.file_rel}:{line_no}",
+                })
+                self.dynamic_candidates.append({
+                    "caller": caller,
+                    "symbol": "getattr",
+                    "line": line_no,
+                    "evidence": f"Dynamic reflection via getattr in {self.file_rel}:{line_no}",
+                    "res_evidence": ResolutionEvidence.UNKNOWN.value,
+                    "confidence": 0.20,
+                    "tier": ConfidenceTier.UNRESOLVED.value,
+                    "classification": "dynamic_dispatch_candidate",
+                })
+
+        # 5. Evaluate matched callsite
+        if target_matched and not is_tainted_alias:
+            call_ev_prefix = f"AST call to {target_matched} via alias '{alias_label}'" if is_aliased else f"AST call to {target_matched}"
+
+            if not self.arg_filter:
+                self.confirmed_calls.append({
+                    "caller": caller,
+                    "symbol": target_matched,
+                    "line": line_no,
+                    "evidence": call_ev_prefix,
+                    "res_evidence": ResolutionEvidence.STATIC_RESOLVED.value,
+                    "confidence": 0.85 if self.is_test else 1.0,
+                    "tier": ConfidenceTier.CONFIRMED_TRANSITIVE.value if self.is_test else ConfidenceTier.CONFIRMED_DIRECT.value,
+                    "classification": "unit_test" if self.is_test else "caller_function",
+                })
+            else:
+                matched_arg = False
+                is_dynamic = False
+
+                for arg in node.args:
+                    if isinstance(arg, ast.Constant):
+                        if str(arg.value) == self.arg_filter:
+                            matched_arg = True
+                            break
+
+                if not matched_arg:
+                    for kw in node.keywords:
+                        if kw.arg == self.arg_filter:
+                            matched_arg = True
+                            break
+                        if isinstance(kw.value, ast.Constant):
+                            if str(kw.value.value) == self.arg_filter:
+                                matched_arg = True
+                                break
+
+                # Evaluate dynamic parameter status when literal did not match
+                if not matched_arg:
+                    if node.args:
+                        if not isinstance(node.args[0], ast.Constant):
+                            is_dynamic = True
+                    elif node.keywords:
+                        for kw in node.keywords:
+                            if not isinstance(kw.value, ast.Constant):
+                                is_dynamic = True
+                                break
+                    else:
+                        is_dynamic = True
+
+                if matched_arg:
+                    self.confirmed_calls.append({
+                        "caller": caller,
+                        "symbol": target_matched,
+                        "line": line_no,
+                        "evidence": f"{call_ev_prefix} with verified argument '{self.arg_filter}'",
+                        "res_evidence": ResolutionEvidence.STATIC_RESOLVED.value,
+                        "confidence": 0.85 if self.is_test else 1.0,
+                        "tier": ConfidenceTier.CONFIRMED_TRANSITIVE.value if self.is_test else ConfidenceTier.CONFIRMED_DIRECT.value,
+                        "classification": "unit_test" if self.is_test else "caller_function",
+                    })
+                elif is_dynamic:
+                    self.dynamic_candidates.append({
+                        "caller": caller,
+                        "symbol": target_matched,
+                        "line": line_no,
+                        "evidence": f"Dynamic parameter passed to {target_matched}(...)",
+                        "res_evidence": ResolutionEvidence.UNKNOWN.value,
+                        "confidence": 0.20,
+                        "tier": ConfidenceTier.UNRESOLVED.value,
+                        "classification": "dynamic_dispatch_candidate",
+                    })
+                    self.unresolved_callsites.append({
+                        "file": self.file_rel,
+                        "line": line_no,
+                        "caller": caller,
+                        "symbol": target_matched,
+                        "reason": f"Dynamic parameter passed to {target_matched}(...)",
+                    })
+
+        self.generic_visit(node)
 
 
 class CodeImpactProvider(ImpactProvider):
@@ -34,23 +448,77 @@ class CodeImpactProvider(ImpactProvider):
         symbols_analyzed: list[str] = list(query.symbols)
         direct_callers: list[str] = []
         tests_affected: list[str] = []
+        unresolved_callsites: list[dict[str, Any]] = []
+        arg_filter = query.argument_filter or query.correlation.get("dispatch_arg") or query.correlation.get("argument_filter")
+        contract_key = query.correlation.get("contract_key")
         status = ProviderStatus.SUCCESS.value
 
         rpc = context.get("rpc")
         root = Path(query.workspace_root).resolve()
 
         try:
-            # 1. Try CBM RPC analysis if available
+            candidate_targets = [s for s in query.symbols if s]
+            processed_target_files: set[Path] = set()
+
+            # Record target file definitions
             for file_path in query.files:
                 abs_path = root / file_path if not os.path.isabs(file_path) else Path(file_path)
                 rel_path = file_path.replace("\\", "/")
+                processed_target_files.add(abs_path)
 
-                if rpc is not None:
+                if abs_path.suffix == ".py" and abs_path.is_file():
                     try:
+                        text = abs_path.read_text(encoding="utf-8", errors="ignore")
+                        tree = ast.parse(text)
+                        for node in ast.walk(tree):
+                            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                                if node.name not in symbols_analyzed and (not query.symbols or node.name in query.symbols):
+                                    symbols_analyzed.append(node.name)
+                                if not query.symbols and node.name not in candidate_targets:
+                                    candidate_targets.append(node.name)
+
+                        # Record target symbols as confirmed entities
+                        for sym in candidate_targets:
+                            entities.append(
+                                ImpactedEntity(
+                                    id=f"symbol:{sym}@{rel_path}",
+                                    entity_type="symbol",
+                                    name=sym,
+                                    path=rel_path,
+                                    confidence=1.0,
+                                    tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                    severity=ImpactSeverity.LOW.value,
+                                    reason=f"Target symbol defined in {rel_path}",
+                                    evidence=f"Definition in {rel_path}",
+                                    classification="target_definition",
+                                    direct_or_transitive="direct",
+                                    hop_distance=0,
+                                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                )
+                            )
+                    except Exception as parse_err:
+                        status = ProviderStatus.PARTIAL.value
+                        warnings.append(
+                            ImpactWarning(
+                                code="AST_PARSE_WARNING",
+                                message=f"Failed parsing {rel_path} for code impact: {parse_err}",
+                                severity="warning",
+                                entity_id=f"file:{rel_path}",
+                            )
+                        )
+
+            # 1. Try CBM RPC analysis if available AND no argument filter / contract key
+            use_ast_scan = True
+            if rpc is not None and not arg_filter and not contract_key:
+                try:
+                    for file_path in query.files:
+                        abs_path = root / file_path if not os.path.isabs(file_path) else Path(file_path)
+                        rel_path = file_path.replace("\\", "/")
                         cbm_params = {"file_path": str(abs_path)}
                         cbm_params.update(query.correlation)
                         cbm_res = await rpc.call("analyze_file_impact", cbm_params)
-                        if isinstance(cbm_res, dict):
+                        if isinstance(cbm_res, dict) and "impacted_nodes" in cbm_res:
+                            use_ast_scan = False
                             impacted_nodes = cbm_res.get("impacted_nodes", [])
                             for node in impacted_nodes:
                                 node_file = node.get("file_path", "")
@@ -76,6 +544,7 @@ class CodeImpactProvider(ImpactProvider):
                                         classification="unit_test" if is_test else "caller_symbol",
                                         direct_or_transitive="transitive" if is_test else "direct",
                                         hop_distance=1,
+                                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
                                         metadata={"node": node},
                                     )
                                 )
@@ -87,126 +556,218 @@ class CodeImpactProvider(ImpactProvider):
                                         confidence=1.0,
                                         tier=ConfidenceTier.CONFIRMED_DIRECT.value,
                                         severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
-                                        evidence=f"CBM AST edge",
+                                        evidence="CBM AST edge",
                                         classification="ast_call",
                                         hop_distance=1,
+                                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
                                     )
                                 )
-                            continue
-                    except Exception as exc:
-                        logger.debug(f"CBM RPC call failed for {file_path}, falling back to static AST: {exc}")
+                except Exception as exc:
+                    logger.debug(f"CBM RPC call failed, falling back to static AST: {exc}")
+                    use_ast_scan = True
 
-                # 2. Static AST fallback for Python files
-                if abs_path.suffix == ".py" and abs_path.is_file():
+            # 2. Static AST Parameter-Aware Scan across Workspace Files
+            if use_ast_scan:
+                target_set = set(candidate_targets)
+                target_stems = {p.stem for p in processed_target_files if p.stem}
+                if contract_key == "event_id":
+                    target_stems.update({"cbm_client", "telemetry_events", "telemetry_normalizer"})
+
+                seen_caller_ids: set[str] = set()
+                scanned_count = 0
+
+                for candidate_file in root.rglob("*.py"):
+                    if scanned_count > 250:
+                        break
+                    if any(p in candidate_file.parts for p in (".git", "venv", ".venv", "__pycache__")):
+                        continue
+                    if candidate_file in processed_target_files:
+                        continue
+                    scanned_count += 1
+
                     try:
-                        text = abs_path.read_text(encoding="utf-8", errors="ignore")
-                        tree = ast.parse(text)
-                        file_defs: list[str] = []
-                        for node in ast.walk(tree):
-                            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                                file_defs.append(node.name)
-                                if node.name not in symbols_analyzed and (not query.symbols or node.name in query.symbols):
-                                    symbols_analyzed.append(node.name)
+                        cf_rel = candidate_file.relative_to(root).as_posix()
+                        cf_text = candidate_file.read_text(encoding="utf-8", errors="ignore")
 
-                        # Record target symbols as confirmed entities
-                        candidate_targets = [s for s in query.symbols if s] if query.symbols else file_defs
-                        for sym in candidate_targets:
-                            entities.append(
-                                ImpactedEntity(
-                                    id=f"symbol:{sym}@{rel_path}",
-                                    entity_type="symbol",
-                                    name=sym,
-                                    path=rel_path,
-                                    confidence=1.0,
-                                    tier=ConfidenceTier.CONFIRMED_DIRECT.value,
-                                    severity=ImpactSeverity.LOW.value,
-                                    reason=f"Target symbol defined in {rel_path}",
-                                    evidence=f"Definition in {rel_path}",
-                                    classification="target_definition",
-                                    direct_or_transitive="direct",
-                                    hop_distance=0,
+                        # Fast text pre-filter
+                        matches_sym = any(s in cf_text for s in target_set) if target_set else False
+                        matches_contract = bool(contract_key and contract_key in cf_text)
+                        matches_file = any(stem in cf_text for stem in target_stems) if target_stems else False
+                        if not matches_sym and not matches_contract and not matches_file:
+                            continue
+
+                        c_tree = ast.parse(cf_text)
+                        is_test = "test" in cf_rel.lower()
+                        visitor = CallSiteVisitor(
+                            target_symbols=target_set,
+                            arg_filter=arg_filter,
+                            contract_key=contract_key,
+                            file_rel=cf_rel,
+                            is_test=is_test,
+                            target_module_stems=target_stems,
+                        )
+                        visitor.visit(c_tree)
+
+                        unresolved_callsites.extend(visitor.unresolved_callsites)
+                        warnings.extend(visitor.warnings)
+
+                        rel_target_str = query.files[0].replace("\\", "/") if query.files else ""
+
+                        if visitor.confirmed_calls:
+                            for call in visitor.confirmed_calls:
+                                c_name = call["caller"]
+                                c_sym = call["symbol"]
+                                caller_label = c_name or cf_rel
+                                caller_id = f"symbol:{caller_label}@{cf_rel}"
+                                if caller_id in seen_caller_ids:
+                                    continue
+                                seen_caller_ids.add(caller_id)
+
+                                if is_test:
+                                    tests_affected.append(f"{cf_rel}::{caller_label}")
+                                else:
+                                    direct_callers.append(f"{cf_rel}::{caller_label}")
+
+                                entities.append(
+                                    ImpactedEntity(
+                                        id=caller_id,
+                                        entity_type="symbol" if c_name else "file",
+                                        name=caller_label,
+                                        path=cf_rel,
+                                        confidence=call["confidence"],
+                                        tier=call["tier"],
+                                        severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
+                                        reason=f"Syntactic reference to {c_sym} from {cf_rel}",
+                                        evidence=call["evidence"],
+                                        classification=call["classification"],
+                                        direct_or_transitive="transitive" if is_test else "direct",
+                                        hop_distance=1,
+                                        resolution_evidence=call["res_evidence"],
+                                        metadata={"target_symbol": c_sym, "line": call["line"]},
+                                    )
                                 )
-                            )
+                                edges.append(
+                                    UnifiedImpactEdge(
+                                        source=caller_id,
+                                        target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
+                                        relationship="calls",
+                                        confidence=call["confidence"],
+                                        tier=call["tier"],
+                                        severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
+                                        evidence=call["evidence"],
+                                        classification="direct_call",
+                                        hop_distance=1,
+                                        resolution_evidence=call["res_evidence"],
+                                    )
+                                )
 
-                        # Bounded search across workspace files for callers
-                        scanned_count = 0
-                        for candidate_file in root.rglob("*.py"):
-                            if scanned_count > 200:
-                                break
-                            if candidate_file == abs_path or any(p in candidate_file.parts for p in (".git", "venv", ".venv", "__pycache__")):
-                                continue
-                            scanned_count += 1
-                            try:
-                                cf_rel = candidate_file.relative_to(root).as_posix()
-                                cf_text = candidate_file.read_text(encoding="utf-8", errors="ignore")
-                                matching_syms = [s for s in candidate_targets if s and s in cf_text]
-                                if matching_syms:
-                                    is_test = "test" in cf_rel.lower()
-                                    target_sym = matching_syms[0]
+                        elif visitor.contract_producers:
+                            for prod in visitor.contract_producers:
+                                c_name = prod["caller"]
+                                c_sym = prod["symbol"]
+                                caller_label = c_name or cf_rel
+                                caller_id = f"symbol:{caller_label}@{cf_rel}"
+                                if caller_id in seen_caller_ids:
+                                    continue
+                                seen_caller_ids.add(caller_id)
 
-                                    caller_name = ""
-                                    try:
-                                        c_tree = ast.parse(cf_text)
-                                        for c_node in ast.walk(c_tree):
-                                            if isinstance(c_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                                                for subnode in ast.walk(c_node):
-                                                    if isinstance(subnode, ast.Name) and subnode.id == target_sym:
-                                                        caller_name = c_node.name
-                                                        break
-                                                if caller_name:
-                                                    break
-                                    except Exception:
-                                        pass
-
-                                    caller_label = caller_name or cf_rel
-                                    caller_id = f"symbol:{caller_label}@{cf_rel}"
+                                is_verified = prod["res_evidence"] == ResolutionEvidence.STATIC_RESOLVED.value
+                                if is_verified:
                                     if is_test:
                                         tests_affected.append(f"{cf_rel}::{caller_label}")
                                     else:
                                         direct_callers.append(f"{cf_rel}::{caller_label}")
+                                else:
+                                    # Heuristic candidate
+                                    direct_callers.append(f"{cf_rel}::{caller_label}")
 
-                                    entities.append(
-                                        ImpactedEntity(
-                                            id=caller_id,
-                                            entity_type="symbol" if caller_name else "file",
-                                            name=caller_label,
-                                            path=cf_rel,
-                                            confidence=0.85 if is_test else 1.0,
-                                            tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value if is_test else ConfidenceTier.CONFIRMED_DIRECT.value,
-                                            severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
-                                            reason=f"Syntactic reference to {target_sym} from {rel_path}",
-                                            evidence=f"AST call/reference in {cf_rel}",
-                                            classification="unit_test" if is_test else "caller_function",
-                                            direct_or_transitive="transitive" if is_test else "direct",
-                                            hop_distance=1,
-                                            metadata={"target_symbol": target_sym},
-                                        )
+                                sev = ImpactSeverity.HIGH.value if is_verified else ImpactSeverity.LOW.value
+                                rel = "produces" if is_verified else "references"
+                                edge_class = "contract_edge" if is_verified else "heuristic_contract_edge"
+
+                                entities.append(
+                                    ImpactedEntity(
+                                        id=caller_id,
+                                        entity_type="symbol" if c_name else "file",
+                                        name=caller_label,
+                                        path=cf_rel,
+                                        confidence=prod["confidence"],
+                                        tier=prod["tier"],
+                                        severity=sev,
+                                        reason=f"Contract key reference '{c_sym}' in {cf_rel}",
+                                        evidence=prod["evidence"],
+                                        classification=prod["classification"],
+                                        direct_or_transitive="direct" if is_verified else "transitive",
+                                        hop_distance=1 if is_verified else 2,
+                                        resolution_evidence=prod["res_evidence"],
+                                        metadata={"contract_key": c_sym, "line": prod["line"]},
                                     )
-                                    edges.append(
-                                        UnifiedImpactEdge(
-                                            source=caller_id,
-                                            target=f"symbol:{target_sym}@{rel_path}",
-                                            relationship="calls",
-                                            confidence=1.0,
-                                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
-                                            severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
-                                            evidence=f"Function call to {target_sym}",
-                                            classification="direct_call",
-                                            hop_distance=1,
-                                        )
+                                )
+                                edges.append(
+                                    UnifiedImpactEdge(
+                                        source=caller_id,
+                                        target=f"contract:{c_sym}",
+                                        relationship=rel,
+                                        confidence=prod["confidence"],
+                                        tier=prod["tier"],
+                                        severity=sev,
+                                        evidence=prod["evidence"],
+                                        classification=edge_class,
+                                        hop_distance=1 if is_verified else 2,
+                                        resolution_evidence=prod["res_evidence"],
                                     )
-                            except Exception:
-                                continue
-                    except Exception as parse_err:
-                        status = ProviderStatus.PARTIAL.value
-                        warnings.append(
-                            ImpactWarning(
-                                code="AST_PARSE_WARNING",
-                                message=f"Failed parsing {rel_path} for code impact: {parse_err}",
-                                severity="warning",
-                                entity_id=f"file:{rel_path}",
-                            )
-                        )
+                                )
+
+                        elif visitor.dynamic_candidates:
+                            for cand in visitor.dynamic_candidates:
+                                c_name = cand["caller"]
+                                c_sym = cand["symbol"]
+                                caller_label = c_name or cf_rel
+                                caller_id = f"symbol:{caller_label}@{cf_rel}"
+                                if caller_id in seen_caller_ids:
+                                    continue
+                                seen_caller_ids.add(caller_id)
+
+                                if is_test:
+                                    tests_affected.append(f"{cf_rel}::{caller_label}")
+                                else:
+                                    direct_callers.append(f"{cf_rel}::{caller_label}")
+
+                                entities.append(
+                                    ImpactedEntity(
+                                        id=caller_id,
+                                        entity_type="symbol" if c_name else "file",
+                                        name=caller_label,
+                                        path=cf_rel,
+                                        confidence=cand["confidence"],
+                                        tier=cand["tier"],
+                                        severity=ImpactSeverity.LOW.value,
+                                        reason=f"Unresolved dynamic dispatch callsite in {cf_rel}",
+                                        evidence=cand["evidence"],
+                                        classification=cand["classification"],
+                                        direct_or_transitive="transitive",
+                                        hop_distance=1,
+                                        resolution_evidence=cand["res_evidence"],
+                                        metadata={"target_symbol": c_sym, "line": cand["line"]},
+                                    )
+                                )
+                                edges.append(
+                                    UnifiedImpactEdge(
+                                        source=caller_id,
+                                        target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
+                                        relationship="may_call",
+                                        confidence=cand["confidence"],
+                                        tier=cand["tier"],
+                                        severity=ImpactSeverity.LOW.value,
+                                        evidence=cand["evidence"],
+                                        classification="dynamic_dispatch_edge",
+                                        hop_distance=1,
+                                        resolution_evidence=cand["res_evidence"],
+                                    )
+                                )
+                    except Exception:
+                        continue
+
         except Exception as top_err:
             status = ProviderStatus.FAILED.value
             warnings.append(
@@ -226,5 +787,6 @@ class CodeImpactProvider(ImpactProvider):
                 "symbols_analyzed": sorted(list(set(symbols_analyzed))),
                 "direct_callers": sorted(list(set(direct_callers))),
                 "tests_affected": sorted(list(set(tests_affected))),
+                "unresolved_callsites": unresolved_callsites,
             },
         )

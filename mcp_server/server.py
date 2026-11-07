@@ -606,6 +606,7 @@ async def analyze_unified_impact(
     symbols: list[str] | None = None,
     file: str | None = None,
     symbol: str | None = None,
+    argument_filter: str | None = None,
     max_depth: int = 3,
     max_entities: int = 250,
     max_edges: int = 500,
@@ -647,6 +648,7 @@ async def analyze_unified_impact(
         files=eff_files,
         symbols=eff_symbols,
         workspace_root=root,
+        argument_filter=argument_filter,
         max_depth=max_depth,
         max_entities=max_entities,
         max_edges=max_edges,
@@ -672,6 +674,8 @@ async def analyze_unified_impact(
         actions.append("Partial analysis returned due to provider degradation: inspect warnings.")
     if report.truncated:
         actions.append("Impact graph truncated to resource budget: narrow target query.")
+    if getattr(report, "answerability", None) == "PARTIAL_DYNAMIC_GAP":
+        actions.append("Dynamic dispatch gap: review unresolved_callsites for unverified dynamic arguments.")
     if any(w.get("code") == "MANDATORY_DOC_DRIFT" for w in report.warnings):
         actions.append("Mandatory documentation out of sync: update required docs in change set.")
 

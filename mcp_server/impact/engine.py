@@ -11,6 +11,7 @@ from .models import (
     ImpactSeverity,
     ImpactedEntity,
     ImpactWarning,
+    ResolutionEvidence,
     UnifiedImpactEdge,
     UnifiedImpactQuery,
     UnifiedImpactReport,
@@ -39,6 +40,14 @@ TIER_RANKS = {
     ConfidenceTier.PROBABLE_COMPONENT.value: 3,
     ConfidenceTier.INFERRED_CONTRACT.value: 2,
     ConfidenceTier.UNRESOLVED.value: 1,
+}
+
+# Evidence verification rank hierarchy
+EVIDENCE_RANKS = {
+    ResolutionEvidence.STATIC_RESOLVED.value: 3,
+    ResolutionEvidence.RUNTIME_TRACED.value: 3,
+    ResolutionEvidence.HEURISTIC_TEXTUAL.value: 2,
+    ResolutionEvidence.UNKNOWN.value: 1,
 }
 
 
@@ -144,6 +153,7 @@ class UnifiedImpactEngine:
             "direct_callers": [],
             "tests_affected": [],
         }
+        unresolved_callsites: list[dict[str, Any]] = []
 
         for p_name, res in provider_results:
             # Reconcile entities
@@ -175,6 +185,7 @@ class UnifiedImpactEngine:
                 impacted_code_meta["tests_affected"] = sorted(
                     list(set(impacted_code_meta["tests_affected"] + res.metadata.get("tests_affected", [])))
                 )
+                unresolved_callsites.extend(res.metadata.get("unresolved_callsites", []))
 
         # 4. Cross-layer graph stitching: connect code symbols -> exposed routes -> services -> database tables
         topo = ctx.get("topology")
@@ -256,6 +267,7 @@ class UnifiedImpactEngine:
                                 ConfidenceTier.CONFIRMED_TRANSITIVE.value if svc_ent.hop_distance > 1 else ConfidenceTier.CONFIRMED_DIRECT.value
                             )
                             tbl_class = "heuristic_service_database" if is_heur else f"service_database_{rel_type}"
+                            tbl_res_ev = ResolutionEvidence.HEURISTIC_TEXTUAL.value if is_heur else ResolutionEvidence.STATIC_RESOLVED.value
 
                             if tbl_id not in entity_map:
                                 entity_map[tbl_id] = ImpactedEntity(
@@ -271,6 +283,7 @@ class UnifiedImpactEngine:
                                     classification=tbl_class,
                                     direct_or_transitive="direct" if svc_ent.hop_distance <= 1 else "transitive",
                                     hop_distance=tbl_hop,
+                                    resolution_evidence=tbl_res_ev,
                                     metadata=tbl_attrs,
                                 )
 
@@ -286,6 +299,7 @@ class UnifiedImpactEngine:
                                     evidence=f"Service {svc_name} executes {rel_type} on table {tbl_name}",
                                     classification=tbl_class,
                                     hop_distance=tbl_hop,
+                                    resolution_evidence=tbl_res_ev,
                                 )
 
         # 5. Resource Bounds & Truncation with Target & Direct Dependency Preservation
@@ -409,6 +423,39 @@ class UnifiedImpactEngine:
             truncated=truncated,
         )
 
+        # Resolution distribution calculation across all discovered entities
+        resolution_distribution: dict[str, int] = {
+            ResolutionEvidence.STATIC_RESOLVED.value: 0,
+            ResolutionEvidence.RUNTIME_TRACED.value: 0,
+            ResolutionEvidence.HEURISTIC_TEXTUAL.value: 0,
+            ResolutionEvidence.UNKNOWN.value: 0,
+        }
+        for ent in entity_map.values():
+            ev = getattr(ent, "resolution_evidence", ResolutionEvidence.STATIC_RESOLVED.value)
+            resolution_distribution[ev] = resolution_distribution.get(ev, 0) + 1
+
+        # Dynamic dispatch answerability resolution
+        if unresolved_callsites:
+            answerability = "PARTIAL_DYNAMIC_GAP"
+            is_partial = True
+            warnings.append(
+                ImpactWarning(
+                    code="DYNAMIC_DISPATCH_GAP",
+                    message=f"{len(unresolved_callsites)} dynamic dispatch callsite(s) could not be statically verified.",
+                    severity="warning",
+                )
+            )
+        elif not entity_map and providers_failed and not providers_completed:
+            answerability = "UNANSWERABLE"
+        else:
+            answerability = "COMPLETE"
+
+        # Re-sort warnings after adding dynamic gap warning
+        sorted_warnings = sorted(
+            [w.to_dict() for w in warnings],
+            key=lambda x: (x["severity"], x["code"], x["message"]),
+        )
+
         summary = (
             f"Unified impact analysis: "
             f"{len(impacted_services)} service(s), "
@@ -447,6 +494,9 @@ class UnifiedImpactEngine:
             summary=summary,
             is_partial=is_partial,
             truncated=truncated,
+            answerability=answerability,
+            unresolved_callsites=unresolved_callsites,
+            resolution_distribution=resolution_distribution,
             providers_completed=sorted(providers_completed),
             providers_failed=sorted(providers_failed),
             metrics=metrics,
@@ -480,7 +530,12 @@ class UnifiedImpactEngine:
         # 5. Direct or transitive (direct wins)
         winner_dir = "direct" if "direct" in (e1.direct_or_transitive, e2.direct_or_transitive) else "transitive"
 
-        # 6. Merged metadata (keys sorted deterministically)
+        # 6. Resolution evidence combination (higher verification rank wins)
+        ev1_rank = EVIDENCE_RANKS.get(e1.resolution_evidence, 1)
+        ev2_rank = EVIDENCE_RANKS.get(e2.resolution_evidence, 1)
+        winner_ev = e1.resolution_evidence if ev1_rank >= ev2_rank else e2.resolution_evidence
+
+        # 7. Merged metadata (keys sorted deterministically)
         merged_meta = dict(e1.metadata)
         merged_meta.update(e2.metadata)
 
@@ -497,6 +552,7 @@ class UnifiedImpactEngine:
             classification=e1.classification if s1_rank >= s2_rank else e2.classification,
             direct_or_transitive=winner_dir,
             hop_distance=winner_hop,
+            resolution_evidence=winner_ev,
             metadata=merged_meta,
         )
 
@@ -508,6 +564,13 @@ class UnifiedImpactEngine:
         s1_rank = SEVERITY_RANKS.get(edge1.severity, 1)
         s2_rank = SEVERITY_RANKS.get(edge2.severity, 1)
         winner_severity = edge1.severity if s1_rank >= s2_rank else edge2.severity
+
+        edge_ev1 = getattr(edge1, "resolution_evidence", ResolutionEvidence.STATIC_RESOLVED.value)
+        edge_ev2 = getattr(edge2, "resolution_evidence", ResolutionEvidence.STATIC_RESOLVED.value)
+        ev1_rank = EVIDENCE_RANKS.get(edge_ev1, 1)
+        ev2_rank = EVIDENCE_RANKS.get(edge_ev2, 1)
+        winner_ev = edge_ev1 if ev1_rank >= ev2_rank else edge_ev2
+
         merged_attrs = dict(edge1.attributes)
         merged_attrs.update(edge2.attributes)
 
@@ -521,6 +584,7 @@ class UnifiedImpactEngine:
             evidence=combined_evidence,
             classification=edge1.classification or edge2.classification,
             hop_distance=min(edge1.hop_distance, edge2.hop_distance),
+            resolution_evidence=winner_ev,
             attributes=merged_attrs,
         )
 

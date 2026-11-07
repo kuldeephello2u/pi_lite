@@ -21,6 +21,21 @@ class ConfidenceTier(str, Enum):
     UNRESOLVED = "unresolved"                    # Fallback / unmapped root path (0.20)
 
 
+class ResolutionEvidence(str, Enum):
+    """Discrete evidence classification preserving provenance and verification method.
+
+    Aligned with mature code intelligence standards (Sourcegraph SCIP & Kythe):
+    - STATIC_RESOLVED: Proven by compiler AST, import graph, or argument literal.
+    - RUNTIME_TRACED: Proven by runtime telemetry, test execution, or RPC probe.
+    - HEURISTIC_TEXTUAL: Inferred by unanchored string search, naming convention, or doc ref.
+    - UNKNOWN: Dynamic dispatch gap or unresolved reflection.
+    """
+    STATIC_RESOLVED = "STATIC_RESOLVED"
+    RUNTIME_TRACED = "RUNTIME_TRACED"
+    HEURISTIC_TEXTUAL = "HEURISTIC_TEXTUAL"
+    UNKNOWN = "UNKNOWN"
+
+
 class ImpactSeverity(str, Enum):
     """Impact severity independent of relationship existence confidence."""
     CRITICAL = "critical"  # Live schema write, auth endpoint, payment transaction
@@ -43,6 +58,7 @@ class UnifiedImpactQuery:
     include_db: bool = True
     include_topology: bool = True
     include_code: bool = True
+    argument_filter: str | None = None
     correlation: dict[str, Any] = field(default_factory=dict)
 
 
@@ -62,6 +78,7 @@ class ImpactedEntity:
     direct_or_transitive: str = "direct"  # "direct" | "transitive"
     hop_distance: int = 0
     metadata: dict[str, Any] = field(default_factory=dict)
+    resolution_evidence: str = ResolutionEvidence.STATIC_RESOLVED.value
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -77,6 +94,7 @@ class ImpactedEntity:
             "classification": self.classification,
             "direct_or_transitive": self.direct_or_transitive,
             "hop_distance": self.hop_distance,
+            "resolution_evidence": self.resolution_evidence,
             "metadata": self.metadata,
         }
 
@@ -93,6 +111,7 @@ class UnifiedImpactEdge:
     evidence: str = ""
     classification: str = ""
     hop_distance: int = 1
+    resolution_evidence: str = ResolutionEvidence.STATIC_RESOLVED.value
     attributes: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -106,6 +125,7 @@ class UnifiedImpactEdge:
             "evidence": self.evidence,
             "classification": self.classification,
             "hop_distance": self.hop_distance,
+            "resolution_evidence": self.resolution_evidence,
             "attributes": self.attributes,
         }
 
@@ -145,6 +165,9 @@ class UnifiedImpactReport:
     summary: str = ""
     is_partial: bool = False
     truncated: bool = False
+    answerability: str = "COMPLETE"  # "COMPLETE" | "PARTIAL_DYNAMIC_GAP" | "UNANSWERABLE"
+    unresolved_callsites: list[dict[str, Any]] = field(default_factory=list)
+    resolution_distribution: dict[str, int] = field(default_factory=dict)
     providers_completed: list[str] = field(default_factory=list)
     providers_failed: list[str] = field(default_factory=list)
     metrics: dict[str, Any] = field(default_factory=dict)
@@ -159,6 +182,9 @@ class UnifiedImpactReport:
             "risk_assessment": self.risk_assessment,
             "is_partial": self.is_partial,
             "truncated": self.truncated,
+            "answerability": self.answerability,
+            "unresolved_callsites": self.unresolved_callsites,
+            "resolution_distribution": self.resolution_distribution,
             "providers_completed": self.providers_completed,
             "providers_failed": self.providers_failed,
             "impacted_services": self.impacted_services,

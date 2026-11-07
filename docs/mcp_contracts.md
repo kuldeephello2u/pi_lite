@@ -142,6 +142,7 @@ Input:
 {
   "files": ["src/service/handler.py"],
   "symbols": ["process_order"],
+  "argument_filter": "record_outcome",
   "max_depth": 3,
   "max_entities": 250,
   "max_edges": 500,
@@ -159,6 +160,9 @@ Scope: `repo`
 Expected data includes:
 - `target_files`: list of target file paths analyzed.
 - `target_symbols`: list of target symbols analyzed.
+- `answerability`: answerability status (`COMPLETE`, `PARTIAL_DYNAMIC_GAP`, `UNANSWERABLE`).
+- `unresolved_callsites`: unverified dynamic callsites, parameter expressions, or reflection gaps.
+- `resolution_distribution`: breakdown of discovered entities by `ResolutionEvidence` tier (`STATIC_RESOLVED`, `RUNTIME_TRACED`, `HEURISTIC_TEXTUAL`, `UNKNOWN`).
 - `risk_score`: normalized composite risk score (0.0 to 1.0).
 - `risk_level`: classification (`low`, `medium`, `high`, `critical`).
 - `impacted_services`: enclosing and downstream service boundaries.
@@ -167,9 +171,12 @@ Expected data includes:
 - `impacted_databases`: database tables and ORM models, including `inference_method` provenance (`explicit_orm_declaration`, `direct_schema_evidence`, `query_callsite`, or `naming_heuristic`).
 - `impacted_code`: direct callers, dependent symbols, and affected test suites.
 - `impacted_docs`: documentation files requiring synchronization with urgency checklist.
-- `graph_edges`: directional cross-layer dependency relationships.
-- `warnings`: diagnostic cutoff notices (e.g. `DIRECT_DEPENDENCIES_TRUNCATED`, `EDGES_BUDGET_EXCEEDED`, `MANDATORY_DOC_DRIFT`).
+- `graph_edges`: directional cross-layer dependency relationships carrying discrete `resolution_evidence`.
+- `warnings`: diagnostic cutoff and gap notices (e.g. `DYNAMIC_DISPATCH_GAP`, `ALIAS_REASSIGNMENT_GAP`, `DIRECT_DEPENDENCIES_TRUNCATED`, `EDGES_BUDGET_EXCEEDED`, `MANDATORY_DOC_DRIFT`).
 - `metrics`: duration, provider execution status, and latency accounting.
+
+> [!IMPORTANT]
+> **MCP Schema Distribution Note**: The Antigravity agent IDE lazily loads tool parameter schemas from `<appDataDir>/mcp/pi_lite/analyze_unified_impact.json` (`/home/kuldeep/.gemini/antigravity/mcp/pi_lite/analyze_unified_impact.json`). FastMCP dynamically serves the tool signature at runtime, but client-side IDE environments require syncing this external schema file alongside Python implementation deployments.
 
 ## Runtime And Diagnostic Tools
 

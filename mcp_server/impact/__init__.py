@@ -4,6 +4,7 @@ from .models import (
     ImpactSeverity,
     ImpactedEntity,
     ImpactWarning,
+    ResolutionEvidence,
     UnifiedImpactEdge,
     UnifiedImpactQuery,
     UnifiedImpactReport,
@@ -17,6 +18,7 @@ from .providers.documentation import DocumentationImpactProvider
 
 __all__ = [
     "ConfidenceTier",
+    "ResolutionEvidence",
     "ImpactSeverity",
     "ImpactedEntity",
     "ImpactWarning",

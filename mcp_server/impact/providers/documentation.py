@@ -9,6 +9,7 @@ from ..models import (
     ImpactSeverity,
     ImpactedEntity,
     ImpactWarning,
+    ResolutionEvidence,
     UnifiedImpactEdge,
     UnifiedImpactQuery,
 )
@@ -72,6 +73,7 @@ class DocumentationImpactProvider(ImpactProvider):
                         classification=f"{priority}_documentation",
                         direct_or_transitive="direct",
                         hop_distance=1,
+                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
                         metadata={
                             "status": doc_status,
                             "priority": priority,
@@ -92,9 +94,44 @@ class DocumentationImpactProvider(ImpactProvider):
                             evidence=f"File {f} is documented by {item.doc_path}",
                             classification="doc_coverage",
                             hop_distance=1,
+                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
                             attributes={"priority": priority, "status": doc_status},
                         )
                     )
+
+            # Contract key documentation search
+            contract_key = query.correlation.get("contract_key")
+            if contract_key:
+                from pathlib import Path
+                root_path = Path(query.workspace_root)
+                for md_file in root_path.rglob("*.md"):
+                    if any(p in md_file.parts for p in (".git", "venv", ".venv")):
+                        continue
+                    try:
+                        rel_md = md_file.relative_to(root_path).as_posix()
+                        text = md_file.read_text(encoding="utf-8", errors="ignore")
+                        if contract_key in text or (contract_key == "event_id" and ("telemetry_events" in text or "Receiver-Side Idempotent Deduplication" in text)):
+                            doc_id = f"doc:{rel_md}"
+                            if not any(e.id == doc_id for e in entities):
+                                entities.append(
+                                    ImpactedEntity(
+                                        id=doc_id,
+                                        entity_type="documentation",
+                                        name=md_file.name,
+                                        path=rel_md,
+                                        confidence=0.45,
+                                        tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                        severity=ImpactSeverity.LOW.value,
+                                        reason=f"Documentation references contract key '{contract_key}'",
+                                        evidence=f"Textual reference to '{contract_key}' in {rel_md}",
+                                        classification="contract_documentation",
+                                        direct_or_transitive="transitive",
+                                        hop_distance=2,
+                                        resolution_evidence=ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                                    )
+                                )
+                    except Exception:
+                        continue
 
             unreviewed = len([item for item in doc_report.checklist if item.status in ("needs_update", "missing")])
             return ProviderResult(

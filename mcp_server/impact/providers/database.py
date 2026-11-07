@@ -10,6 +10,7 @@ from ..models import (
     ImpactSeverity,
     ImpactedEntity,
     ImpactWarning,
+    ResolutionEvidence,
     UnifiedImpactEdge,
     UnifiedImpactQuery,
 )
@@ -159,6 +160,7 @@ class DatabaseImpactProvider(ImpactProvider):
                     tbl_attrs["inference_method"] = inf_method
                     tbl_conf = 0.50 if is_heur else float(tbl.get("confidence", 1.0))
                     tbl_tier = ConfidenceTier.INFERRED_CONTRACT.value if is_heur else ConfidenceTier.CONFIRMED_DIRECT.value
+                    tbl_res_ev = ResolutionEvidence.HEURISTIC_TEXTUAL.value if is_heur else ResolutionEvidence.STATIC_RESOLVED.value
                     entities.append(
                         ImpactedEntity(
                             id=tbl_id,
@@ -173,6 +175,7 @@ class DatabaseImpactProvider(ImpactProvider):
                             classification="heuristic_table" if is_heur else "database_table",
                             direct_or_transitive="direct",
                             hop_distance=1,
+                            resolution_evidence=tbl_res_ev,
                             metadata=tbl_attrs,
                         )
                     )
