@@ -113,18 +113,18 @@ def test_ast_cache_stores_syntax_trees_only():
     code = "def compute(x):\n    return x * 2\n"
     tree = cache.get_or_parse(code, filename="compute.py")
 
-    # Entry value must be an ast.AST instance
-    assert isinstance(tree, ast.AST)
-    # Entry key must strictly be a tuple of (content_sha256, version_tuple)
+    # Entry value must be a tuple of (ast.AST, entry_bytes)
     for key, val in cache._cache.items():
         assert len(key) == 2
         assert isinstance(key[0], str) and len(key[0]) == 64  # sha256 hex digest
         assert isinstance(key[1], tuple) and len(key[1]) == 3  # sys.version_info[:3]
-        assert isinstance(val, ast.AST)
+        tree_obj, entry_sz = val
+        assert isinstance(tree_obj, ast.AST)
+        assert isinstance(entry_sz, int) and entry_sz > 0
         # Verify no semantic or contextual attributes are injected
-        assert not hasattr(val, "resolved_callers")
-        assert not hasattr(val, "worktree_identity")
-        assert not hasattr(val, "confidence")
+        assert not hasattr(tree_obj, "resolved_callers")
+        assert not hasattr(tree_obj, "worktree_identity")
+        assert not hasattr(tree_obj, "confidence")
 
 
 def test_ast_cache_concurrent_access():
@@ -190,3 +190,30 @@ async def test_ast_cache_cross_worktree_semantic_isolation(tmp_path):
     for e in res3.entities:
         assert e.resolution_evidence == "HEURISTIC_TEXTUAL"
         assert e.confidence == 0.35
+
+
+def test_ast_cache_byte_budget_eviction():
+    """Proves that exceeding max_bytes triggers automatic LRU eviction even when maxsize entry count is not reached."""
+    # 5 entries max, but only 10,000 bytes budget (~9 entries of 1,024 bytes will exceed it)
+    cache = BoundedASTCache(maxsize=100, max_bytes=10000, max_entry_bytes=50000)
+
+    for i in range(15):
+        code = f"var_{i} = {i}\n"
+        cache.get_or_parse(code, filename=f"m_{i}.py")
+
+    assert cache.stats["bytes_used"] <= 10000
+    assert cache.stats["evictions"] > 0
+    assert cache.stats["size"] < 15
+
+
+def test_ast_cache_oversized_entry_rejection():
+    """Proves that individual AST entries exceeding max_entry_bytes are parsed and returned but rejected from cache retention."""
+    cache = BoundedASTCache(maxsize=10, max_bytes=100000, max_entry_bytes=2048)
+    huge_source = "data = " + str(list(range(500))) + "\n"
+
+    tree = cache.get_or_parse(huge_source, filename="huge.py")
+    assert isinstance(tree, ast.AST)
+    # Must NOT be retained in cache because estimated AST bytes exceed max_entry_bytes
+    assert cache.stats["size"] == 0
+    assert cache.stats["misses"] == 1
+    assert cache.stats["bytes_used"] == 0

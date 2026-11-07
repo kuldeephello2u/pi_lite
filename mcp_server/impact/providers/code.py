@@ -29,27 +29,59 @@ logger = logging.getLogger(__name__)
 
 
 class BoundedASTCache:
-    """Bounded in-memory LRU cache for parsed Python ASTs keyed by content SHA-256 and parser version."""
+    """Bounded in-memory LRU cache for parsed Python ASTs with dual entry-count and byte-budget limits.
 
-    def __init__(self, maxsize: int = 1024):
+    Keyed strictly by (content_sha256, sys.version_info[:3]).
+    """
+
+    def __init__(
+        self,
+        maxsize: int = 1024,
+        max_bytes: int = 128 * 1024 * 1024,
+        max_entry_bytes: int = 8 * 1024 * 1024,
+    ):
         self._maxsize = maxsize
-        self._cache: OrderedDict[tuple[str, tuple[int, int, int]], ast.AST] = OrderedDict()
+        self._max_bytes = max_bytes
+        self._max_entry_bytes = max_entry_bytes
+        self._cache: OrderedDict[tuple[str, tuple[int, int, int]], tuple[ast.AST, int]] = OrderedDict()
+        self._bytes_used = 0
         self._hits = 0
         self._misses = 0
+        self._evictions = 0
+
+    @staticmethod
+    def _estimate_ast_bytes(source_bytes: bytes) -> int:
+        """Conservative deterministic estimation of in-memory AST node graph allocations."""
+        return max(1024, len(source_bytes) * 64)
 
     def get_or_parse(self, text: str, filename: str = "<unknown>") -> ast.AST:
-        content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        source_bytes = text.encode("utf-8")
+        content_hash = hashlib.sha256(source_bytes).hexdigest()
         key = (content_hash, sys.version_info[:3])
+
         if key in self._cache:
             self._hits += 1
+            tree, _ = self._cache[key]
             self._cache.move_to_end(key)
-            return self._cache[key]
+            return tree
 
         self._misses += 1
         tree = ast.parse(text, filename=filename)
-        self._cache[key] = tree
-        if len(self._cache) > self._maxsize:
-            self._cache.popitem(last=False)
+        entry_bytes = self._estimate_ast_bytes(source_bytes)
+
+        # Do not cache individual oversized entries (e.g. huge generated schema/protobuf files)
+        if entry_bytes > self._max_entry_bytes:
+            return tree
+
+        self._cache[key] = (tree, entry_bytes)
+        self._bytes_used += entry_bytes
+
+        # Enforce dual limits: evict oldest entries if capacity OR memory budget exceeded
+        while self._cache and (len(self._cache) > self._maxsize or self._bytes_used > self._max_bytes):
+            _, (_, evicted_bytes) = self._cache.popitem(last=False)
+            self._bytes_used -= evicted_bytes
+            self._evictions += 1
+
         return tree
 
     @property
@@ -57,17 +89,23 @@ class BoundedASTCache:
         return {
             "hits": self._hits,
             "misses": self._misses,
+            "evictions": self._evictions,
             "size": len(self._cache),
             "maxsize": self._maxsize,
+            "bytes_used": self._bytes_used,
+            "max_bytes": self._max_bytes,
+            "max_entry_bytes": self._max_entry_bytes,
         }
 
     def clear(self):
         self._cache.clear()
+        self._bytes_used = 0
         self._hits = 0
         self._misses = 0
+        self._evictions = 0
 
 
-_AST_CACHE = BoundedASTCache(maxsize=1024)
+_AST_CACHE = BoundedASTCache(maxsize=1024, max_bytes=128 * 1024 * 1024, max_entry_bytes=8 * 1024 * 1024)
 
 
 class CallSiteVisitor(ast.NodeVisitor):
