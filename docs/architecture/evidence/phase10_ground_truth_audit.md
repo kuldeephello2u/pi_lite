@@ -6,18 +6,21 @@
 
 ---
 
-## 1. Executive Summary: The 21 vs. 24 Ground-Truth Resolution
+## 1. Executive Summary: Reconciled 24-File Ground-Truth Accounting
 
-Pi Lite currently discovers **21 of 24** files in the Listing Engine benchmark. Prior to Phase 10, all 24 files were aggregated into a flat set, conflating verified direct callers with package re-exports, invariant tests, and unused class imports.
+Pi Lite currently discovers **21 of 24** files in the Listing Engine benchmark. Prior to Phase 10, all 24 files were aggregated into a flat set, conflating symbol definition files, verified direct callers, indirect dispatchers, package re-exports, invariant tests, and unused class imports.
 
-This rigorous source-code audit establishes:
-1. **Direct Invocation Ground Truth**: Exactly **21 files** contain verified execution paths invoking the target symbol or its enclosing receiver.
-   - **Pi Lite's Direct Invocation Recall is currently 100.0% (21/21)**.
-2. **Broad Software Impact Ground Truth**: **23 files** have verified architectural relationships:
-   - 21 direct callers / test executions (`CALLS_DIRECT`, `COVERS_TEST_EXECUTION`)
-   - 1 package barrel re-export (`EXPOSES_PACKAGE`)
-   - 1 negative-assertion invariant test (`COVERS_TEST_INVARIANT`)
-3. **Unreferenced / Spurious Annotation**: **1 file** (`tests/test_explainable_listing_preflight.py`) contains an unreferenced import of the container class with zero method calls and zero mock assertions (`HEURISTIC_TEXTUAL_ONLY`).
+This rigorous source-code audit reconciles the denominators into six mutually exclusive, unambiguous categories:
+
+| Category | Description | Count | Current Discovered | Current Recall |
+|---|---|:---:|:---:|:---:|
+| **Symbol Definition Files** | Files defining the target symbol (`DEFINES_SYMBOL`). | **3** | **3** | **100.0%** |
+| **Direct Caller & Test Invocations** | Files containing verified direct syntax invocations (`CALLS_DIRECT`, `COVERS_TEST_EXECUTION`). | **17** | **17** | **100.0%** |
+| **Indirect Dispatch** | Verified receiver or container delegation (`DISPATCHES_INDIRECT`). | **1** | **1** | **100.0%** |
+| **Negative Invariant Tests** | Verified test asserting non-invocation (`COVERS_TEST_INVARIANT`, `execution_observed=False`). | **1** | **0** | **0.0%** |
+| **Package Exposure** | Package `__init__.py` exposing enclosing container class (`EXPOSES_PACKAGE`). | **1** | **0** | **0.0%** |
+| **Spurious / Unreferenced** | Unused class import with zero execution or mock binding (`HEURISTIC_TEXTUAL_ONLY`). | **1** | **0** | Excluded |
+| **Total Benchmark Universe** | All files in historical benchmark fixture. | **24** | **21** | — |
 
 ---
 
@@ -71,30 +74,52 @@ This rigorous source-code audit establishes:
 
 ---
 
-## 3. The 3 Separate Phase 10 Metrics
+## 3. The Reconciled Phase 10 Orthogonal Accuracy Metrics
 
-To eliminate Goodhart's Law, Pi Lite formalizes three distinct accuracy equations:
+To eliminate denominator confusion and prevent Goodhart's Law, Pi Lite formalizes five distinct, independent metrics:
 
 ### Metric 1: Direct Invocation Recall
-Evaluates code and tests that actively execute the target method via verified direct call or verified receiver dispatch:
-$$\text{Direct Invocation Recall} = \frac{|\text{Discovered } (\text{CALLS\_DIRECT} \cup \text{DISPATCHES\_INDIRECT} \cup \text{COVERS\_TEST\_EXECUTION}) \cap \text{GT}_{\text{invocation}}|}{|\text{GT}_{\text{invocation}}|}$$
-- Ground Truth: **21 files** (Q1: 10, Q2: 4, Q3: 7)
-- Current Discovered: **21 files**
-- **Current Direct Invocation Recall: 100.0% (21/21)**
+Evaluates code and tests that directly invoke the target method via verified syntactic AST calls (`CALLS_DIRECT`, `COVERS_TEST_EXECUTION`):
+$$\text{Direct Invocation Recall} = \frac{|\text{Discovered Direct Invocations} \cap \text{GT}_{\text{direct\_invocations}}|}{|\text{GT}_{\text{direct\_invocations}}|}$$
+- Ground Truth: **17 files** (Q1: 9, Q2: 3, Q3: 5)
+- Current Discovered: **17 files**
+- **Current Direct Invocation Recall: 100.0% (17/17)**
 
 ### Metric 2: Indirect Dispatch Recall
 Evaluates verified indirect dispatch paths (dependency injection, service locator, dynamic receiver binding):
-$$\text{Indirect Dispatch Recall} = \frac{|\text{Discovered } \text{DISPATCHES\_INDIRECT} \cap \text{GT}_{\text{indirect}}|}{|\text{GT}_{\text{indirect}}|}$$
+$$\text{Indirect Dispatch Recall} = \frac{|\text{Discovered } \text{DISPATCHES\_INDIRECT} \cap \text{GT}_{\text{indirect\_dispatch}}|}{|\text{GT}_{\text{indirect\_dispatch}}|}$$
 - Ground Truth: **1 file** (`catalog/reconciliation/refresh_adapter.py`)
 - Current Discovered: **1 file**
 - **Current Indirect Dispatch Recall: 100.0% (1/1)**
 
-### Metric 3: Broad Software Impact Recall
-Evaluates the full software blast radius across direct invocations, verified invariant tests, and package API exposures:
-$$\text{Broad Impact Recall} = \frac{|\text{Discovered } (\text{All Verified Typed Edges}) \cap \text{GT}_{\text{broad}}|}{|\text{GT}_{\text{broad}}|}$$
-- Ground Truth: **23 files** (21 invocation + 1 invariant test + 1 package export)
+### Metric 3: Combined Invocation Recall
+Combines verified direct invocations and verified indirect dispatch paths:
+$$\text{Combined Invocation Recall} = \frac{|\text{Discovered Invocations} \cap \text{GT}_{\text{all\_invocations}}|}{|\text{GT}_{\text{all\_invocations}}|}$$
+- Ground Truth: **18 files** (17 direct + 1 indirect dispatch)
+- Current Discovered: **18 files**
+- **Current Combined Invocation Recall: 100.0% (18/18)**
+
+### Metric 4: Target Definition Coverage
+Verifies that the file defining the target symbol is identified as the root definition:
+$$\text{Definition Coverage} = \frac{|\text{Discovered Definitions} \cap \text{GT}_{\text{definitions}}|}{|\text{GT}_{\text{definitions}}|}$$
+- Ground Truth: **3 files** (Q1: `submission.py`, Q2: `submission_sync.py`, Q3: `reconciler.py`)
+- Current Discovered: **3 files**
+- **Current Definition Coverage: 100.0% (3/3)**
+
+### Metric 5: Broad Software Impact Recall (External Impact Only)
+Evaluates the full external software blast radius across direct invocations, indirect dispatch, verified invariant tests, and package API exposures (excluding root definitions):
+$$\text{Broad Impact Recall} = \frac{|\text{Discovered External Impact} \cap \text{GT}_{\text{broad\_external}}|}{|\text{GT}_{\text{broad\_external}}|}$$
+- Ground Truth: **20 files** (17 direct + 1 indirect + 1 invariant test + 1 package exposure)
   *(Note: `tests/test_explainable_listing_preflight.py` is excluded as a verified spurious unreferenced import).*
-- Current Discovered: **21 files**
+- Current Discovered: **18 files** (17 direct + 1 indirect)
+- Current Broad Impact Recall: **90.0% (18/20)**
+- Target in Phase 10: **20 / 20 (100.0%)** via verified `COVERS_TEST` (`execution_observed=False`) and `EXPOSES_PACKAGE` -> `DECLARES_METHOD` traversal.
+
+### Optional Metric 6: Inclusive Blast Radius Recall (Including Root Definitions)
+$$\text{Inclusive Impact Recall} = \frac{|\text{Discovered Inclusive Impact} \cap \text{GT}_{\text{inclusive}}|}{|\text{GT}_{\text{inclusive}}|}$$
+- Ground Truth: **23 files** (3 definitions + 20 external impact)
+- Current Discovered: **21 files** (3 definitions + 18 external impact)
+- Current Inclusive Recall: **91.3% (21/23)**
 - Target in Phase 10: **23 / 23 (100.0%)**
 
 ---
