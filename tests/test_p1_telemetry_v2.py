@@ -283,7 +283,9 @@ async def test_cbm_client_telemetry_persistence_failure():
 @pytest.mark.asyncio
 async def test_cbm_client_receiver_side_idempotent_deduplication(tmp_path):
     """Verifies that replaying the exact same event_id + payload returns existing receipt without appending."""
-    client = CBMClient()
+    db_file = tmp_path / "telemetry_events.db"
+    log_dir = tmp_path / "logs"
+    client = CBMClient(telemetry_db_path=db_file, log_dir=log_dir)
     payload = {
         "event_id": "dedup-uuid-100",
         "event": "tests_run",
@@ -304,11 +306,20 @@ async def test_cbm_client_receiver_side_idempotent_deduplication(tmp_path):
     assert res2["event_id"] == "dedup-uuid-100"
     assert res2["idempotent_replay"] is True
 
+    # Verify telemetry.log contains only 1 entry
+    log_file = log_dir / "telemetry.log"
+    assert log_file.exists()
+    lines = [json.loads(line) for line in log_file.read_text().strip().split("\n") if line]
+    assert len(lines) == 1
+    assert lines[0]["event_id"] == "dedup-uuid-100"
+
 
 @pytest.mark.asyncio
-async def test_cbm_client_receiver_side_integrity_conflict_rejection():
+async def test_cbm_client_receiver_side_integrity_conflict_rejection(tmp_path):
     """Verifies that sending the same event_id with a conflicting payload is rejected as an integrity violation."""
-    client = CBMClient()
+    db_file = tmp_path / "telemetry_events.db"
+    log_dir = tmp_path / "logs"
+    client = CBMClient(telemetry_db_path=db_file, log_dir=log_dir)
     payload1 = {
         "event_id": "conflict-uuid-200",
         "event": "tests_run",
@@ -332,3 +343,54 @@ async def test_cbm_client_receiver_side_integrity_conflict_rejection():
     assert res2["success"] is False
     assert "Integrity conflict" in res2["error"]
     assert "conflict-uuid-200" in res2["error"]
+
+
+@pytest.mark.asyncio
+async def test_cbm_client_receiver_side_restart_recovery(tmp_path):
+    """Verifies durable SQLite deduplication survives receiver process restarts."""
+    db_file = tmp_path / "telemetry_events.db"
+    log_dir = tmp_path / "logs"
+
+    # Process 1: instantiate CBMClient, record event
+    client1 = CBMClient(telemetry_db_path=db_file, log_dir=log_dir)
+    payload = {
+        "event_id": "restart-uuid-300",
+        "event": "tests_run",
+        "passed": 15,
+        "failed": 0,
+        "success": True,
+    }
+    res1 = await client1.execute("record_outcome", payload)
+    assert res1["status"] == "recorded"
+    assert res1["event_id"] == "restart-uuid-300"
+    assert "idempotent_replay" not in res1
+
+    # Simulate process termination: destroy client1
+    del client1
+
+    # Process 2: instantiate a brand new CBMClient pointing to same durable storage
+    client2 = CBMClient(telemetry_db_path=db_file, log_dir=log_dir)
+
+    # Sender retries identical event after receiver restart
+    res2 = await client2.execute("record_outcome", payload)
+    assert res2["status"] == "recorded"
+    assert res2["event_id"] == "restart-uuid-300"
+    assert res2["idempotent_replay"] is True
+
+    # Verify telemetry.log still has only 1 entry (no duplicate appended on restart replay)
+    log_file = log_dir / "telemetry.log"
+    lines = [json.loads(line) for line in log_file.read_text().strip().split("\n") if line]
+    assert len(lines) == 1
+    assert lines[0]["event_id"] == "restart-uuid-300"
+
+    # Sender attempts to reuse event_id with conflicting payload after restart
+    conflicting_payload = {
+        "event_id": "restart-uuid-300",
+        "event": "tests_run",
+        "passed": 999,
+        "failed": 10,
+    }
+    res3 = await client2.execute("record_outcome", conflicting_payload)
+    assert res3["status"] == "rejected"
+    assert res3["success"] is False
+    assert "Integrity conflict" in res3["error"]

@@ -70,22 +70,22 @@ To ensure scientific rigor and avoid overgeneralizing empirical trial results, r
 ### 1.6 Telemetry Reliability Hardening & Invariants
 - **Default-Deny Invariant**: Validated by `test_unclassified_tool_defaults_to_strict_rejection`. Any tool outside `TELEMETRY_TOOLS` strictly rejects unknown arguments.
 - **Acknowledgement-Based Delivery**: Validated by `test_socket_success_prevents_duplicate_fallback`, `test_socket_missing_or_error_ack_engages_fallback`, and `test_socket_event_id_mismatch_engages_fallback`. The client checks matching `event_id` and durable status before suppressing local JSONL fallback.
-- **Receiver-Side Idempotent Deduplication Invariant**: Validated by `test_cbm_client_receiver_side_idempotent_deduplication` and `test_cbm_client_receiver_side_integrity_conflict_rejection` in [`tests/test_p1_telemetry_v2.py`](../../tests/test_p1_telemetry_v2.py). The receiver in `mcp_server/cbm_client.py` keys incoming events by `(event_id, payload_sha256)`. If the same `event_id` is re-received with an identical payload hash (such as during network retries), it returns `{status: "recorded", event_id: ..., idempotent_replay: True}` without appending a duplicate record to `telemetry.log`. If the same `event_id` is presented with differing payload data, the receiver strictly fails closed with an integrity conflict rejection.
+- **Durable Receiver-Side Deduplication & Restart Recovery**: Validated by `test_cbm_client_receiver_side_idempotent_deduplication`, `test_cbm_client_receiver_side_integrity_conflict_rejection`, and `test_cbm_client_receiver_side_restart_recovery` in [`tests/test_p1_telemetry_v2.py`](../../tests/test_p1_telemetry_v2.py). The receiver in `mcp_server/cbm_client.py` uses persistent SQLite (`telemetry_events` table in WAL mode with a unique `event_id` constraint) to record `(event_id, payload_sha256)`. Deduplication survives process restarts: retried events return the existing receipt with `idempotent_replay: True` and zero redundant log writes, while conflicting payloads fail closed with an integrity violation.
 - **Concurrent Safe Append**: Validated by `test_concurrent_flock_ledger_integrity` using multiprocessing and `fcntl.flock`.
-- **Regression Suite**: 374 passed, 2 skipped across `pi_lite`.
+- **Regression Suite**: 376 passed, 2 skipped across `pi_lite`.
 
-### 1.7 Track B Measured Telemetry Efficiency Benchmark
+### 1.7 Track B Modeled Telemetry Efficiency Benchmark
 A controlled empirical benchmark ([`scripts/benchmark_telemetry_efficiency.py`](../../scripts/benchmark_telemetry_efficiency.py)) measured the performance differential between manual agent telemetry (`pytest` execution followed by a manual `tests_run` MCP tool call) and automated in-process telemetry (`python3 -m pi_lite.runner pytest`):
 
-| Metric Dimension | Manual Baseline (Control) | Automated Runner (Treatment) | Measured Differential | Verification |
+| Metric Dimension | Manual Baseline (Control) | Automated Runner (Treatment) | Differential | Epistemic Status |
 |---|:---:|:---:|:---:|---|
-| **Total Tokens Consumed** | 5,465 | 453 | **-91.71%** | Direct measured token reduction |
-| **Mean Tokens / Run** | 1,093.0 | 90.6 | **-1,002.4 tok/run** | Eliminates turn 2 transcript overhead |
-| **Total Tool Calls** | 10 | 5 | **-50.0%** | Eliminates manual `tests_run` calls |
-| **Cumulative Cost** | \$0.0227 | \$0.0029 | **-87.21%** | Anthropic Sonnet 3.5 pricing schedule |
+| **Estimated Interaction Tokens** | 5,465 | 453 | **-91.71%** | Modeled transcript footprint avoided |
+| **Mean Tokens / Run** | 1,093.0 | 90.6 | **-1,002.4 tok/run** | Eliminates Turn 2 transcript overhead |
+| **Total Tool Calls** | 10 | 5 | **-50.0%** | Structural elimination of manual `tests_run` calls |
+| **Modeled Cost** | \$0.0227 | \$0.0029 | **-87.21%** | Modeled Sonnet pricing schedule |
 | **Mean Latency / Run** | 1.60s | 1.68s | **~neutral** | Hook adds negligible execution overhead |
 
-*Finding*: Automated in-process telemetry reduces token consumption per test cycle by **91.71%** (saving **~1,002 tokens per test run**). For a typical developer session with 10–20 test cycles, this accounts for **10,000 – 20,000+ actual tokens saved**.
+*Finding & Accounting Qualification*: Automated in-process telemetry reduces **modeled interaction exchange tokens** by **91.71%** (saving **~1,002 tokens per test cycle**) by eliminating Turn 2 reflection, manual schema overhead, and response tokens. The **50.0% reduction in agent tool calls** is an invariant architectural improvement. As clarified in the benchmark report, this metric models the avoided transcript exchange footprint rather than end-of-month billed provider token invoices (which depend on prompt caching hits and multi-turn context accumulation).
 
 ---
 
@@ -102,18 +102,21 @@ The following findings represent empirical observations from the 30-run controll
 
 ---
 
-## 3. Release Closure Status Before `main` Merge
+## 3. Release Closure & Main Integration Status
 
-The outstanding blockers for merging `feat/phase-8c-agent-workflow-evaluation` to `main` have been resolved as follows:
+The Phase 8C release closure has reached the following milestones:
 
-1. **Track B Telemetry Efficiency Benchmark**: **COMPLETED & VERIFIED**  
-   - Empirical benchmark executed and documented in [`docs/architecture/telemetry_efficiency_benchmark_report.md`](telemetry_efficiency_benchmark_report.md).
-2. **Receiver-Side Idempotent Deduplication**: **COMPLETED & VERIFIED**  
-   - Deduplication invariant implemented in `mcp_server/cbm_client.py` and validated by 2 unit tests in `tests/test_p1_telemetry_v2.py`.
-3. **Formal Production Release Gate**: **READY FOR EXECUTION**  
-   - Architecture invariants checked, isolation verified, and test suite green.
-4. **Phase 9 Sequencing**: **ENFORCED**  
-   - Strict lifecycle separation maintained: Phase 9 (Semantic Intelligence Layer) remains strictly queued after Phase 8C release closure and merge to `main`.
+1. **Track B Telemetry Efficiency Benchmark**: **COMPLETED & QUALIFIED**  
+   - Empirical benchmark executed and documented in [`docs/architecture/telemetry_efficiency_benchmark_report.md`](telemetry_efficiency_benchmark_report.md). Modeled interaction exchange tokens reduced by 91.71%; tool calls reduced by 50.0%.
+2. **Durable Receiver-Side Deduplication & Restart Recovery**: **COMPLETED & PERSISTED**  
+   - Deduplication invariant backed by SQLite (`telemetry_events` table in `telemetry_events.db`). Validated across process restarts by `test_cbm_client_receiver_side_restart_recovery`.
+3. **Repository Integration**: **MERGED INTO MAIN**  
+   - Fast-forward merged into `main` at commit `5338d60`. Clean working tree and 376 passing regression tests.
+4. **Lifecycle & Certification Distinction**:  
+   - *Code Integration*: Completed and merged into `main`.
+   - *Formal Production Deployment Certification*: Preserved as a distinct operational step requiring independent deployment verification (`deploy_gate.sh`) and signed release manifests prior to live rollouts.
+5. **Phase 9 Readiness**: **ARCHITECTURE DESIGN APPROVED**  
+   - With Phase 8C fully integrated and durable, Phase 9A (Semantic Intelligence Architecture) design planning is authorized to begin.
 
 ---
 

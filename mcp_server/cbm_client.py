@@ -5,6 +5,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import sqlite3
 import time
 from typing import Any, Optional
 from mcp_server.working_tree_overlay import WorkingTreeOverlay
@@ -53,7 +54,12 @@ def normalize_and_sanitize_path(raw_path: str, target_ws: str | Path | None = No
 
 
 class CBMClient:
-    def __init__(self, semaphore: asyncio.Semaphore | None = None):
+    def __init__(
+        self,
+        semaphore: asyncio.Semaphore | None = None,
+        telemetry_db_path: Path | str | None = None,
+        log_dir: Path | str | None = None,
+    ):
         home = Path(__file__).resolve().parents[1]
         self.bin_path = home / ".pi_lite" / "bin" / "codebase-memory-mcp"
         self._last_index_time = 0.0
@@ -66,7 +72,33 @@ class CBMClient:
             busy_timeout_ms=5000,
         )
         self.shadow_ledger = ShadowAuditLedger(max_records=1000)
-        self._seen_telemetry_events: dict[str, dict[str, Any]] = {}
+        self.log_dir = Path(log_dir) if log_dir else (home / "logs")
+        self.telemetry_db_path = Path(telemetry_db_path) if telemetry_db_path else (self.log_dir / "telemetry_events.db")
+        self._ensure_telemetry_db_initialized()
+
+    def _ensure_telemetry_db_initialized(self) -> None:
+        """Initializes durable SQLite telemetry deduplication database with WAL mode."""
+        try:
+            self.telemetry_db_path.parent.mkdir(parents=True, exist_ok=True)
+            with sqlite3.connect(str(self.telemetry_db_path), timeout=5.0) as conn:
+                conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("PRAGMA busy_timeout=5000;")
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS telemetry_events (
+                        event_id TEXT PRIMARY KEY,
+                        payload_hash TEXT NOT NULL,
+                        receipt_json TEXT NOT NULL,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    );
+                    """
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_telemetry_events_hash ON telemetry_events (payload_hash);"
+                )
+                conn.commit()
+        except Exception as e:
+            logger.warning(f"Failed to initialize telemetry database at {self.telemetry_db_path}: {e}")
 
     def get_shadow_summary(self) -> dict:
         """Returns the summary statistics of all recorded shadow comparative runs."""
@@ -154,41 +186,46 @@ class CBMClient:
     async def execute(self, tool_name: str, payload: dict | None = None, **kwargs) -> dict:
         payload = dict(payload or {})
 
-        # 1. Telemetry Logger & Receiver-Side Idempotent Deduplication
+        # 1. Telemetry Logger & Receiver-Side Durable Idempotent Deduplication
         if tool_name == "record_outcome":
-            log_dir = Path(__file__).resolve().parents[1] / "logs"
+            log_dir = self.log_dir
             event_id = payload.get("event_id")
 
             if event_id:
                 canonical = {k: v for k, v in payload.items() if k not in ("client_sent_at", "transient_meta")}
                 payload_hash = hashlib.sha256(json.dumps(canonical, sort_keys=True).encode("utf-8")).hexdigest()
 
-                if event_id in self._seen_telemetry_events:
-                    existing = self._seen_telemetry_events[event_id]
-                    if existing["hash"] == payload_hash:
-                        # Same event_id + same payload -> return existing receipt, skip append
-                        return {
-                            "status": "recorded",
-                            "event": payload.get("event"),
-                            "event_id": event_id,
-                            "idempotent_replay": True,
-                            "success": payload.get("success", True),
-                            "data": payload,
-                        }
-                    else:
-                        # Same event_id + different payload -> reject as integrity conflict
-                        logger.warning(
-                            "Integrity conflict: event_id '%s' received with differing payload hash (%s != %s)",
-                            event_id, payload_hash, existing["hash"],
+                try:
+                    with sqlite3.connect(str(self.telemetry_db_path), timeout=5.0) as conn:
+                        cursor = conn.cursor()
+                        cursor.execute(
+                            "SELECT payload_hash, receipt_json FROM telemetry_events WHERE event_id = ?",
+                            (str(event_id),),
                         )
-                        return {
-                            "status": "rejected",
-                            "event": payload.get("event"),
-                            "event_id": event_id,
-                            "error": f"Integrity conflict: event_id '{event_id}' already registered with different payload",
-                            "success": False,
-                            "data": payload,
-                        }
+                        row = cursor.fetchone()
+                        if row is not None:
+                            existing_hash, receipt_json_str = row
+                            if existing_hash == payload_hash:
+                                # Same event_id + same payload -> return existing receipt, skip append
+                                receipt = json.loads(receipt_json_str)
+                                receipt["idempotent_replay"] = True
+                                return receipt
+                            else:
+                                # Same event_id + different payload -> reject as integrity conflict
+                                logger.warning(
+                                    "Integrity conflict: event_id '%s' received with differing payload hash (%s != %s)",
+                                    event_id, payload_hash, existing_hash,
+                                )
+                                return {
+                                    "status": "rejected",
+                                    "event": payload.get("event"),
+                                    "event_id": event_id,
+                                    "error": f"Integrity conflict: event_id '{event_id}' already registered with different payload",
+                                    "success": False,
+                                    "data": payload,
+                                }
+                except Exception as db_err:
+                    logger.warning(f"Durable dedup query error: {db_err}")
 
             try:
                 log_dir.mkdir(exist_ok=True)
@@ -204,10 +241,35 @@ class CBMClient:
                 }
                 if event_id:
                     res["event_id"] = event_id
-                    self._seen_telemetry_events[event_id] = {
-                        "hash": payload_hash,
-                        "receipt": res,
-                    }
+                    try:
+                        with sqlite3.connect(str(self.telemetry_db_path), timeout=5.0) as conn:
+                            conn.execute(
+                                """
+                                INSERT INTO telemetry_events (event_id, payload_hash, receipt_json)
+                                VALUES (?, ?, ?)
+                                """,
+                                (str(event_id), payload_hash, json.dumps(res)),
+                            )
+                            conn.commit()
+                    except sqlite3.IntegrityError:
+                        # Concurrent race: another worker persisted this event_id
+                        try:
+                            with sqlite3.connect(str(self.telemetry_db_path), timeout=5.0) as conn:
+                                cursor = conn.cursor()
+                                cursor.execute(
+                                    "SELECT payload_hash, receipt_json FROM telemetry_events WHERE event_id = ?",
+                                    (str(event_id),),
+                                )
+                                race_row = cursor.fetchone()
+                                if race_row and race_row[0] == payload_hash:
+                                    race_receipt = json.loads(race_row[1])
+                                    race_receipt["idempotent_replay"] = True
+                                    return race_receipt
+                        except Exception:
+                            pass
+                    except Exception as db_err:
+                        logger.warning(f"Durable dedup insert error: {db_err}")
+
                 return res
             except Exception as e:
                 logger.error(f"Failed to write telemetry: {e}")
