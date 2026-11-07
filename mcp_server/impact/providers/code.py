@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import ast
+from collections import OrderedDict
+import hashlib
 import logging
 import os
 from pathlib import Path
+import re
 import subprocess
+import sys
 from typing import Any
 
 from ...cbm_sqlite import open_generation_read_session
@@ -22,6 +26,48 @@ from ..models import (
 from .base import ImpactProvider, ProviderResult, ProviderStatus
 
 logger = logging.getLogger(__name__)
+
+
+class BoundedASTCache:
+    """Bounded in-memory LRU cache for parsed Python ASTs keyed by content SHA-256 and parser version."""
+
+    def __init__(self, maxsize: int = 1024):
+        self._maxsize = maxsize
+        self._cache: OrderedDict[tuple[str, tuple[int, int, int]], ast.AST] = OrderedDict()
+        self._hits = 0
+        self._misses = 0
+
+    def get_or_parse(self, text: str, filename: str = "<unknown>") -> ast.AST:
+        content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        key = (content_hash, sys.version_info[:3])
+        if key in self._cache:
+            self._hits += 1
+            self._cache.move_to_end(key)
+            return self._cache[key]
+
+        self._misses += 1
+        tree = ast.parse(text, filename=filename)
+        self._cache[key] = tree
+        if len(self._cache) > self._maxsize:
+            self._cache.popitem(last=False)
+        return tree
+
+    @property
+    def stats(self) -> dict[str, int]:
+        return {
+            "hits": self._hits,
+            "misses": self._misses,
+            "size": len(self._cache),
+            "maxsize": self._maxsize,
+        }
+
+    def clear(self):
+        self._cache.clear()
+        self._hits = 0
+        self._misses = 0
+
+
+_AST_CACHE = BoundedASTCache(maxsize=1024)
 
 
 class CallSiteVisitor(ast.NodeVisitor):
@@ -71,6 +117,8 @@ class CallSiteVisitor(ast.NodeVisitor):
             mod_stem = alias.name.split(".")[-1]
             self.imported_modules.add(mod_stem)
             self.imported_modules.add(alias.name)
+            if alias.asname:
+                self.imported_modules.add(alias.asname)
         self.generic_visit(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom):
@@ -80,6 +128,16 @@ class CallSiteVisitor(ast.NodeVisitor):
             self.imported_modules.add(node.module)
         for alias in node.names:
             self.imported_modules.add(alias.name)
+            if alias.asname:
+                self.imported_modules.add(alias.asname)
+                # Alias tracking for: from module import target_sym as alias_name
+                current_scope = self.scope_stack[-1] if self.scope_stack else None
+                if alias.name in self.target_symbols:
+                    if current_scope:
+                        self.local_name_aliases.setdefault(current_scope, {})[alias.asname] = alias.name
+                    else:
+                        self.module_name_aliases[alias.asname] = alias.name
+
             if not self.arg_filter and not self.contract_key:
                 if alias.name in self.target_symbols:
                     caller = self.scope_stack[-1] if self.scope_stack else self.file_rel
@@ -95,7 +153,34 @@ class CallSiteVisitor(ast.NodeVisitor):
                     })
         self.generic_visit(node)
 
+    def _check_decorators(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+        for dec in node.decorator_list:
+            dec_sym: str | None = None
+            if isinstance(dec, ast.Name):
+                dec_sym = dec.id
+            elif isinstance(dec, ast.Attribute):
+                dec_sym = dec.attr
+            elif isinstance(dec, ast.Call):
+                if isinstance(dec.func, ast.Name):
+                    dec_sym = dec.func.id
+                elif isinstance(dec.func, ast.Attribute):
+                    dec_sym = dec.func.attr
+
+            if dec_sym and (dec_sym in self.target_symbols or dec_sym in self.module_name_aliases):
+                resolved_sym = self.module_name_aliases.get(dec_sym, dec_sym)
+                self.confirmed_calls.append({
+                    "caller": node.name,
+                    "symbol": resolved_sym,
+                    "line": getattr(dec, "lineno", getattr(node, "lineno", 0)),
+                    "evidence": f"AST decorator @{dec_sym} on {node.name}",
+                    "res_evidence": ResolutionEvidence.STATIC_RESOLVED.value,
+                    "confidence": 0.85 if self.is_test else 1.0,
+                    "tier": ConfidenceTier.CONFIRMED_TRANSITIVE.value if self.is_test else ConfidenceTier.CONFIRMED_DIRECT.value,
+                    "classification": "unit_test" if self.is_test else "decorator_target",
+                })
+
     def visit_FunctionDef(self, node: ast.FunctionDef):
+        self._check_decorators(node)
         self.scope_stack.append(node.name)
         params = {a.arg for a in node.args.args}
         if node.args.vararg:
@@ -114,6 +199,7 @@ class CallSiteVisitor(ast.NodeVisitor):
         self.scope_stack.pop()
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef):
+        self._check_decorators(node)
         self.scope_stack.append(node.name)
         params = {a.arg for a in node.args.args}
         if node.args.vararg:
@@ -132,6 +218,7 @@ class CallSiteVisitor(ast.NodeVisitor):
         self.scope_stack.pop()
 
     def visit_ClassDef(self, node: ast.ClassDef):
+        self._check_decorators(node)
         self.scope_stack.append(node.name)
         self.generic_visit(node)
         self.scope_stack.pop()
@@ -552,7 +639,7 @@ class CodeImpactProvider(ImpactProvider):
                 if abs_path.suffix == ".py" and abs_path.is_file():
                     try:
                         text = abs_path.read_text(encoding="utf-8", errors="ignore")
-                        tree = ast.parse(text)
+                        tree = _AST_CACHE.get_or_parse(text, filename=rel_path)
                         for node in ast.walk(tree):
                             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                                 if node.name not in symbols_analyzed and (not query.symbols or node.name in query.symbols):
@@ -770,6 +857,23 @@ class CodeImpactProvider(ImpactProvider):
             # Stage 3: Scan workspace files if CBM not used, if CBM yielded 0 candidates, or if index freshness is uncertain
             should_scan_workspace = (not used_cbm_index) or (len(candidate_files_to_scan) == 0) or (not index_verified)
             if should_scan_workspace:
+                # Precompile import patterns for target module stems to detect Python import statements:
+                # 1. from [pkg.]stem[.sub] import ...
+                # 2. from [pkg] import ... stem ...
+                # 3. from [pkg] import ( ... stem ... )
+                # 4. import [pkg.]stem [as ...]
+                import_patterns = []
+                for stem in target_stems:
+                    if stem:
+                        pat = re.compile(
+                            rf"(?:from\s+[\w\.]*?{re.escape(stem)}(?:\.[\w\.]+)?\s+import"
+                            rf"|from\s+[\w\.]+\s+import\s+[^#\n]*\b{re.escape(stem)}\b"
+                            rf"|from\s+[\w\.]+\s+import\s*\([^)]*\b{re.escape(stem)}\b"
+                            rf"|import\s+[^#\n]*\b[\w\.]*{re.escape(stem)}\b)",
+                            re.MULTILINE | re.DOTALL,
+                        )
+                        import_patterns.append(pat)
+
                 for candidate_file in root.rglob("*.py"):
                     if scanned_files_count >= max_scan_budget:
                         search_budget_exhausted = True
@@ -784,8 +888,12 @@ class CodeImpactProvider(ImpactProvider):
                         cf_text = candidate_file.read_text(encoding="utf-8", errors="ignore")
                         matches_sym = any(s in cf_text for s in target_set) if target_set else False
                         matches_contract = bool(contract_key and contract_key in cf_text)
-                        matches_file = any(stem in cf_text for stem in target_stems) if target_stems else False
-                        if matches_sym or matches_contract or matches_file:
+                        matches_import = any(pat.search(cf_text) for pat in import_patterns) if import_patterns else False
+
+                        # Python selective prefiltering policy:
+                        # Include if direct target symbol match, contract-specific match, or qualified import match.
+                        # Generic module-stem substring match alone is not treated as sufficient for AST queuing.
+                        if matches_sym or matches_contract or matches_import:
                             candidate_files_to_scan.add(candidate_file)
                     except Exception:
                         continue
@@ -813,7 +921,7 @@ class CodeImpactProvider(ImpactProvider):
                     cf_rel = candidate_file.relative_to(root).as_posix()
                     cf_text = candidate_file.read_text(encoding="utf-8", errors="ignore")
 
-                    c_tree = ast.parse(cf_text)
+                    c_tree = _AST_CACHE.get_or_parse(cf_text, filename=cf_rel)
                     is_test = "test" in cf_rel.lower()
                     visitor = CallSiteVisitor(
                         target_symbols=target_set,
@@ -1009,5 +1117,6 @@ class CodeImpactProvider(ImpactProvider):
                 "candidates_evaluated": len(candidate_files_to_scan),
                 "cbm_index_used": used_cbm_index,
                 "search_budget_exhausted": search_budget_exhausted,
+                "ast_cache_stats": _AST_CACHE.stats,
             },
         )
