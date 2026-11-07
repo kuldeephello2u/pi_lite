@@ -1,0 +1,469 @@
+{
+  "schema_version": "1.0.0",
+  "metadata": {
+    "generated_at": "2026-11-07T19:43:48.562257+00:00",
+    "total_candidates_adjudicated": 26,
+    "scenarios_evaluated": [
+      "Q1",
+      "Q2",
+      "Q3"
+    ],
+    "summary_by_classification": {
+      "VERIFIED_DIRECT_CALL": 0,
+      "VERIFIED_INDIRECT_DISPATCH": 0,
+      "VERIFIED_TEST_COVERAGE": 0,
+      "STRUCTURAL_RELATIONSHIP": 0,
+      "HEURISTIC_CANDIDATE": 22,
+      "VERIFIED_UNRELATED": 4,
+      "UNRESOLVED": 0
+    },
+    "summary_by_scenario": {
+      "Q1": 1,
+      "Q2": 0,
+      "Q3": 25
+    }
+  },
+  "adjudicated_candidates": [
+    {
+      "candidate_id": "Q1-CAND-01",
+      "scenario_id": "Q1",
+      "target_file": "catalog/amazon/submission.py",
+      "target_symbol": "execute_live_submission",
+      "candidate_file": "docs/archive/milestone_scripts/qualify_phase11c2.py",
+      "emitted_as": "direct_callers",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "archived_milestone_script",
+      "target_entity_called": "SpApiSubmissionAdapter.execute_live_submission",
+      "line_numbers": [
+        184,
+        196,
+        234
+      ],
+      "source_snippet": "rec1 = adapter.execute_live_submission(package=pkg, sku=single_sku, seller_id=seller_id, approval=appr_single, human_approved=True)",
+      "reasoning": "Archived qualification script in docs/archive/milestone_scripts/. While it imports SpApiSubmissionAdapter and executes the method in a historical test context, it is retired milestone documentation and not an active production caller or test suite component. Classified internally as HEURISTIC_TEXTUAL with confidence 0.50."
+    },
+    {
+      "candidate_id": "Q3-CAND-01",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "catalog/domain_lite/drift.py",
+      "emitted_as": "direct_callers",
+      "classification": "VERIFIED_UNRELATED",
+      "sub_classification": "unrelated_dynamic_getattr",
+      "target_entity_called": "getattr(val, k)",
+      "line_numbers": [
+        2368
+      ],
+      "source_snippet": "val = getattr(val, k) if hasattr(val, k) else None",
+      "reasoning": "Emitted due to generic dynamic reflection warning on getattr in __getitem__ mapping lookup. Does not call reconcile, does not import reconciler or reconciliation modules."
+    },
+    {
+      "candidate_id": "Q3-CAND-02",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "catalog/ontology/reconciliation.py",
+      "emitted_as": "direct_callers",
+      "classification": "VERIFIED_UNRELATED",
+      "sub_classification": "unrelated_dynamic_getattr",
+      "target_entity_called": "getattr(obj, attr)",
+      "line_numbers": [
+        567
+      ],
+      "source_snippet": "val = getattr(comp, attr, None)",
+      "reasoning": "Emitted due to dynamic reflection warning on getattr in _dict_to_canonical in ontology domain. Does not call ListingStatusReconciler.reconcile."
+    },
+    {
+      "candidate_id": "Q3-CAND-03",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "catalog/services/amazon_service.py",
+      "emitted_as": "direct_callers",
+      "classification": "VERIFIED_UNRELATED",
+      "sub_classification": "unrelated_dynamic_getattr",
+      "target_entity_called": "getattr(pkg, attr)",
+      "line_numbers": [
+        235
+      ],
+      "source_snippet": "val = getattr(pkg, field_name, None)",
+      "reasoning": "Emitted due to dynamic reflection warning on getattr in prepare_sp_api_submission_package. Also has reconcile_submission on submission_adapter, but does not call ListingStatusReconciler.reconcile."
+    },
+    {
+      "candidate_id": "Q3-CAND-04",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "catalog/regulatory/attribute_patch_bridge.py",
+      "emitted_as": "direct_callers",
+      "classification": "VERIFIED_UNRELATED",
+      "sub_classification": "distinct_method_name",
+      "target_entity_called": "AttributePatchBridge.reconcile_batch",
+      "line_numbers": [
+        1096
+      ],
+      "source_snippet": "bridge.reconcile_batch(manifest_path=args.batch)",
+      "reasoning": "Calls reconcile_batch on AttributePatchBridge. Substring match on reconcile, but a distinct method on a distinct domain bridge class."
+    },
+    {
+      "candidate_id": "Q3-CAND-05",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "catalog/regulatory/authorize.py",
+      "emitted_as": "direct_callers",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "domain_method_name_collision",
+      "target_entity_called": "RegulatoryResolver.reconcile",
+      "line_numbers": [
+        454
+      ],
+      "source_snippet": "resolver.reconcile(sku=bundle.sku, brand=bundle.brand, manufacturer_entity=bundle.manufacturer)",
+      "reasoning": "Method name collision. Calls RegulatoryResolver.reconcile to reconcile statutory and brand legal facts. Does not import or call ListingStatusReconciler."
+    },
+    {
+      "candidate_id": "Q3-CAND-06",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "catalog/regulatory/certify.py",
+      "emitted_as": "direct_callers",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "domain_method_name_collision",
+      "target_entity_called": "RegulatoryResolver.reconcile",
+      "line_numbers": [
+        312
+      ],
+      "source_snippet": "resolver.reconcile(sku=sku, brand=brand, manufacturer_entity=eff_mfg, product_type=product_type)",
+      "reasoning": "Method name collision. Calls RegulatoryResolver.reconcile for preflight certification. Unlinked name match with no reconciliation module import."
+    },
+    {
+      "candidate_id": "Q3-CAND-07",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "catalog/regulatory/fast_intake.py",
+      "emitted_as": "direct_callers",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "domain_method_name_collision",
+      "target_entity_called": "RegulatoryResolver.reconcile",
+      "line_numbers": [
+        418
+      ],
+      "source_snippet": "resolver.reconcile(sku=sku, brand=brand, manufacturer_entity=manufacturer, product_type=product_type)",
+      "reasoning": "Method name collision. Calls RegulatoryResolver.reconcile in fast intake flow. Unlinked name match with no reconciliation module import."
+    },
+    {
+      "candidate_id": "Q3-CAND-08",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "catalog/regulatory/generate_review.py",
+      "emitted_as": "direct_callers",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "domain_method_name_collision",
+      "target_entity_called": "RegulatoryResolver.reconcile",
+      "line_numbers": [
+        225
+      ],
+      "source_snippet": "resolver.reconcile(sku=bundle.sku, brand=bundle.brand, manufacturer_entity=bundle.manufacturer)",
+      "reasoning": "Method name collision. Calls RegulatoryResolver.reconcile to generate compliance review packages."
+    },
+    {
+      "candidate_id": "Q3-CAND-09",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "catalog/regulatory/submit.py",
+      "emitted_as": "direct_callers",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "domain_method_name_collision",
+      "target_entity_called": "RegulatoryResolver.reconcile",
+      "line_numbers": [
+        222
+      ],
+      "source_snippet": "resolver.reconcile(sku=bundle.sku, brand=bundle.brand, manufacturer_entity=bundle.manufacturer)",
+      "reasoning": "Method name collision. Calls RegulatoryResolver.reconcile during submission packaging."
+    },
+    {
+      "candidate_id": "Q3-CAND-10",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "scripts/benchmark_canonical_workflow.py",
+      "emitted_as": "direct_callers",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "domain_method_name_collision",
+      "target_entity_called": "RegulatoryResolver.reconcile",
+      "line_numbers": [
+        233
+      ],
+      "source_snippet": "resolver.reconcile(sku=\"101188\", brand=bundle.brand, manufacturer_entity=bundle.manufacturer)",
+      "reasoning": "Method name collision in benchmark script calling RegulatoryResolver.reconcile."
+    },
+    {
+      "candidate_id": "Q3-CAND-11",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "catalog/vision/component_verifier.py",
+      "emitted_as": "direct_callers",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "stem_collision_static_mismatch",
+      "target_entity_called": "OntologyReconciler.reconcile",
+      "line_numbers": [
+        257
+      ],
+      "source_snippet": "OntologyReconciler.reconcile(candidate_components=cand_canonical, reference_components=ref_canonical)",
+      "reasoning": "Imports catalog.ontology.reconciliation. Because module stem reconciliation matched target stem, AST visitor statically resolved method reconcile on OntologyReconciler. Target is component ontology reconciler, not ListingStatusReconciler."
+    },
+    {
+      "candidate_id": "Q3-CAND-12",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "tests/test_claim_firewall_intake.py",
+      "emitted_as": "tests_affected",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "domain_method_name_collision",
+      "target_entity_called": "RegulatoryResolver.reconcile",
+      "line_numbers": [
+        363
+      ],
+      "source_snippet": "resolver.reconcile(sku=\"101188\", brand=\"Glance@giftz...\", manufacturer_entity=...)",
+      "reasoning": "Test invokes RegulatoryResolver.reconcile for claim firewall testing."
+    },
+    {
+      "candidate_id": "Q3-CAND-13",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "tests/test_evidence_audit_profiling.py",
+      "emitted_as": "tests_affected",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "domain_method_name_collision",
+      "target_entity_called": "RegulatoryResolver.reconcile",
+      "line_numbers": [
+        44
+      ],
+      "source_snippet": "resolver.reconcile(sku=\"101188\", brand=\"Glance@giftz...\", manufacturer_entity=...)",
+      "reasoning": "Test invokes RegulatoryResolver.reconcile for audit profiling."
+    },
+    {
+      "candidate_id": "Q3-CAND-14",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "tests/test_historical_regulatory_resolver.py",
+      "emitted_as": "tests_affected",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "domain_method_name_collision",
+      "target_entity_called": "RegulatoryResolver.reconcile",
+      "line_numbers": [
+        96,
+        175,
+        211,
+        226,
+        262
+      ],
+      "source_snippet": "resolver.reconcile(sku=\"101188\", brand=\"Glance@giftz...\", manufacturer_entity=...)",
+      "reasoning": "Dedicated unit test suite for RegulatoryResolver. Tests RegulatoryResolver.reconcile across 5 distinct test cases."
+    },
+    {
+      "candidate_id": "Q3-CAND-15",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "tests/test_label_grounding.py",
+      "emitted_as": "tests_affected",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "domain_method_name_collision",
+      "target_entity_called": "RegulatoryResolver.reconcile",
+      "line_numbers": [
+        306
+      ],
+      "source_snippet": "resolver.reconcile(sku=\"101188\", brand=\"Glance@giftz...\", manufacturer_entity=...)",
+      "reasoning": "Test invokes RegulatoryResolver.reconcile for label grounding verification."
+    },
+    {
+      "candidate_id": "Q3-CAND-16",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "tests/test_legacy_resolver_defaults_retired.py",
+      "emitted_as": "tests_affected",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "domain_method_name_collision",
+      "target_entity_called": "RegulatoryResolver.reconcile",
+      "line_numbers": [
+        19,
+        35,
+        115,
+        134
+      ],
+      "source_snippet": "resolver.reconcile(sku=\"TEST-SKU-999\", brand=\"Unknown Brand\", manufacturer_entity=None)",
+      "reasoning": "Test invokes RegulatoryResolver.reconcile to verify retirement of legacy default behaviors."
+    },
+    {
+      "candidate_id": "Q3-CAND-17",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "tests/test_pre_submission_evidence_audit.py",
+      "emitted_as": "tests_affected",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "domain_method_name_collision",
+      "target_entity_called": "RegulatoryResolver.reconcile",
+      "line_numbers": [
+        48
+      ],
+      "source_snippet": "resolver.reconcile(sku=\"101188\", brand=\"Glance@giftz...\", manufacturer_entity=...)",
+      "reasoning": "Test invokes RegulatoryResolver.reconcile in pre-submission evidence audit checks."
+    },
+    {
+      "candidate_id": "Q3-CAND-18",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "tests/test_component_ontology.py",
+      "emitted_as": "tests_affected",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "domain_method_name_collision",
+      "target_entity_called": "OntologyReconciler.reconcile",
+      "line_numbers": [
+        143,
+        202,
+        216,
+        299,
+        312,
+        593,
+        608,
+        622,
+        635,
+        658,
+        743,
+        760,
+        777
+      ],
+      "source_snippet": "OntologyReconciler.reconcile([cand_comp], [ref_comp], sku=\"101700\")",
+      "reasoning": "Dedicated unit test suite for OntologyReconciler. Calls OntologyReconciler.reconcile across 13 test methods."
+    },
+    {
+      "candidate_id": "Q3-CAND-19",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "tests/test_pass4_multi_view_aggregation_safety.py",
+      "emitted_as": "tests_affected",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "stem_collision_static_mismatch",
+      "target_entity_called": "OntologyReconciler.reconcile",
+      "line_numbers": [
+        195,
+        909,
+        1102
+      ],
+      "source_snippet": "OntologyReconciler.reconcile(candidate_components=compiled.components, reference_components=...)",
+      "reasoning": "Imports catalog.ontology.reconciliation and invokes OntologyReconciler.reconcile. Coincidental module stem reconciliation matched AST visitor."
+    },
+    {
+      "candidate_id": "Q3-CAND-20",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "tests/benchmarks/test_amazon_listing_baseline.py",
+      "emitted_as": "tests_affected",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "mock_attribute_name_collision",
+      "target_entity_called": "mock_resolver.reconcile",
+      "line_numbers": [
+        213
+      ],
+      "source_snippet": "mock_resolver.reconcile.return_value = MagicMock(...)",
+      "reasoning": "Configures return value for mock of RegulatoryResolver.reconcile. Does not import or exercise ListingStatusReconciler."
+    },
+    {
+      "candidate_id": "Q3-CAND-21",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "tests/benchmarks/test_workflow_comparison.py",
+      "emitted_as": "tests_affected",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "mock_attribute_name_collision",
+      "target_entity_called": "mock_resolver.reconcile",
+      "line_numbers": [
+        197
+      ],
+      "source_snippet": "mock_resolver.reconcile.return_value = MagicMock(...)",
+      "reasoning": "Configures return value for mock of RegulatoryResolver.reconcile in workflow comparison benchmark."
+    },
+    {
+      "candidate_id": "Q3-CAND-22",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "tests/test_intake_baseline_wiring.py",
+      "emitted_as": "tests_affected",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "mock_attribute_name_collision",
+      "target_entity_called": "mock_res.reconcile",
+      "line_numbers": [
+        56,
+        145,
+        206
+      ],
+      "source_snippet": "mock_res.reconcile.return_value = MagicMock(is_submission_safe=True, fields={})",
+      "reasoning": "Configures return value for mock RegulatoryResolver in wiring test."
+    },
+    {
+      "candidate_id": "Q3-CAND-23",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "tests/test_provenance_hardening.py",
+      "emitted_as": "tests_affected",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "mock_attribute_name_collision",
+      "target_entity_called": "mock_resolver.reconcile",
+      "line_numbers": [
+        344
+      ],
+      "source_snippet": "mock_resolver.reconcile.return_value = MagicMock(...)",
+      "reasoning": "Configures mock RegulatoryResolver in provenance hardening test."
+    },
+    {
+      "candidate_id": "Q3-CAND-24",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "tests/test_review_deduplication.py",
+      "emitted_as": "tests_affected",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "mock_attribute_name_collision",
+      "target_entity_called": "mock_resolver.reconcile",
+      "line_numbers": [
+        415
+      ],
+      "source_snippet": "mock_resolver.reconcile.return_value = MagicMock(...)",
+      "reasoning": "Configures mock RegulatoryResolver in review deduplication test."
+    },
+    {
+      "candidate_id": "Q3-CAND-25",
+      "scenario_id": "Q3",
+      "target_file": "catalog/reconciliation/reconciler.py",
+      "target_symbol": "reconcile",
+      "candidate_file": "tests/test_stage_metrics_integration.py",
+      "emitted_as": "tests_affected",
+      "classification": "HEURISTIC_CANDIDATE",
+      "sub_classification": "mock_attribute_name_collision",
+      "target_entity_called": "mock_resolver.reconcile",
+      "line_numbers": [
+        101
+      ],
+      "source_snippet": "mock_resolver.reconcile.return_value = MagicMock(is_submission_safe=True)",
+      "reasoning": "Configures mock RegulatoryResolver in stage metrics integration test."
+    }
+  ]
+}

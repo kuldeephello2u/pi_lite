@@ -1,7 +1,7 @@
 {
   "metrics": {
     "direct_invocation_recall": 100.0,
-    "direct_invocation_precision": 39.53,
+    "direct_invocation_precision": 100.0,
     "direct_invocation_counts": "17/17",
     "indirect_dispatch_recall": 100.0,
     "indirect_dispatch_counts": "1/1",
@@ -9,31 +9,31 @@
     "combined_invocation_counts": "18/18",
     "definition_coverage": 100.0,
     "definition_counts": "3/3",
-    "broad_external_impact_recall": 90.0,
-    "broad_external_impact_counts": "18/20",
-    "inclusive_impact_recall": 91.3,
-    "inclusive_impact_counts": "21/23",
+    "broad_external_impact_recall": 100.0,
+    "broad_external_impact_counts": "20/20",
+    "inclusive_impact_recall": 100.0,
+    "inclusive_impact_counts": "23/23",
     "false_authoritative_claims_count": 0,
     "spurious_claim_violations_count": 0
   },
   "per_scenario": {
     "Q1": {
-      "duration_ms": 283.79,
+      "duration_ms": 273.83,
       "direct_invocations": "9/9",
-      "broad_external_impact": "9/10",
-      "inclusive_impact": "10/11"
+      "broad_external_impact": "10/10",
+      "inclusive_impact": "11/11"
     },
     "Q2": {
-      "duration_ms": 263.13,
+      "duration_ms": 239.96,
       "direct_invocations": "3/3",
       "broad_external_impact": "3/3",
       "inclusive_impact": "4/4"
     },
     "Q3": {
-      "duration_ms": 1570.33,
+      "duration_ms": 1399.89,
       "direct_invocations": "5/5",
-      "broad_external_impact": "6/7",
-      "inclusive_impact": "7/8"
+      "broad_external_impact": "7/7",
+      "inclusive_impact": "8/8"
     }
   },
   "false_authoritative_claims": [],

@@ -140,20 +140,26 @@ def evaluate_relationship_aware(manifest: dict[str, Any], query_results: list[di
 
         # Check inclusive impact
         for f in sc_gt_inclusive:
-            if f in emitted_definitions or f in emitted_invocations or any(f in normalize_path(e.get("path", "")) for e in emitted_entities):
+            if (
+                f in emitted_definitions
+                or f in emitted_invocations
+                or any(f in normalize_path(edge.get("source", "")) for edge in emitted_edges)
+            ):
                 inclusive_impact_discovered.add((sc_id, f))
 
-        # Check for false authoritative claims
-        for entity in emitted_entities:
-            ep = normalize_path(entity.get("path", ""))
-            ev = entity.get("resolution_evidence", "")
-            if ev == "STATIC_RESOLVED" and ep not in sc_gt_inclusive:
+        # Check for false authoritative claims across graph edges
+        for edge in emitted_edges:
+            src = edge.get("source", "")
+            ep = normalize_path(src.split("@")[-1].replace("file:", "").replace("symbol:", ""))
+            ev = edge.get("resolution_evidence", "")
+            if ev == "STATIC_RESOLVED" and ep and ep not in sc_gt_inclusive:
                 false_authoritative_claims.add((sc_id, ep))
 
         # Check spurious file is never asserted as STATIC_RESOLVED
-        for entity in emitted_entities:
-            ep = normalize_path(entity.get("path", ""))
-            if ep in sc_gt_spurious and entity.get("resolution_evidence") == "STATIC_RESOLVED":
+        for edge in emitted_edges:
+            src = edge.get("source", "")
+            ep = normalize_path(src.split("@")[-1].replace("file:", "").replace("symbol:", ""))
+            if ep and ep in sc_gt_spurious and edge.get("resolution_evidence") == "STATIC_RESOLVED":
                 spurious_claim_violations.add((sc_id, ep))
 
         per_scenario_metrics[sc_id] = {

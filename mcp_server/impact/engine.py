@@ -152,6 +152,8 @@ class UnifiedImpactEngine:
             "symbols_analyzed": list(query.symbols),
             "direct_callers": [],
             "tests_affected": [],
+            "heuristic_candidates": [],
+            "invariant_tests": [],
         }
         unresolved_callsites: list[dict[str, Any]] = []
 
@@ -184,6 +186,12 @@ class UnifiedImpactEngine:
                 )
                 impacted_code_meta["tests_affected"] = sorted(
                     list(set(impacted_code_meta["tests_affected"] + res.metadata.get("tests_affected", [])))
+                )
+                impacted_code_meta["heuristic_candidates"] = sorted(
+                    list(set(impacted_code_meta["heuristic_candidates"] + res.metadata.get("heuristic_candidates", [])))
+                )
+                impacted_code_meta["invariant_tests"] = sorted(
+                    list(set(impacted_code_meta["invariant_tests"] + res.metadata.get("invariant_tests", [])))
                 )
                 unresolved_callsites.extend(res.metadata.get("unresolved_callsites", []))
 

@@ -1,4 +1,5 @@
-"""Tests for Phase 10B backward-compatible typed impact edge representation."""
+"""Tests for Phase 10B/10D backward-compatible typed impact edge representation."""
+import pytest
 from mcp_server.impact.models import (
     BindingStrength,
     ConfidenceTier,
@@ -178,3 +179,97 @@ def test_typed_edge_unknown_relationship_compatibility():
     )
     d = edge.to_dict()
     assert d["relationship"] == "custom_external_plugin_relation"
+
+
+@pytest.mark.asyncio
+async def test_code_impact_provider_presentation_invariants_and_typed_edges(tmp_path):
+    """Verifies that CodeImpactProvider:
+    1. Preserves verified calls in direct_callers.
+    2. Isolates unlinked heuristic calls in heuristic_candidates.
+    3. Detects negative invariant tests as covers_test with negative_assertion intent.
+    4. Detects package __init__.py exposure as exposes_package and declares_method.
+    5. Detects indirect dispatch as dispatches_indirect.
+    """
+    pkg_dir = tmp_path / "pkg"
+    pkg_dir.mkdir()
+    init_file = pkg_dir / "__init__.py"
+    target_file = pkg_dir / "target.py"
+    test_file = tmp_path / "tests" / "test_target.py"
+    (tmp_path / "tests").mkdir()
+    heuristic_file = tmp_path / "other" / "unlinked.py"
+    (tmp_path / "other").mkdir()
+    indirect_file = tmp_path / "pkg" / "adapter.py"
+
+    target_file.write_text(
+        "class ServiceWorker:\n"
+        "    def execute_task(self):\n"
+        "        return True\n"
+    )
+    init_file.write_text(
+        "from pkg.target import ServiceWorker\n"
+        "__all__ = ['ServiceWorker']\n"
+    )
+    test_file.write_text(
+        "from pkg.target import ServiceWorker\n"
+        "class TestPreflight:\n"
+        "    '''execute_task must not be called during preflight dry run.'''\n"
+        "    def test_dry(self):\n"
+        "        pass\n"
+    )
+    heuristic_file.write_text(
+        "def unrelated_job(worker):\n"
+        "    worker.execute_task()\n"
+    )
+    indirect_file.write_text(
+        "from pkg.target import ServiceWorker\n"
+        "class TaskAdapter:\n"
+        "    def __init__(self):\n"
+        "        self.worker = ServiceWorker()\n"
+        "    def run(self):\n"
+        "        return self.worker.execute_task()\n"
+    )
+
+    from mcp_server.impact.providers.code import CodeImpactProvider
+    from mcp_server.impact.models import UnifiedImpactQuery
+
+    provider = CodeImpactProvider()
+    query = UnifiedImpactQuery(
+        files=["pkg/target.py"],
+        symbols=["execute_task"],
+        workspace_root=str(tmp_path),
+        include_db=False,
+        include_topology=False,
+        include_docs=False,
+    )
+    res = await provider.analyze(query, {})
+    meta = res.metadata
+
+    # 1. Unlinked candidate must not appear in direct_callers
+    assert not any("unlinked.py" in c for c in meta["direct_callers"])
+    assert any("unlinked.py" in c for c in meta["heuristic_candidates"])
+
+    # 2. Negative invariant test must not appear in direct_callers or tests_affected
+    assert not any("test_target.py" in c for c in meta["direct_callers"])
+    assert not any("test_target.py" in c for c in meta["tests_affected"])
+    assert any("test_target.py" in c for c in meta["invariant_tests"])
+
+    # 3. Edges must contain covers_test with negative_assertion
+    inv_edges = [e for e in res.edges if e.relationship == "covers_test" and e.attributes.get("test_intent") == "negative_assertion"]
+    assert len(inv_edges) == 1
+    assert "test_target.py" in inv_edges[0].source
+
+    # 4. Edges must contain exposes_package and declares_method for __init__.py
+    pkg_edges = [e for e in res.edges if e.relationship == "exposes_package"]
+    assert len(pkg_edges) == 1
+    assert "pkg/__init__.py" in pkg_edges[0].source
+    assert pkg_edges[0].attributes["exposed_symbol"] == "ServiceWorker"
+
+    decl_edges = [e for e in res.edges if e.relationship == "declares_method"]
+    assert len(decl_edges) == 1
+    assert "ServiceWorker" in decl_edges[0].source
+    assert "execute_task" in decl_edges[0].target
+
+    # 5. Indirect dispatch edge
+    ind_edges = [e for e in res.edges if e.relationship == "dispatches_indirect"]
+    assert len(ind_edges) == 1
+    assert "adapter.py" in ind_edges[0].source

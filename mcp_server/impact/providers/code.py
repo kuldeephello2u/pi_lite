@@ -16,11 +16,14 @@ from typing import Any
 from ...cbm_sqlite import open_generation_read_session
 from ...worktree_resolver import resolve_database_route, RouteType
 from ..models import (
+    BindingStrength,
     ConfidenceTier,
+    EdgeRelationship,
     ImpactSeverity,
     ImpactedEntity,
     ImpactWarning,
     ResolutionEvidence,
+    TestIntent,
     UnifiedImpactEdge,
     UnifiedImpactQuery,
 )
@@ -172,6 +175,7 @@ class CallSiteVisitor(ast.NodeVisitor):
         self.imported_modules: set[str] = set()
 
         self.confirmed_calls: list[dict[str, Any]] = []
+        self.invariant_tests: list[dict[str, Any]] = []
         self.dynamic_candidates: list[dict[str, Any]] = []
         self.unresolved_callsites: list[dict[str, Any]] = []
         self.warnings: list[ImpactWarning] = []
@@ -224,6 +228,52 @@ class CallSiteVisitor(ast.NodeVisitor):
                         })
         self.generic_visit(node)
 
+    def _check_test_invariants(self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+        if not self.is_test:
+            return
+        doc = ast.get_docstring(node)
+        if not doc:
+            return
+        doc_lower = doc.lower()
+        neg_phrases = (
+            "must not",
+            "never call",
+            "not call",
+            "assert_not",
+            "dry run",
+            "invariant",
+            "zero mutation",
+            "read-only",
+        )
+        if not any(phrase in doc_lower for phrase in neg_phrases):
+            return
+
+        has_link = True
+        if self.target_module_stems:
+            has_link = (
+                any(stem in self.imported_modules for stem in self.target_module_stems)
+                or any(stem in self.file_rel for stem in self.target_module_stems)
+            )
+
+        if not has_link:
+            return
+
+        for sym in self.target_symbols:
+            if sym in doc:
+                line_no = getattr(node, "lineno", 0)
+                self.invariant_tests.append({
+                    "caller": node.name,
+                    "symbol": sym,
+                    "line": line_no,
+                    "evidence": f"Negative invariant test in {self.file_rel}:{line_no}: '{doc.strip()}'",
+                    "docstring": doc.strip(),
+                    "test_intent": TestIntent.NEGATIVE_ASSERTION.value,
+                    "confidence": 0.85,
+                    "tier": ConfidenceTier.CONFIRMED_DIRECT.value,
+                    "classification": "negative_invariant_test",
+                    "res_evidence": ResolutionEvidence.STATIC_RESOLVED.value,
+                })
+
     def _check_decorators(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
         for dec in node.decorator_list:
             dec_sym: str | None = None
@@ -251,6 +301,7 @@ class CallSiteVisitor(ast.NodeVisitor):
                 })
 
     def visit_FunctionDef(self, node: ast.FunctionDef):
+        self._check_test_invariants(node)
         self._check_decorators(node)
         self.scope_stack.append(node.name)
         params = {a.arg for a in node.args.args}
@@ -270,6 +321,7 @@ class CallSiteVisitor(ast.NodeVisitor):
         self.scope_stack.pop()
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef):
+        self._check_test_invariants(node)
         self._check_decorators(node)
         self.scope_stack.append(node.name)
         params = {a.arg for a in node.args.args}
@@ -289,6 +341,7 @@ class CallSiteVisitor(ast.NodeVisitor):
         self.scope_stack.pop()
 
     def visit_ClassDef(self, node: ast.ClassDef):
+        self._check_test_invariants(node)
         self._check_decorators(node)
         self.scope_stack.append(node.name)
         self.generic_visit(node)
@@ -297,12 +350,19 @@ class CallSiteVisitor(ast.NodeVisitor):
     def visit_Attribute(self, node: ast.Attribute):
         if not self.arg_filter and not self.contract_key:
             if node.attr in self.target_symbols:
+                receiver_name = ""
+                if isinstance(node.value, ast.Name):
+                    receiver_name = node.value.id.lower()
+                elif isinstance(node.value, ast.Attribute) and isinstance(node.value.value, ast.Name):
+                    receiver_name = f"{node.value.value.id.lower()}.{node.value.attr.lower()}"
+
                 has_module_link = True
                 if self.target_module_stems:
                     has_module_link = (
                         any(stem in self.imported_modules for stem in self.target_module_stems)
                         or any(sym in self.imported_modules for sym in self.target_symbols)
                         or any(stem in self.file_rel for stem in self.target_module_stems)
+                        or (bool(receiver_name) and any(stem in receiver_name for stem in self.target_module_stems))
                     )
                 is_archived = any(part in ("archive", "docs_archive") for part in Path(self.file_rel).parts) or self.file_rel.startswith("docs/archive/")
                 caller = self.scope_stack[-1] if self.scope_stack else self.file_rel
@@ -587,6 +647,8 @@ class CallSiteVisitor(ast.NodeVisitor):
                         "classification": "archived_milestone_script",
                     })
                 elif has_module_link:
+                    is_nested_attr = isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Attribute)
+                    classification = "indirect_dispatch" if is_nested_attr and not self.is_test else ("unit_test" if self.is_test else "caller_function")
                     self.confirmed_calls.append({
                         "caller": caller,
                         "symbol": target_matched,
@@ -595,7 +657,7 @@ class CallSiteVisitor(ast.NodeVisitor):
                         "res_evidence": ResolutionEvidence.STATIC_RESOLVED.value,
                         "confidence": 0.85 if self.is_test else 1.0,
                         "tier": ConfidenceTier.CONFIRMED_TRANSITIVE.value if self.is_test else ConfidenceTier.CONFIRMED_DIRECT.value,
-                        "classification": "unit_test" if self.is_test else "caller_function",
+                        "classification": classification,
                     })
                 else:
                     self.confirmed_calls.append({
@@ -688,6 +750,8 @@ class CodeImpactProvider(ImpactProvider):
         symbols_analyzed: list[str] = list(query.symbols)
         direct_callers: list[str] = []
         tests_affected: list[str] = []
+        heuristic_candidates: list[str] = []
+        invariant_tests_affected: list[str] = []
         unresolved_callsites: list[dict[str, Any]] = []
         arg_filter = query.argument_filter or query.correlation.get("dispatch_arg") or query.correlation.get("argument_filter")
         contract_key = query.correlation.get("contract_key")
@@ -699,6 +763,8 @@ class CodeImpactProvider(ImpactProvider):
         try:
             candidate_targets = [s for s in query.symbols if s]
             processed_target_files: set[Path] = set()
+            seen_caller_ids: set[str] = set()
+            class_to_methods: dict[str, set[str]] = {}
 
             # Record target file definitions
             for file_path in query.files:
@@ -710,6 +776,14 @@ class CodeImpactProvider(ImpactProvider):
                     try:
                         text = abs_path.read_text(encoding="utf-8", errors="ignore")
                         tree = _AST_CACHE.get_or_parse(text, filename=rel_path)
+                        for bnode in tree.body:
+                            if isinstance(bnode, ast.ClassDef):
+                                methods = {
+                                    m.name for m in bnode.body
+                                    if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
+                                }
+                                class_to_methods[bnode.name] = methods
+
                         for node in ast.walk(tree):
                             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                                 if node.name not in symbols_analyzed and (not query.symbols or node.name in query.symbols):
@@ -746,6 +820,80 @@ class CodeImpactProvider(ImpactProvider):
                                 entity_id=f"file:{rel_path}",
                             )
                         )
+
+            # Stage 0b: Check enclosing package exposure for target files (__init__.py)
+            for file_path in query.files:
+                abs_path = root / file_path if not os.path.isabs(file_path) else Path(file_path)
+                init_path = abs_path.parent / "__init__.py"
+                if init_path.is_file() and init_path != abs_path:
+                    try:
+                        init_rel = init_path.relative_to(root).as_posix()
+                        init_text = init_path.read_text(encoding="utf-8", errors="ignore")
+                        init_tree = _AST_CACHE.get_or_parse(init_text, filename=init_rel)
+                        target_stem = abs_path.stem
+
+                        for inode in ast.walk(init_tree):
+                            if isinstance(inode, ast.ImportFrom):
+                                mod = inode.module or ""
+                                if mod.endswith(f".{target_stem}") or mod == target_stem or (target_stem in mod):
+                                    for alias in inode.names:
+                                        imported_name = alias.name
+                                        is_exposed = False
+                                        matched_sym = ""
+                                        if imported_name in candidate_targets:
+                                            is_exposed = True
+                                            matched_sym = imported_name
+                                        elif imported_name in class_to_methods:
+                                            for sym in candidate_targets:
+                                                if sym in class_to_methods[imported_name]:
+                                                    is_exposed = True
+                                                    matched_sym = sym
+                                                    break
+
+                                        if is_exposed:
+                                            pkg_id = f"file:{init_rel}"
+                                            if pkg_id not in seen_caller_ids:
+                                                seen_caller_ids.add(pkg_id)
+                                                entities.append(
+                                                    ImpactedEntity(
+                                                        id=pkg_id,
+                                                        entity_type="package_export",
+                                                        name=abs_path.parent.name,
+                                                        path=init_rel,
+                                                        confidence=1.0,
+                                                        tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                                        severity=ImpactSeverity.MEDIUM.value,
+                                                        reason=f"Package {init_rel} exposes {imported_name} in public API",
+                                                        evidence=f"{init_rel} re-exports {imported_name} from {target_stem}",
+                                                        classification="package_exposure",
+                                                        direct_or_transitive="direct",
+                                                        hop_distance=1,
+                                                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                                        metadata={"exposed_symbol": imported_name, "target_symbol": matched_sym},
+                                                    )
+                                                )
+                                                rel_target_str = file_path.replace("\\", "/")
+                                                edges.append(
+                                                    UnifiedImpactEdge.create_package_exposure(
+                                                        source=pkg_id,
+                                                        target=f"symbol:{imported_name}@{rel_target_str}",
+                                                        exposed_symbol=imported_name,
+                                                        confidence=1.0,
+                                                        evidence=f"{init_rel} re-exports {imported_name} in public API",
+                                                        line_number=getattr(inode, "lineno", None),
+                                                    )
+                                                )
+                                                if matched_sym and matched_sym != imported_name:
+                                                    edges.append(
+                                                        UnifiedImpactEdge.create_method_declaration(
+                                                            container_class=f"symbol:{imported_name}@{rel_target_str}",
+                                                            method=f"symbol:{matched_sym}@{rel_target_str}",
+                                                            confidence=1.0,
+                                                            line_number=getattr(inode, "lineno", None),
+                                                        )
+                                                    )
+                    except Exception as init_err:
+                        logger.debug(f"Failed parsing package __init__.py {init_path}: {init_err}")
 
             # Candidate Discovery & Parameter-Aware Verification
             target_set = set(candidate_targets)
@@ -979,8 +1127,6 @@ class CodeImpactProvider(ImpactProvider):
                 )
 
             # Stage 4: Static AST Parameter-Aware Scan across all Discovered Candidate Files
-            seen_caller_ids: set[str] = set()
-
             for candidate_file in sorted(candidate_files_to_scan):
                 if not candidate_file.is_file():
                     continue
@@ -1018,10 +1164,20 @@ class CodeImpactProvider(ImpactProvider):
                                 continue
                             seen_caller_ids.add(caller_id)
 
-                            if is_test:
-                                tests_affected.append(f"{cf_rel}::{caller_label}")
+                            is_verified = (
+                                call.get("res_evidence") == ResolutionEvidence.STATIC_RESOLVED.value
+                                and call.get("classification") != "archived_milestone_script"
+                            )
+
+                            if is_verified:
+                                if is_test:
+                                    tests_affected.append(f"{cf_rel}::{caller_label}")
+                                else:
+                                    direct_callers.append(f"{cf_rel}::{caller_label}")
                             else:
-                                direct_callers.append(f"{cf_rel}::{caller_label}")
+                                heuristic_candidates.append(
+                                    f"{cf_rel}::{caller_label} (heuristic: {call.get('classification', 'unlinked')}, confidence={call['confidence']:.2f})"
+                                )
 
                             entities.append(
                                 ImpactedEntity(
@@ -1035,28 +1191,111 @@ class CodeImpactProvider(ImpactProvider):
                                     reason=f"Syntactic reference to {c_sym} from {cf_rel}",
                                     evidence=call["evidence"],
                                     classification=call["classification"],
-                                    direct_or_transitive="transitive" if is_test else "direct",
+                                    direct_or_transitive="transitive" if is_test or not is_verified else "direct",
                                     hop_distance=1,
                                     resolution_evidence=call["res_evidence"],
                                     metadata={"target_symbol": c_sym, "line": call["line"]},
                                 )
                             )
+
+                            if is_verified:
+                                if is_test:
+                                    edges.append(
+                                        UnifiedImpactEdge.create_test_coverage(
+                                            source=caller_id,
+                                            target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
+                                            test_intent=TestIntent.DIRECT_EXECUTION.value,
+                                            confidence=call["confidence"],
+                                            evidence=call["evidence"],
+                                            line_number=call.get("line"),
+                                        )
+                                    )
+                                elif call.get("classification") == "indirect_dispatch":
+                                    edges.append(
+                                        UnifiedImpactEdge.create_indirect_dispatch(
+                                            source=caller_id,
+                                            target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
+                                            confidence=call["confidence"],
+                                            evidence=call["evidence"],
+                                            container_class=call.get("container_class", ""),
+                                            line_number=call.get("line"),
+                                            binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                                        )
+                                    )
+                                else:
+                                    edges.append(
+                                        UnifiedImpactEdge.create_direct_call(
+                                            source=caller_id,
+                                            target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
+                                            binding=BindingStrength.EXACT_AST_SYMBOL.value,
+                                            confidence=call["confidence"],
+                                            evidence=call["evidence"],
+                                            line_number=call.get("line"),
+                                        )
+                                    )
+                            else:
+                                edges.append(
+                                    UnifiedImpactEdge(
+                                        source=caller_id,
+                                        target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
+                                        relationship=EdgeRelationship.MAY_CALL.value,
+                                        confidence=call["confidence"],
+                                        tier=call["tier"],
+                                        severity=ImpactSeverity.LOW.value,
+                                        evidence=call["evidence"],
+                                        classification="heuristic_call_candidate",
+                                        hop_distance=1,
+                                        resolution_evidence=call["res_evidence"],
+                                        attributes={
+                                            "binding_strength": BindingStrength.UNLINKED_NAME_MATCH.value,
+                                            "line_number": call.get("line"),
+                                            "candidate_classification": call.get("classification", "unlinked_method_candidate"),
+                                        },
+                                    )
+                                )
+
+                    if visitor.invariant_tests:
+                        for inv_test in visitor.invariant_tests:
+                            c_name = inv_test["caller"]
+                            c_sym = inv_test["symbol"]
+                            caller_label = c_name or cf_rel
+                            caller_id = f"symbol:{caller_label}@{cf_rel}"
+                            if caller_id in seen_caller_ids:
+                                continue
+                            seen_caller_ids.add(caller_id)
+
+                            invariant_tests_affected.append(f"{cf_rel}::{caller_label}")
+
+                            entities.append(
+                                ImpactedEntity(
+                                    id=caller_id,
+                                    entity_type="symbol" if c_name else "file",
+                                    name=caller_label,
+                                    path=cf_rel,
+                                    confidence=inv_test["confidence"],
+                                    tier=inv_test["tier"],
+                                    severity=ImpactSeverity.LOW.value,
+                                    reason=f"Negative invariant test verifying {c_sym} is not executed",
+                                    evidence=inv_test["evidence"],
+                                    classification=inv_test["classification"],
+                                    direct_or_transitive="transitive",
+                                    hop_distance=1,
+                                    resolution_evidence=inv_test["res_evidence"],
+                                    metadata={"target_symbol": c_sym, "line": inv_test["line"], "test_intent": inv_test["test_intent"]},
+                                )
+                            )
                             edges.append(
-                                UnifiedImpactEdge(
+                                UnifiedImpactEdge.create_test_coverage(
                                     source=caller_id,
                                     target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
-                                    relationship="calls",
-                                    confidence=call["confidence"],
-                                    tier=call["tier"],
-                                    severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
-                                    evidence=call["evidence"],
-                                    classification="direct_call",
-                                    hop_distance=1,
-                                    resolution_evidence=call["res_evidence"],
+                                    test_intent=inv_test["test_intent"],
+                                    confidence=inv_test["confidence"],
+                                    evidence=inv_test["evidence"],
+                                    line_number=inv_test["line"],
                                 )
                             )
 
-                    elif visitor.contract_producers:
+                    if visitor.contract_producers:
                         for prod in visitor.contract_producers:
                             c_name = prod["caller"]
                             c_sym = prod["symbol"]
@@ -1073,8 +1312,9 @@ class CodeImpactProvider(ImpactProvider):
                                 else:
                                     direct_callers.append(f"{cf_rel}::{caller_label}")
                             else:
-                                # Heuristic candidate
-                                direct_callers.append(f"{cf_rel}::{caller_label}")
+                                heuristic_candidates.append(
+                                    f"{cf_rel}::{caller_label} (contract_reference, confidence={prod['confidence']:.2f})"
+                                )
 
                             sev = ImpactSeverity.HIGH.value if is_verified else ImpactSeverity.LOW.value
                             rel = "produces" if is_verified else "references"
@@ -1113,7 +1353,7 @@ class CodeImpactProvider(ImpactProvider):
                                 )
                             )
 
-                    elif visitor.dynamic_candidates:
+                    if visitor.dynamic_candidates:
                         for cand in visitor.dynamic_candidates:
                             c_name = cand["caller"]
                             c_sym = cand["symbol"]
@@ -1123,10 +1363,16 @@ class CodeImpactProvider(ImpactProvider):
                                 continue
                             seen_caller_ids.add(caller_id)
 
-                            if is_test:
-                                tests_affected.append(f"{cf_rel}::{caller_label}")
+                            is_target_call = c_sym in target_set and cand.get("classification") == "dynamic_dispatch_candidate"
+                            if is_target_call:
+                                if is_test:
+                                    tests_affected.append(f"{cf_rel}::{caller_label}")
+                                else:
+                                    direct_callers.append(f"{cf_rel}::{caller_label}")
                             else:
-                                direct_callers.append(f"{cf_rel}::{caller_label}")
+                                heuristic_candidates.append(
+                                    f"{cf_rel}::{caller_label} (dynamic_dispatch, confidence={cand['confidence']:.2f})"
+                                )
 
                             entities.append(
                                 ImpactedEntity(
@@ -1150,7 +1396,7 @@ class CodeImpactProvider(ImpactProvider):
                                 UnifiedImpactEdge(
                                     source=caller_id,
                                     target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
-                                    relationship="may_call",
+                                    relationship=EdgeRelationship.MAY_CALL.value,
                                     confidence=cand["confidence"],
                                     tier=cand["tier"],
                                     severity=ImpactSeverity.LOW.value,
@@ -1182,6 +1428,8 @@ class CodeImpactProvider(ImpactProvider):
                 "symbols_analyzed": sorted(list(set(symbols_analyzed))),
                 "direct_callers": sorted(list(set(direct_callers))),
                 "tests_affected": sorted(list(set(tests_affected))),
+                "heuristic_candidates": sorted(list(set(heuristic_candidates))),
+                "invariant_tests": sorted(list(set(invariant_tests_affected))),
                 "unresolved_callsites": unresolved_callsites,
                 "files_scanned": scanned_files_count if should_scan_workspace else len(candidate_files_to_scan),
                 "candidates_evaluated": len(candidate_files_to_scan),
