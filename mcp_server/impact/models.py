@@ -99,6 +99,42 @@ class ImpactedEntity:
         }
 
 
+class EdgeRelationship(str, Enum):
+    """Directional relationship connecting impacted entities across architectural and code layers."""
+    CALLS = "calls"
+    CALLS_DIRECT = "calls_direct"
+    DISPATCHES_INDIRECT = "dispatches_indirect"
+    COVERS_TEST = "covers_test"
+    EXPOSES_PACKAGE = "exposes_package"
+    DECLARES_METHOD = "declares_method"
+    EXPOSES = "exposes"
+    READS_FROM = "reads_from"
+    WRITES_TO = "writes_to"
+    MAPS_TO = "maps_to"
+    FOREIGN_KEY_TO = "foreign_key_to"
+    DOCUMENTS = "documents"
+    RUNS = "runs"
+    CONNECTS_TO = "connects_to"
+
+
+class TestIntent(str, Enum):
+    """Specific intent of a test coverage relationship in COVERS_TEST."""
+    __test__ = False  # Prevent pytest from treating enum as a test suite
+    DIRECT_EXECUTION = "direct_execution"
+    NEGATIVE_ASSERTION = "negative_assertion"
+    MOCK_ASSERTION = "mock_assertion"
+    CONTAINER_INTEGRATION = "container_integration"
+
+
+class BindingStrength(str, Enum):
+    """Strength of target symbol binding for evidence-based confidence determination."""
+    EXACT_AST_SYMBOL = "exact_ast_symbol"
+    RECEIVER_TYPE_RESOLVED = "receiver_type_resolved"
+    INFERRED_CONTAINER = "inferred_container"
+    DOCSTRING_ASSERTION = "docstring_assertion"
+    UNBOUND = "unbound"
+
+
 @dataclass
 class UnifiedImpactEdge:
     """A directional relationship connecting impacted entities across architectural layers."""
@@ -128,6 +164,156 @@ class UnifiedImpactEdge:
             "resolution_evidence": self.resolution_evidence,
             "attributes": self.attributes,
         }
+
+    @classmethod
+    def create_direct_call(
+        cls,
+        source: str,
+        target: str,
+        confidence: float = 1.0,
+        evidence: str = "",
+        line_number: int | None = None,
+        binding: str = BindingStrength.EXACT_AST_SYMBOL.value,
+        attributes: dict[str, Any] | None = None,
+    ) -> UnifiedImpactEdge:
+        """Factory for verified direct syntax invocation."""
+        attrs = dict(attributes or {})
+        attrs["binding_strength"] = binding
+        if line_number is not None:
+            attrs["line_number"] = line_number
+        tier = ConfidenceTier.CONFIRMED_DIRECT.value if confidence >= 0.95 else ConfidenceTier.CONFIRMED_TRANSITIVE.value
+        return cls(
+            source=source,
+            target=target,
+            relationship=EdgeRelationship.CALLS.value,
+            confidence=confidence,
+            tier=tier,
+            severity=ImpactSeverity.HIGH.value,
+            evidence=evidence,
+            classification="direct_call",
+            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+            attributes=attrs,
+        )
+
+    @classmethod
+    def create_indirect_dispatch(
+        cls,
+        source: str,
+        target: str,
+        confidence: float = 0.85,
+        evidence: str = "",
+        container_class: str | None = None,
+        line_number: int | None = None,
+        binding: str = BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+        attributes: dict[str, Any] | None = None,
+    ) -> UnifiedImpactEdge:
+        """Factory for verified indirect receiver or container dispatch."""
+        attrs = dict(attributes or {})
+        attrs["binding_strength"] = binding
+        if container_class:
+            attrs["container_class"] = container_class
+        if line_number is not None:
+            attrs["line_number"] = line_number
+        return cls(
+            source=source,
+            target=target,
+            relationship=EdgeRelationship.DISPATCHES_INDIRECT.value,
+            confidence=confidence,
+            tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
+            severity=ImpactSeverity.HIGH.value,
+            evidence=evidence,
+            classification="indirect_dispatch",
+            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+            attributes=attrs,
+        )
+
+    @classmethod
+    def create_test_coverage(
+        cls,
+        source: str,
+        target: str,
+        test_intent: str = TestIntent.DIRECT_EXECUTION.value,
+        execution_observed: bool = True,
+        confidence: float = 0.90,
+        evidence: str = "",
+        line_number: int | None = None,
+        attributes: dict[str, Any] | None = None,
+    ) -> UnifiedImpactEdge:
+        """Factory for verified test coverage (behavioral execution or invariant non-invocation)."""
+        attrs = dict(attributes or {})
+        attrs["test_intent"] = test_intent
+        attrs["execution_observed"] = execution_observed
+        if line_number is not None:
+            attrs["line_number"] = line_number
+        return cls(
+            source=source,
+            target=target,
+            relationship=EdgeRelationship.COVERS_TEST.value,
+            confidence=confidence,
+            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+            severity=ImpactSeverity.LOW.value,
+            evidence=evidence,
+            classification="test_coverage",
+            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+            attributes=attrs,
+        )
+
+    @classmethod
+    def create_package_exposure(
+        cls,
+        source: str,
+        target: str,
+        exposed_symbol: str,
+        confidence: float = 1.0,
+        evidence: str = "",
+        line_number: int | None = None,
+        attributes: dict[str, Any] | None = None,
+    ) -> UnifiedImpactEdge:
+        """Factory for package API exposure of an enclosing container class or module."""
+        attrs = dict(attributes or {})
+        attrs["exposed_symbol"] = exposed_symbol
+        if line_number is not None:
+            attrs["line_number"] = line_number
+        return cls(
+            source=source,
+            target=target,
+            relationship=EdgeRelationship.EXPOSES_PACKAGE.value,
+            confidence=confidence,
+            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+            severity=ImpactSeverity.MEDIUM.value,
+            evidence=evidence,
+            classification="package_exposure",
+            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+            attributes=attrs,
+        )
+
+    @classmethod
+    def create_method_declaration(
+        cls,
+        container_class: str,
+        method: str,
+        confidence: float = 1.0,
+        line_number: int | None = None,
+        attributes: dict[str, Any] | None = None,
+    ) -> UnifiedImpactEdge:
+        """Factory for structural class-to-method membership declaration."""
+        attrs = dict(attributes or {})
+        attrs["container_class"] = container_class
+        attrs["method"] = method
+        if line_number is not None:
+            attrs["line_number"] = line_number
+        return cls(
+            source=container_class,
+            target=method,
+            relationship=EdgeRelationship.DECLARES_METHOD.value,
+            confidence=confidence,
+            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+            severity=ImpactSeverity.LOW.value,
+            evidence=f"{container_class} declares {method}",
+            classification="structural_declaration",
+            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+            attributes=attrs,
+        )
 
 
 @dataclass
