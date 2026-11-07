@@ -3,13 +3,19 @@
 Can be loaded via:
 - pytest -p mcp_server.pytest_hook
 - pytest_plugins = ["mcp_server.pytest_hook"] in conftest.py
-- or via runner wrapper python -m mcp_server.runner pytest ...
+- or via runner wrapper python -m pi_lite.runner pytest ...
 
-Captures test counts (passed, failed, errors, skipped), duration, exit code,
-and suites, automatically posting them to the Pi Lite ledger upon session completion.
+Hardening invariants:
+1. Pytest Immunity: Telemetry failures NEVER alter the pytest exit code or interrupt tests.
+2. Deduplication & Traceability: Every payload carries a unique UUID event_id and ISO UTC timestamp.
+3. Safe Append Concurrency: Local JSONL fallback uses fcntl.flock to prevent file interleaving/corruption.
+4. Payload Bounding: Caps suites list to 500 items and command string to 4096 characters.
+5. Strict Fallback Ordering: Successful socket delivery never writes duplicate events to local JSONL fallback.
 """
 from __future__ import annotations
 
+import datetime
+import fcntl
 import json
 import logging
 import os
@@ -19,6 +25,7 @@ import struct
 import sys
 import time
 from typing import Any, Dict
+import uuid
 
 logger = logging.getLogger("pi_lite.pytest_hook")
 
@@ -29,42 +36,69 @@ DEFAULT_SOCKET_PATHS = [
     os.path.expanduser("~/.pi_lite/active_rpc.sock"),
 ]
 
+MAX_SUITES_COUNT = 500
+MAX_COMMAND_LEN = 4096
+
 
 def emit_test_telemetry_sync(payload: Dict[str, Any], workspace: Path) -> bool:
-    """Emits test telemetry synchronously via Unix domain socket with fallback to local ledger append."""
-    # 1. Try active Unix domain sockets
-    for sp in DEFAULT_SOCKET_PATHS:
-        if not sp or not os.path.exists(sp):
-            continue
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-                s.settimeout(2.0)
-                s.connect(sp)
-                req_data = json.dumps({
-                    "id": 1,
-                    "method": "record_outcome",
-                    "params": payload,
-                }).encode("utf-8")
-                s.sendall(struct.pack(">I", len(req_data)) + req_data)
-
-                # Read response length
-                raw_len = s.recv(4)
-                if raw_len and len(raw_len) == 4:
-                    return True
-        except Exception as e:
-            logger.debug(f"Socket emission to {sp} failed: {e}")
-            continue
-
-    # 2. Fallback: Write directly to workspace .pi_lite/telemetry/tests_run.jsonl
+    """Emits test telemetry synchronously via Unix domain socket with fallback to local ledger append.
+    
+    Guarantees:
+    - Never raises uncaught exceptions.
+    - If socket succeeds, does NOT double-write to local JSONL fallback.
+    - If socket fails, falls back to local JSONL with advisory file locking.
+    """
     try:
+        # Guarantee UUID event_id and timestamp
+        payload.setdefault("event_id", str(uuid.uuid4()))
+        payload.setdefault("timestamp", datetime.datetime.now(datetime.timezone.utc).isoformat())
+
+        # 1. Try active Unix domain sockets
+        socket_attempted = False
+        for sp in DEFAULT_SOCKET_PATHS:
+            if not sp or not os.path.exists(sp):
+                continue
+            socket_attempted = True
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.settimeout(2.0)
+                    s.connect(sp)
+                    req_data = json.dumps({
+                        "id": 1,
+                        "method": "record_outcome",
+                        "params": payload,
+                    }).encode("utf-8")
+                    s.sendall(struct.pack(">I", len(req_data)) + req_data)
+
+                    # Read 4-byte response length
+                    raw_len = s.recv(4)
+                    if raw_len and len(raw_len) == 4:
+                        return True
+            except Exception as e:
+                logger.warning("Socket emission to %s failed: %s", sp, e)
+                continue
+
+        if socket_attempted:
+            logger.warning("All active socket transports failed; engaging local workspace ledger fallback")
+
+        # 2. Fallback: Write directly to workspace .pi_lite/telemetry/tests_run.jsonl with flock
         telemetry_dir = workspace / ".pi_lite" / "telemetry"
         telemetry_dir.mkdir(parents=True, exist_ok=True)
         log_file = telemetry_dir / "tests_run.jsonl"
+
         with open(log_file, "a", encoding="utf-8") as f:
-            f.write(json.dumps(payload) + "\n")
+            try:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+                f.write(json.dumps(payload) + "\n")
+                f.flush()
+            finally:
+                try:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
         return True
     except Exception as e:
-        logger.debug(f"Local ledger write failed: {e}")
+        logger.error("Local ledger fallback write failed: %s", e)
         return False
 
 
@@ -78,7 +112,11 @@ def pytest_sessionstart(session):
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config):
-    """Pytest summary hook executed upon session termination."""
+    """Pytest summary hook executed upon session termination.
+    
+    Captures passed, failed, errors, skipped, exit codes, and suites.
+    Strictly wrapped to ensure pytest exit code is never affected.
+    """
     try:
         passed = len(terminalreporter.stats.get("passed", []))
         failed = len(terminalreporter.stats.get("failed", []))
@@ -86,8 +124,8 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
         skipped = len(terminalreporter.stats.get("skipped", []))
 
         duration_ms = round((time.time() - _SESSION_START_TIME) * 1000, 2)
-
         test_success = (exitstatus == 0)
+        is_interrupted = (exitstatus == 2)
 
         # Collect affected test file paths (suites)
         suites_set = set()
@@ -98,6 +136,18 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
                     suites_set.add(nodeid.split("::")[0])
                 elif nodeid:
                     suites_set.add(nodeid)
+
+        suites_list = sorted(suites_set)
+        suites_truncated = False
+        if len(suites_list) > MAX_SUITES_COUNT:
+            suites_list = suites_list[:MAX_SUITES_COUNT]
+            suites_truncated = True
+
+        raw_cmd = " ".join(sys.argv)
+        if len(raw_cmd) > MAX_COMMAND_LEN:
+            cmd = raw_cmd[:MAX_COMMAND_LEN] + "... [truncated]"
+        else:
+            cmd = raw_cmd
 
         workspace_root = Path(getattr(config, "rootpath", Path.cwd())).resolve()
 
@@ -110,19 +160,21 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
             "workspace": str(workspace_root),
             "intent": os.environ.get("PI_LITE_INTENT", "automated_pytest_execution"),
             "framework": "pytest",
-            "command": " ".join(sys.argv),
+            "command": cmd,
             "passed": passed,
             "failed": failed,
             "errors": errors,
             "skipped": skipped,
             "duration_ms": duration_ms,
             "exit_code": exitstatus,
-            "suites": sorted(suites_set),
+            "interrupted": is_interrupted,
+            "suites": suites_list,
             "schema_version": "2",
             "provenance": "pytest_hook_automated",
         }
+        if suites_truncated:
+            payload["suites_truncated"] = True
 
         emit_test_telemetry_sync(payload, workspace_root)
-    except Exception:
-        # Never break pytest execution if telemetry hook encounters an error
-        pass
+    except Exception as e:
+        logger.debug("pytest_terminal_summary encountered exception: %s", e)

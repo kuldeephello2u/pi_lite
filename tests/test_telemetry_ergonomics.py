@@ -29,11 +29,8 @@ from mcp_server.server import (
 @pytest.mark.asyncio
 async def test_record_outcome_aliases_and_unrecognized_kwargs():
     """Verify record_outcome accepts outcome, status, category, details, and arbitrary kwargs without failing."""
-    tool = await mcp.get_tool("record_outcome")
-    assert tool is not None
-
     # 1. Calling with outcome="SUCCESS", category="bugfix", details="fixed schema"
-    raw_res1 = await tool.run({
+    raw_res1 = await mcp.call_tool("record_outcome", {
         "outcome": "SUCCESS",
         "category": "bugfix",
         "details": "fixed schema",
@@ -48,7 +45,7 @@ async def test_record_outcome_aliases_and_unrecognized_kwargs():
     assert data1["details"] == "fixed schema"
 
     # 2. Calling with status="FAILURE", category="database_migration"
-    raw_res2 = await tool.run({
+    raw_res2 = await mcp.call_tool("record_outcome", {
         "status": "FAILURE",
         "category": "database_migration",
         "error_trace": "table not found",
@@ -61,7 +58,7 @@ async def test_record_outcome_aliases_and_unrecognized_kwargs():
     assert data2["error_trace"] == "table not found"
 
     # 3. Calling with bare outcome="PASSED"
-    raw_res3 = await tool.run({"outcome": "PASSED"})
+    raw_res3 = await mcp.call_tool("record_outcome", {"outcome": "PASSED"})
     res3 = json.loads(raw_res3.content[0].text)
     assert res3["summary"] == "Recorded agent event: task_completed (Success: True)"
     data3 = res3["data"].get("data", res3["data"])
@@ -71,11 +68,8 @@ async def test_record_outcome_aliases_and_unrecognized_kwargs():
 @pytest.mark.asyncio
 async def test_edit_completed_aliases_and_unrecognized_kwargs():
     """Verify edit_completed accepts file_path, files, and arbitrary kwargs."""
-    tool = await mcp.get_tool("edit_completed")
-    assert tool is not None
-
     # 1. Single file_path
-    raw_res1 = await tool.run({
+    raw_res1 = await mcp.call_tool("edit_completed", {
         "file_path": "mcp_server/server.py",
         "intent": "refactor ergonomics",
         "editor": "antigravity",
@@ -88,7 +82,7 @@ async def test_edit_completed_aliases_and_unrecognized_kwargs():
     assert data1["editor"] == "antigravity"
 
     # 2. Multiple files list
-    raw_res2 = await tool.run({
+    raw_res2 = await mcp.call_tool("edit_completed", {
         "files": ["file1.py", "file2.py", "file3.py"],
         "unrecognized_flag": True,
     })
@@ -102,10 +96,7 @@ async def test_edit_completed_aliases_and_unrecognized_kwargs():
 @pytest.mark.asyncio
 async def test_task_started_aliases():
     """Verify task_started accepts title, name, task, and arbitrary kwargs."""
-    tool = await mcp.get_tool("task_started")
-    assert tool is not None
-
-    raw_res = await tool.run({
+    raw_res = await mcp.call_tool("task_started", {
         "title": "Implement Ergonomics Upgrade",
         "mode": "DEV",
         "category": "feature",
@@ -123,10 +114,7 @@ async def test_task_started_aliases():
 @pytest.mark.asyncio
 async def test_tests_run_aliases_and_unpacking():
     """Verify tests_run unpacks test_results dict and captures details."""
-    tool = await mcp.get_tool("tests_run")
-    assert tool is not None
-
-    raw_res = await tool.run({
+    raw_res = await mcp.call_tool("tests_run", {
         "test_results": {
             "passed": 42,
             "failed": 0,
@@ -148,17 +136,25 @@ async def test_tests_run_aliases_and_unpacking():
     assert data["extra_info"] == "ci_build_88"
 
 
-@pytest.mark.asyncio
-async def test_all_tools_have_additional_properties_true():
-    """Verify all tools returned by list_tools() declare additionalProperties: True."""
-    tools = await mcp.list_tools()
-    assert len(tools) > 0
-    for t in tools:
-        params = getattr(t, "parameters", {})
-        if isinstance(params, dict):
-            assert params.get("additionalProperties") is True, (
-                f"Tool '{t.name}' must declare additionalProperties: True for schema elasticity"
-            )
+def test_schema_properties_telemetry_vs_non_telemetry():
+    """Verify on-disk schema definitions: telemetry tools allow extra properties, non-telemetry reject them."""
+    import glob
+    import os
+    from mcp_server.telemetry_normalizer import TELEMETRY_TOOLS
+
+    schema_dir = os.path.expanduser("~/.gemini/antigravity/mcp/pi_lite")
+    schema_files = glob.glob(os.path.join(schema_dir, "*.json"))
+    assert len(schema_files) >= 20
+
+    for s_file in schema_files:
+        tool_name = os.path.splitext(os.path.basename(s_file))[0]
+        with open(s_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        params = data.get("parameters", {})
+        if tool_name in TELEMETRY_TOOLS:
+            assert params.get("additionalProperties") is True, f"Telemetry tool '{tool_name}' must have additionalProperties: True"
+        else:
+            assert params.get("additionalProperties") is False, f"Non-telemetry tool '{tool_name}' must have additionalProperties: False"
 
 
 def test_pi_lite_runner_cli_integration(tmp_path):

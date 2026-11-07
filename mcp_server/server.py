@@ -77,79 +77,13 @@ mcp = FastMCP("pi-lite")
 rpc = RpcClient()
 rpc.call = cbm.execute
 
-# Enable schema elasticity and automatic argument absorption across all FastMCP tools
-_orig_tool_run = FunctionTool.run
+from mcp_server.telemetry_normalizer import (
+    TelemetryNormalizationMiddleware,
+    normalize_tool_arguments,
+)
 
-async def _elastic_tool_run(self, arguments: dict):
-    clean_args = dict(arguments or {})
-    sig = inspect.signature(self.fn)
-    known = set(sig.parameters.keys())
-
-    # Map aliases for record_outcome
-    if self.name == "record_outcome":
-        if not clean_args.get("event"):
-            outcome = clean_args.get("outcome") or clean_args.get("status")
-            category = clean_args.get("category")
-            if outcome:
-                outcome_upper = str(outcome).strip().upper()
-                if outcome_upper in ("SUCCESS", "PASSED", "TRUE", "OK"):
-                    clean_args["success"] = True
-                    clean_args["event"] = category or "task_completed"
-                elif outcome_upper in ("FAILURE", "FAILED", "FALSE", "ERROR"):
-                    clean_args["success"] = False
-                    clean_args["event"] = category or "task_failed"
-                else:
-                    clean_args["event"] = str(outcome).strip()
-            elif category:
-                clean_args["event"] = category
-            else:
-                clean_args["event"] = "task_completed"
-
-    # Map aliases for edit_completed
-    if self.name == "edit_completed":
-        if "file_path" in clean_args and "files_changed" not in clean_args:
-            clean_args["files_changed"] = 1
-        elif ("files" in clean_args or "file_paths" in clean_args) and "files_changed" not in clean_args:
-            files_val = clean_args.get("files") or clean_args.get("file_paths")
-            clean_args["files_changed"] = len(files_val) if isinstance(files_val, (list, tuple)) else 1
-
-    # Map aliases for task_started
-    if self.name == "task_started":
-        if "intent" not in clean_args:
-            clean_args["intent"] = (
-                clean_args.get("objective")
-                or clean_args.get("title")
-                or clean_args.get("name")
-                or clean_args.get("task")
-                or clean_args.get("description")
-            )
-
-    # Absorb unrecognized kwargs into extra_telemetry rather than raising validation errors
-    extra = dict(clean_args.get("extra_telemetry") or {})
-    unrecognized = {}
-    for k in list(clean_args.keys()):
-        if k not in known:
-            unrecognized[k] = clean_args.pop(k)
-
-    if unrecognized:
-        extra.update(unrecognized)
-        if "extra_telemetry" in known:
-            clean_args["extra_telemetry"] = extra
-
-    return await _orig_tool_run(self, clean_args)
-
-FunctionTool.run = _elastic_tool_run
-
-_orig_list_tools = mcp.list_tools
-
-async def _elastic_list_tools(*args, **kwargs):
-    tools = await _orig_list_tools(*args, **kwargs)
-    for t in tools:
-        if isinstance(getattr(t, "parameters", None), dict):
-            t.parameters["additionalProperties"] = True
-    return tools
-
-mcp.list_tools = _elastic_list_tools
+# Register scoped telemetry normalization middleware
+mcp.add_middleware(TelemetryNormalizationMiddleware())
 
 def format_json(data: Any) -> str:
     return json.dumps(data, indent=2, sort_keys=True)
@@ -1790,9 +1724,31 @@ async def suggest_verification_plan(
 
 
 @mcp.tool()
-async def commit_created(agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
+async def commit_created(
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None,
+    commit: str | None = None,
+    commit_hash: str | None = None,
+    extra_telemetry: dict[str, Any] | None = None,
+) -> str:
     """Record that a Git commit was successfully created for the active task."""
-    return await _record_helper("commit_created", True, agent, task_id, session_id, workspace, intent)
+    extra: dict[str, Any] = dict(extra_telemetry) if extra_telemetry else {}
+    target_commit = commit or commit_hash
+    if target_commit:
+        extra["commit"] = target_commit
+    return await _record_helper(
+        "commit_created",
+        True,
+        agent,
+        task_id,
+        session_id,
+        workspace,
+        intent,
+        extra_telemetry=extra if extra else None,
+    )
 
 async def task_abandoned(agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     """Record that an Antigravity task was intentionally abandoned."""

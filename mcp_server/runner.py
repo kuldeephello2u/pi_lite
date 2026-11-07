@@ -67,6 +67,7 @@ def main() -> int:
                 "failed": 0 if exit_code == 0 else 1,
                 "duration_ms": duration_ms,
                 "exit_code": exit_code,
+                "interrupted": exit_code in (130, 2),
                 "schema_version": "2",
                 "provenance": "cli_runner_automated",
             }
