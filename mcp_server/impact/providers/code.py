@@ -140,17 +140,23 @@ class CallSiteVisitor(ast.NodeVisitor):
 
             if not self.arg_filter and not self.contract_key:
                 if alias.name in self.target_symbols:
-                    caller = self.scope_stack[-1] if self.scope_stack else self.file_rel
-                    self.confirmed_calls.append({
-                        "caller": caller,
-                        "symbol": alias.name,
-                        "line": getattr(node, "lineno", 0),
-                        "evidence": f"AST import of {alias.name}",
-                        "res_evidence": ResolutionEvidence.STATIC_RESOLVED.value,
-                        "confidence": 0.85 if self.is_test else 1.0,
-                        "tier": ConfidenceTier.CONFIRMED_TRANSITIVE.value if self.is_test else ConfidenceTier.CONFIRMED_DIRECT.value,
-                        "classification": "unit_test" if self.is_test else "importer",
-                    })
+                    is_linked_import = True
+                    if self.target_module_stems and node.module:
+                        mod_parts = set(node.module.split("."))
+                        is_linked_import = bool(self.target_module_stems & mod_parts)
+
+                    if is_linked_import:
+                        caller = self.scope_stack[-1] if self.scope_stack else self.file_rel
+                        self.confirmed_calls.append({
+                            "caller": caller,
+                            "symbol": alias.name,
+                            "line": getattr(node, "lineno", 0),
+                            "evidence": f"AST import of {alias.name}",
+                            "res_evidence": ResolutionEvidence.STATIC_RESOLVED.value,
+                            "confidence": 0.85 if self.is_test else 1.0,
+                            "tier": ConfidenceTier.CONFIRMED_TRANSITIVE.value if self.is_test else ConfidenceTier.CONFIRMED_DIRECT.value,
+                            "classification": "unit_test" if self.is_test else "importer",
+                        })
         self.generic_visit(node)
 
     def _check_decorators(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
@@ -497,7 +503,6 @@ class CallSiteVisitor(ast.NodeVisitor):
             if self.target_module_stems:
                 has_module_link = (
                     any(stem in self.imported_modules for stem in self.target_module_stems)
-                    or any(sym in self.imported_modules for sym in self.target_symbols)
                     or any(stem in self.file_rel for stem in self.target_module_stems)
                 )
 
