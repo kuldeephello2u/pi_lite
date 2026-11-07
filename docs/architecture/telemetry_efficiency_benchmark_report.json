@@ -1,0 +1,167 @@
+{
+  "benchmark": "Track B: Telemetry Efficiency Benchmark",
+  "iterations": 5,
+  "pricing_model": "Claude 3.5 Sonnet (2024-11)",
+  "metrics": {
+    "manual_baseline": {
+      "total_input_tokens": 4937,
+      "total_output_tokens": 528,
+      "total_tokens": 5465,
+      "mean_tokens_per_run": 1093.0,
+      "total_cost_usd": 0.0227,
+      "total_tool_calls": 10,
+      "average_latency_seconds": 1.604
+    },
+    "automated_treatment": {
+      "total_input_tokens": 324,
+      "total_output_tokens": 129,
+      "total_tokens": 453,
+      "mean_tokens_per_run": 90.6,
+      "total_cost_usd": 0.0029,
+      "total_tool_calls": 5,
+      "average_latency_seconds": 1.676
+    },
+    "measured_differentials": {
+      "token_reduction_pct": 91.71,
+      "cost_reduction_pct": 87.21,
+      "tool_call_reduction_pct": 50.0,
+      "tokens_saved_per_run": 1002.4
+    }
+  },
+  "raw_runs": {
+    "manual": [
+      {
+        "workflow": "manual",
+        "test_file": "tests/test_agent_isolation.py",
+        "iteration": 1,
+        "input_tokens": 988,
+        "output_tokens": 106,
+        "total_tokens": 1094,
+        "tool_calls": 2,
+        "turns": 2,
+        "latency_seconds": 0.446,
+        "cost_usd": 0.004554,
+        "success": true
+      },
+      {
+        "workflow": "manual",
+        "test_file": "tests/test_doc_sync.py",
+        "iteration": 2,
+        "input_tokens": 978,
+        "output_tokens": 100,
+        "total_tokens": 1078,
+        "tool_calls": 2,
+        "turns": 2,
+        "latency_seconds": 2.026,
+        "cost_usd": 0.004434,
+        "success": true
+      },
+      {
+        "workflow": "manual",
+        "test_file": "tests/test_task_started_schema.py",
+        "iteration": 3,
+        "input_tokens": 993,
+        "output_tokens": 109,
+        "total_tokens": 1102,
+        "tool_calls": 2,
+        "turns": 2,
+        "latency_seconds": 1.962,
+        "cost_usd": 0.004614,
+        "success": true
+      },
+      {
+        "workflow": "manual",
+        "test_file": "tests/test_telemetry_ergonomics.py",
+        "iteration": 4,
+        "input_tokens": 993,
+        "output_tokens": 109,
+        "total_tokens": 1102,
+        "tool_calls": 2,
+        "turns": 2,
+        "latency_seconds": 3.023,
+        "cost_usd": 0.004614,
+        "success": true
+      },
+      {
+        "workflow": "manual",
+        "test_file": "tests/test_test_selector.py",
+        "iteration": 5,
+        "input_tokens": 985,
+        "output_tokens": 104,
+        "total_tokens": 1089,
+        "tool_calls": 2,
+        "turns": 2,
+        "latency_seconds": 0.562,
+        "cost_usd": 0.004515,
+        "success": true
+      }
+    ],
+    "automated": [
+      {
+        "workflow": "automated",
+        "test_file": "tests/test_agent_isolation.py",
+        "iteration": 1,
+        "input_tokens": 65,
+        "output_tokens": 26,
+        "total_tokens": 91,
+        "tool_calls": 1,
+        "turns": 1,
+        "latency_seconds": 0.475,
+        "cost_usd": 0.000585,
+        "success": true
+      },
+      {
+        "workflow": "automated",
+        "test_file": "tests/test_doc_sync.py",
+        "iteration": 2,
+        "input_tokens": 61,
+        "output_tokens": 24,
+        "total_tokens": 85,
+        "tool_calls": 1,
+        "turns": 1,
+        "latency_seconds": 2.082,
+        "cost_usd": 0.000543,
+        "success": true
+      },
+      {
+        "workflow": "automated",
+        "test_file": "tests/test_task_started_schema.py",
+        "iteration": 3,
+        "input_tokens": 67,
+        "output_tokens": 27,
+        "total_tokens": 94,
+        "tool_calls": 1,
+        "turns": 1,
+        "latency_seconds": 1.958,
+        "cost_usd": 0.000606,
+        "success": true
+      },
+      {
+        "workflow": "automated",
+        "test_file": "tests/test_telemetry_ergonomics.py",
+        "iteration": 4,
+        "input_tokens": 67,
+        "output_tokens": 27,
+        "total_tokens": 94,
+        "tool_calls": 1,
+        "turns": 1,
+        "latency_seconds": 3.256,
+        "cost_usd": 0.000606,
+        "success": true
+      },
+      {
+        "workflow": "automated",
+        "test_file": "tests/test_test_selector.py",
+        "iteration": 5,
+        "input_tokens": 64,
+        "output_tokens": 25,
+        "total_tokens": 89,
+        "tool_calls": 1,
+        "turns": 1,
+        "latency_seconds": 0.611,
+        "cost_usd": 0.000567,
+        "success": true
+      }
+    ]
+  }
+}

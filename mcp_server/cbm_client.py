@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -65,6 +66,7 @@ class CBMClient:
             busy_timeout_ms=5000,
         )
         self.shadow_ledger = ShadowAuditLedger(max_records=1000)
+        self._seen_telemetry_events: dict[str, dict[str, Any]] = {}
 
     def get_shadow_summary(self) -> dict:
         """Returns the summary statistics of all recorded shadow comparative runs."""
@@ -152,25 +154,67 @@ class CBMClient:
     async def execute(self, tool_name: str, payload: dict | None = None, **kwargs) -> dict:
         payload = dict(payload or {})
 
-        # 1. Telemetry Logger
+        # 1. Telemetry Logger & Receiver-Side Idempotent Deduplication
         if tool_name == "record_outcome":
             log_dir = Path(__file__).resolve().parents[1] / "logs"
+            event_id = payload.get("event_id")
+
+            if event_id:
+                canonical = {k: v for k, v in payload.items() if k not in ("client_sent_at", "transient_meta")}
+                payload_hash = hashlib.sha256(json.dumps(canonical, sort_keys=True).encode("utf-8")).hexdigest()
+
+                if event_id in self._seen_telemetry_events:
+                    existing = self._seen_telemetry_events[event_id]
+                    if existing["hash"] == payload_hash:
+                        # Same event_id + same payload -> return existing receipt, skip append
+                        return {
+                            "status": "recorded",
+                            "event": payload.get("event"),
+                            "event_id": event_id,
+                            "idempotent_replay": True,
+                            "success": payload.get("success", True),
+                            "data": payload,
+                        }
+                    else:
+                        # Same event_id + different payload -> reject as integrity conflict
+                        logger.warning(
+                            "Integrity conflict: event_id '%s' received with differing payload hash (%s != %s)",
+                            event_id, payload_hash, existing["hash"],
+                        )
+                        return {
+                            "status": "rejected",
+                            "event": payload.get("event"),
+                            "event_id": event_id,
+                            "error": f"Integrity conflict: event_id '{event_id}' already registered with different payload",
+                            "success": False,
+                            "data": payload,
+                        }
+
             try:
                 log_dir.mkdir(exist_ok=True)
                 telemetry_log = log_dir / "telemetry.log"
                 with open(telemetry_log, "a") as f:
                     f.write(json.dumps(payload) + "\n")
-                return {
+
+                res = {
                     "status": "recorded",
                     "event": payload.get("event"),
                     "success": payload.get("success", True),
                     "data": payload,
                 }
+                if event_id:
+                    res["event_id"] = event_id
+                    self._seen_telemetry_events[event_id] = {
+                        "hash": payload_hash,
+                        "receipt": res,
+                    }
+                return res
             except Exception as e:
                 logger.error(f"Failed to write telemetry: {e}")
                 return {
                     "status": "failed",
                     "event": payload.get("event"),
+                    "event_id": event_id,
                     "success": False,
                     "error": f"Failed to write telemetry: {e}",
                     "data": payload,

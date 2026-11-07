@@ -278,3 +278,57 @@ async def test_cbm_client_telemetry_persistence_failure():
         assert res["status"] == "failed"
         assert "Failed to write telemetry" in res["error"]
         assert res["success"] is False
+
+
+@pytest.mark.asyncio
+async def test_cbm_client_receiver_side_idempotent_deduplication(tmp_path):
+    """Verifies that replaying the exact same event_id + payload returns existing receipt without appending."""
+    client = CBMClient()
+    payload = {
+        "event_id": "dedup-uuid-100",
+        "event": "tests_run",
+        "passed": 42,
+        "failed": 0,
+        "success": True,
+    }
+
+    # First emission
+    res1 = await client.execute("record_outcome", payload)
+    assert res1["status"] == "recorded"
+    assert res1["event_id"] == "dedup-uuid-100"
+    assert "idempotent_replay" not in res1
+
+    # Second emission (idempotent replay)
+    res2 = await client.execute("record_outcome", payload)
+    assert res2["status"] == "recorded"
+    assert res2["event_id"] == "dedup-uuid-100"
+    assert res2["idempotent_replay"] is True
+
+
+@pytest.mark.asyncio
+async def test_cbm_client_receiver_side_integrity_conflict_rejection():
+    """Verifies that sending the same event_id with a conflicting payload is rejected as an integrity violation."""
+    client = CBMClient()
+    payload1 = {
+        "event_id": "conflict-uuid-200",
+        "event": "tests_run",
+        "passed": 10,
+        "failed": 0,
+    }
+    payload2 = {
+        "event_id": "conflict-uuid-200",
+        "event": "tests_run",
+        "passed": 999,  # Conflicting data
+        "failed": 5,
+    }
+
+    # Initial registration
+    res1 = await client.execute("record_outcome", payload1)
+    assert res1["status"] == "recorded"
+
+    # Conflicting submission
+    res2 = await client.execute("record_outcome", payload2)
+    assert res2["status"] == "rejected"
+    assert res2["success"] is False
+    assert "Integrity conflict" in res2["error"]
+    assert "conflict-uuid-200" in res2["error"]
