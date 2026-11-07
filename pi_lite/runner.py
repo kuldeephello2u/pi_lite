@@ -1,4 +1,10 @@
-"""pi_lite.runner: Unified Test & Telemetry Execution Runner alias."""
+"""pi_lite.runner: Canonical Top-Level CLI Runner for Automated Test Execution & Telemetry.
+
+Primary executable entry point:
+    python3 -m pi_lite.runner pytest [args...]
+
+Backed by mcp_server.runner.
+"""
 from __future__ import annotations
 
 import sys

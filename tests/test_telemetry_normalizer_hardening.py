@@ -173,6 +173,18 @@ async def test_state_changing_tools_reject_unknown_arguments():
     assert "Tool 'manage_adr' strictly rejects unknown arguments" in err_msg
 
 
+def test_unclassified_tool_defaults_to_strict_rejection():
+    """Verify any unclassified or newly registered tool strictly rejects unknown arguments by default."""
+    with pytest.raises(ValueError) as exc_info:
+        normalize_tool_arguments(
+            tool_name="future_unclassified_intelligence_tool",
+            arguments={"query": "active", "unexpected_option": True},
+            known_parameters={"query"},
+        )
+    err_msg = str(exc_info.value)
+    assert "Tool 'future_unclassified_intelligence_tool' strictly rejects unknown arguments" in err_msg
+
+
 # ----------------------------------------------------------------------
 # 4. Pytest Hook: Interruption and Collection Failures
 # ----------------------------------------------------------------------
@@ -181,7 +193,7 @@ def test_pytest_hook_interruption_handling(tmp_path):
     """Verify pytest interruption (exitstatus=2) records interrupted: True without error."""
     mock_terminal = MagicMock()
     mock_terminal.stats = {
-        "passed": [MagicMock(nodeid="tests/test_one.py::test_a")],
+        "passed": [MagicMock(nodeid="tests/test_one.py::test_a", when="call")],
         "failed": [],
         "error": [],
         "skipped": [],
@@ -197,31 +209,35 @@ def test_pytest_hook_interruption_handling(tmp_path):
     record = json.loads(ledger_file.read_text(encoding="utf-8").strip().splitlines()[-1])
     assert record["interrupted"] is True
     assert record["exit_code"] == 2
+    assert record["failure_category"] == "interrupted"
     assert record["success"] is False
     assert record["passed"] == 1
 
 
 def test_pytest_hook_collection_failure_handling(tmp_path):
-    """Verify pytest collection failure (exitstatus=4) records failure without error."""
+    """Verify pytest collection failure (exitstatus=1 or 2 with collect phase error) records collection_failure."""
     mock_terminal = MagicMock()
+    mock_error_report = MagicMock(nodeid="tests/test_syntax_error.py", when="collect", failed=True)
     mock_terminal.stats = {
         "passed": [],
         "failed": [],
-        "error": [MagicMock(nodeid="tests/test_syntax_error.py")],
+        "error": [mock_error_report],
         "skipped": [],
     }
     mock_config = MagicMock()
     mock_config.rootpath = str(tmp_path)
 
-    # Simulate exitstatus=4 (USAGE_ERROR)
-    pytest_terminal_summary(mock_terminal, exitstatus=4, config=mock_config)
+    # Simulate exitstatus=2 with collection error
+    pytest_terminal_summary(mock_terminal, exitstatus=2, config=mock_config)
 
     ledger_file = tmp_path / ".pi_lite" / "telemetry" / "tests_run.jsonl"
     assert ledger_file.exists()
     record = json.loads(ledger_file.read_text(encoding="utf-8").strip().splitlines()[-1])
-    assert record["exit_code"] == 4
+    assert record["exit_code"] == 2
     assert record["success"] is False
     assert record["errors"] == 1
+    assert record["collection_errors"] is True
+    assert record["failure_category"] == "collection_failure"
 
 
 # ----------------------------------------------------------------------
@@ -251,7 +267,8 @@ def test_socket_failure_engages_fallback_without_raising(tmp_path):
 
 
 def test_socket_success_prevents_duplicate_fallback(tmp_path):
-    """Verify that when socket dispatch succeeds, local JSONL fallback is NOT written."""
+    """Verify that when socket dispatch succeeds with durable ACK, local JSONL fallback is NOT written."""
+    import struct
     payload = {
         "event": "tests_run",
         "passed": 12,
@@ -261,17 +278,46 @@ def test_socket_success_prevents_duplicate_fallback(tmp_path):
 
     mock_socket = MagicMock()
     mock_socket.__enter__.return_value = mock_socket
-    # Return 4 bytes response length to simulate substrate ACK
-    mock_socket.recv.return_value = b"\x00\x00\x00\x10"
+    # Return 4 bytes length prefix followed by valid ACK json
+    ack_bytes = json.dumps({"status": "recorded", "success": True}).encode("utf-8")
+    mock_socket.recv.side_effect = [struct.pack(">I", len(ack_bytes)), ack_bytes]
 
     with patch("socket.socket", return_value=mock_socket), \
          patch("os.path.exists", return_value=True):
         success = emit_test_telemetry_sync(payload, tmp_path)
         assert success is True
 
-    # Ledger file must NOT be written when socket succeeds
+    # Ledger file must NOT be written when socket receives durable ACK
     ledger_file = tmp_path / ".pi_lite" / "telemetry" / "tests_run.jsonl"
-    assert not ledger_file.exists(), "Fallback ledger must not be written when socket succeeds"
+    assert not ledger_file.exists(), "Fallback ledger must not be written when socket succeeds with ACK"
+
+
+def test_socket_missing_or_error_ack_engages_fallback(tmp_path):
+    """Verify that if socket receiver accepts data but returns an error or no ACK, fallback ledger is written."""
+    import struct
+    payload = {
+        "event": "tests_run",
+        "passed": 8,
+        "failed": 1,
+        "exit_code": 1,
+    }
+
+    mock_socket = MagicMock()
+    mock_socket.__enter__.return_value = mock_socket
+    # Receiver returns an error payload
+    err_bytes = json.dumps({"status": "error", "message": "disk full"}).encode("utf-8")
+    mock_socket.recv.side_effect = [struct.pack(">I", len(err_bytes)), err_bytes]
+
+    with patch("socket.socket", return_value=mock_socket), \
+         patch("os.path.exists", return_value=True):
+        success = emit_test_telemetry_sync(payload, tmp_path)
+        assert success is True
+
+    # Since socket receiver reported error, fallback ledger MUST be written to avoid event loss
+    ledger_file = tmp_path / ".pi_lite" / "telemetry" / "tests_run.jsonl"
+    assert ledger_file.exists(), "Fallback ledger must be written when socket receiver fails to ACK persistence"
+    record = json.loads(ledger_file.read_text(encoding="utf-8").strip().splitlines()[-1])
+    assert record["passed"] == 8
 
 
 # ----------------------------------------------------------------------

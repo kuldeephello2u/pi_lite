@@ -73,7 +73,23 @@ def emit_test_telemetry_sync(payload: Dict[str, Any], workspace: Path) -> bool:
                     # Read 4-byte response length
                     raw_len = s.recv(4)
                     if raw_len and len(raw_len) == 4:
-                        return True
+                        msg_len = struct.unpack(">I", raw_len)[0]
+                        resp_bytes = b""
+                        while len(resp_bytes) < msg_len:
+                            chunk = s.recv(min(4096, msg_len - len(resp_bytes)))
+                            if not chunk:
+                                break
+                            resp_bytes += chunk
+                        if len(resp_bytes) == msg_len:
+                            try:
+                                ack = json.loads(resp_bytes.decode("utf-8"))
+                                # Verify durable acknowledgement from receiver
+                                if ack.get("status") in ("recorded", "ok", "success") or ack.get("success") is True or "result" in ack:
+                                    return True
+                                else:
+                                    logger.warning("Socket receiver responded without positive acknowledgement: %s", ack)
+                            except Exception as parse_err:
+                                logger.warning("Failed to parse socket receiver acknowledgement: %s", parse_err)
             except Exception as e:
                 logger.warning("Socket emission to %s failed: %s", sp, e)
                 continue
@@ -127,6 +143,30 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
         test_success = (exitstatus == 0)
         is_interrupted = (exitstatus == 2)
 
+        # Inspect actual test reports to classify failure phase accurately
+        collection_reports = [
+            rep for rep in terminalreporter.stats.get("error", [])
+            if getattr(rep, "when", "") == "collect"
+        ]
+        has_collection_errors = len(collection_reports) > 0
+
+        failure_category = None
+        if not test_success:
+            if has_collection_errors:
+                failure_category = "collection_failure"
+            elif is_interrupted:
+                failure_category = "interrupted"
+            elif failed > 0:
+                failure_category = "test_failure"
+            elif exitstatus == 3:
+                failure_category = "internal_error"
+            elif exitstatus == 4:
+                failure_category = "usage_error"
+            elif exitstatus == 5:
+                failure_category = "no_tests_collected"
+            else:
+                failure_category = "execution_error"
+
         # Collect affected test file paths (suites)
         suites_set = set()
         for cat in ("passed", "failed", "error", "skipped"):
@@ -168,6 +208,8 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
             "duration_ms": duration_ms,
             "exit_code": exitstatus,
             "interrupted": is_interrupted,
+            "collection_errors": has_collection_errors,
+            "failure_category": failure_category,
             "suites": suites_list,
             "schema_version": "2",
             "provenance": "pytest_hook_automated",

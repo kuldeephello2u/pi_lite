@@ -24,8 +24,8 @@ from mcp_server.pytest_hook import emit_test_telemetry_sync
 def main() -> int:
     args = sys.argv[1:]
     if not args:
-        print("Usage: python3 -m mcp_server.runner <test_command> [args...]")
-        print("Example: python3 -m mcp_server.runner pytest tests/ -v")
+        print("Usage: python3 -m pi_lite.runner <test_command> [args...]")
+        print("Example: python3 -m pi_lite.runner pytest tests/ -v")
         return 1
 
     cmd = list(args)
