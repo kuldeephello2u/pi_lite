@@ -127,7 +127,14 @@ class TestIntent(str, Enum):
 
 
 class BindingStrength(str, Enum):
-    """Strength of target symbol binding for evidence-based confidence determination."""
+    """Strength of target symbol binding for evidence-based confidence determination.
+
+    - EXACT_AST_SYMBOL: Independently verified symbol identity (AST call node paired with resolved import-linked symbol stem).
+    - RECEIVER_TYPE_RESOLVED: Receiver object type verified via symbol table / type annotation.
+    - INFERRED_CONTAINER: Container imported, method dispatch inferred without receiver proof.
+    - DOCSTRING_ASSERTION: Named in docstring/test class name without syntactic AST call.
+    - UNBOUND: Unanchored textual occurrence without import or receiver link.
+    """
     EXACT_AST_SYMBOL = "exact_ast_symbol"
     RECEIVER_TYPE_RESOLVED = "receiver_type_resolved"
     INFERRED_CONTAINER = "inferred_container"
@@ -233,13 +240,17 @@ class UnifiedImpactEdge:
         source: str,
         target: str,
         test_intent: str = TestIntent.DIRECT_EXECUTION.value,
-        execution_observed: bool = True,
+        execution_observed: bool | None = None,
         confidence: float = 0.90,
         evidence: str = "",
         line_number: int | None = None,
         attributes: dict[str, Any] | None = None,
     ) -> UnifiedImpactEdge:
-        """Factory for verified test coverage (behavioral execution or invariant non-invocation)."""
+        """Factory for verified test coverage.
+
+        execution_observed is None by default (static analysis does not establish runtime execution).
+        Set to True only when verified by test-runner execution telemetry.
+        """
         attrs = dict(attributes or {})
         attrs["test_intent"] = test_intent
         attrs["execution_observed"] = execution_observed

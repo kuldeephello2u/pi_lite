@@ -132,3 +132,49 @@ def test_create_package_exposure_and_method_declaration_chain():
     assert d_decl["relationship"] == "declares_method"
     assert d_decl["source"] == "catalog/reconciliation/reconciler.py::ListingStatusReconciler"
     assert d_decl["target"] == "catalog/reconciliation/reconciler.py::reconcile"
+
+
+def test_create_test_coverage_default_execution_observed_is_none():
+    """Verifies that static analysis creates test coverage with execution_observed=None by default."""
+    edge = UnifiedImpactEdge.create_test_coverage(
+        source="tests/test_example.py",
+        target="example.py::func",
+        test_intent=TestIntent.DIRECT_EXECUTION.value,
+        line_number=10,
+    )
+    d = edge.to_dict()
+    assert d["attributes"]["execution_observed"] is None
+    assert d["attributes"]["test_intent"] == "direct_execution"
+
+
+def test_typed_edge_json_and_mcp_serialization():
+    """Confirms that edges serialize cleanly to standard JSON for MCP tool results without enum leaking."""
+    import json
+
+    edge = UnifiedImpactEdge.create_direct_call(
+        source="catalog/cli.py",
+        target="catalog/amazon/submission.py::execute_live_submission",
+        confidence=1.0,
+        evidence="cli.py:340",
+        line_number=340,
+        binding=BindingStrength.EXACT_AST_SYMBOL.value,
+    )
+    d = edge.to_dict()
+    json_str = json.dumps(d)
+    parsed = json.loads(json_str)
+
+    assert isinstance(parsed["relationship"], str)
+    assert parsed["relationship"] == "calls"
+    assert parsed["attributes"]["binding_strength"] == "exact_ast_symbol"
+
+
+def test_typed_edge_unknown_relationship_compatibility():
+    """Confirms that unexpected or unknown relationship strings do not crash Edge parsing or serialization."""
+    edge = UnifiedImpactEdge(
+        source="unknown_a",
+        target="unknown_b",
+        relationship="custom_external_plugin_relation",
+        confidence=0.5,
+    )
+    d = edge.to_dict()
+    assert d["relationship"] == "custom_external_plugin_relation"
