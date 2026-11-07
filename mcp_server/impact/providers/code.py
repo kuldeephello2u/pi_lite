@@ -5,8 +5,11 @@ import ast
 import logging
 import os
 from pathlib import Path
+import subprocess
 from typing import Any
 
+from ...cbm_sqlite import open_generation_read_session
+from ...worktree_resolver import resolve_database_route, RouteType
 from ..models import (
     ConfidenceTier,
     ImpactSeverity,
@@ -132,6 +135,52 @@ class CallSiteVisitor(ast.NodeVisitor):
         self.scope_stack.append(node.name)
         self.generic_visit(node)
         self.scope_stack.pop()
+
+    def visit_Attribute(self, node: ast.Attribute):
+        if not self.arg_filter and not self.contract_key:
+            if node.attr in self.target_symbols:
+                has_module_link = True
+                if self.target_module_stems:
+                    has_module_link = (
+                        any(stem in self.imported_modules for stem in self.target_module_stems)
+                        or any(sym in self.imported_modules for sym in self.target_symbols)
+                        or any(stem in self.file_rel for stem in self.target_module_stems)
+                    )
+                is_archived = any(part in ("archive", "docs_archive") for part in Path(self.file_rel).parts) or self.file_rel.startswith("docs/archive/")
+                caller = self.scope_stack[-1] if self.scope_stack else self.file_rel
+                line_no = getattr(node, "lineno", 0)
+                already_called = any(
+                    c["symbol"] == node.attr and c["line"] == line_no
+                    for c in self.confirmed_calls
+                )
+                if not already_called:
+                    if is_archived:
+                        res_ev = ResolutionEvidence.HEURISTIC_TEXTUAL.value
+                        conf = 0.50
+                        tier = ConfidenceTier.INFERRED_CONTRACT.value
+                        classification = "archived_milestone_script"
+                    elif has_module_link:
+                        res_ev = ResolutionEvidence.STATIC_RESOLVED.value
+                        conf = 0.85 if self.is_test else 0.95
+                        tier = ConfidenceTier.CONFIRMED_TRANSITIVE.value if self.is_test else ConfidenceTier.CONFIRMED_DIRECT.value
+                        classification = "unit_test" if self.is_test else "attribute_reference"
+                    else:
+                        res_ev = ResolutionEvidence.HEURISTIC_TEXTUAL.value
+                        conf = 0.35
+                        tier = ConfidenceTier.INFERRED_CONTRACT.value
+                        classification = "unlinked_method_candidate"
+
+                    self.confirmed_calls.append({
+                        "caller": caller,
+                        "symbol": node.attr,
+                        "line": line_no,
+                        "evidence": f"AST attribute usage of {node.attr}",
+                        "res_evidence": res_ev,
+                        "confidence": conf,
+                        "tier": tier,
+                        "classification": classification,
+                    })
+        self.generic_visit(node)
 
     def visit_Assign(self, node: ast.Assign):
         current_scope = self.scope_stack[-1] if self.scope_stack else None
@@ -357,17 +406,51 @@ class CallSiteVisitor(ast.NodeVisitor):
         if target_matched and not is_tainted_alias:
             call_ev_prefix = f"AST call to {target_matched} via alias '{alias_label}'" if is_aliased else f"AST call to {target_matched}"
 
+            has_module_link = True
+            if self.target_module_stems:
+                has_module_link = (
+                    any(stem in self.imported_modules for stem in self.target_module_stems)
+                    or any(sym in self.imported_modules for sym in self.target_symbols)
+                    or any(stem in self.file_rel for stem in self.target_module_stems)
+                )
+
+            is_archived = any(part in ("archive", "docs_archive") for part in Path(self.file_rel).parts) or self.file_rel.startswith("docs/archive/")
+
             if not self.arg_filter:
-                self.confirmed_calls.append({
-                    "caller": caller,
-                    "symbol": target_matched,
-                    "line": line_no,
-                    "evidence": call_ev_prefix,
-                    "res_evidence": ResolutionEvidence.STATIC_RESOLVED.value,
-                    "confidence": 0.85 if self.is_test else 1.0,
-                    "tier": ConfidenceTier.CONFIRMED_TRANSITIVE.value if self.is_test else ConfidenceTier.CONFIRMED_DIRECT.value,
-                    "classification": "unit_test" if self.is_test else "caller_function",
-                })
+                if is_archived:
+                    # Policy: Calls in archived milestone scripts represent historical evidence, not active authoritative claims
+                    self.confirmed_calls.append({
+                        "caller": caller,
+                        "symbol": target_matched,
+                        "line": line_no,
+                        "evidence": f"Historical reference in archived milestone script ({self.file_rel})",
+                        "res_evidence": ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                        "confidence": 0.50,
+                        "tier": ConfidenceTier.INFERRED_CONTRACT.value,
+                        "classification": "archived_milestone_script",
+                    })
+                elif has_module_link:
+                    self.confirmed_calls.append({
+                        "caller": caller,
+                        "symbol": target_matched,
+                        "line": line_no,
+                        "evidence": call_ev_prefix,
+                        "res_evidence": ResolutionEvidence.STATIC_RESOLVED.value,
+                        "confidence": 0.85 if self.is_test else 1.0,
+                        "tier": ConfidenceTier.CONFIRMED_TRANSITIVE.value if self.is_test else ConfidenceTier.CONFIRMED_DIRECT.value,
+                        "classification": "unit_test" if self.is_test else "caller_function",
+                    })
+                else:
+                    self.confirmed_calls.append({
+                        "caller": caller,
+                        "symbol": target_matched,
+                        "line": line_no,
+                        "evidence": f"Unlinked name match '{target_matched}' without target module import",
+                        "res_evidence": ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                        "confidence": 0.35,
+                        "tier": ConfidenceTier.INFERRED_CONTRACT.value,
+                        "classification": "unlinked_method_candidate",
+                    })
             else:
                 matched_arg = False
                 is_dynamic = False
@@ -507,266 +590,400 @@ class CodeImpactProvider(ImpactProvider):
                             )
                         )
 
-            # 1. Try CBM RPC analysis if available AND no argument filter / contract key
-            use_ast_scan = True
-            if rpc is not None and not arg_filter and not contract_key:
+            # Candidate Discovery & Parameter-Aware Verification
+            target_set = set(candidate_targets)
+            target_stems = {p.stem for p in processed_target_files if p.stem}
+            if contract_key == "event_id":
+                target_stems.update({"cbm_client", "telemetry_events", "telemetry_normalizer"})
+
+            candidate_files_to_scan: set[Path] = set()
+            used_cbm_index = False
+            scanned_files_count = 0
+            search_budget_exhausted = False
+            max_scan_budget = 2500  # Explicit bounded search budget replacing hardcoded 250 cutoff
+
+            # Stage 1: Resolve workspace database route
+            route = resolve_database_route(root)
+            is_workspace_root = os.path.abspath(str(root)) == os.path.abspath(route.target_workspace)
+            if is_workspace_root and route.is_safe and route.db_path and route.db_path.exists():
                 try:
-                    for file_path in query.files:
-                        abs_path = root / file_path if not os.path.isabs(file_path) else Path(file_path)
-                        rel_path = file_path.replace("\\", "/")
-                        cbm_params = {"file_path": str(abs_path)}
-                        cbm_params.update(query.correlation)
-                        cbm_res = await rpc.call("analyze_file_impact", cbm_params)
-                        if isinstance(cbm_res, dict) and "impacted_nodes" in cbm_res:
-                            use_ast_scan = False
-                            impacted_nodes = cbm_res.get("impacted_nodes", [])
-                            for node in impacted_nodes:
-                                node_file = node.get("file_path", "")
-                                node_name = node.get("name", "")
-                                node_id = f"symbol:{node_name}@{node_file}" if node_name else f"file:{node_file}"
-                                is_test = "test" in node_file.lower()
-                                if is_test:
-                                    tests_affected.append(f"{node_file}::{node_name}" if node_name else node_file)
-                                else:
-                                    direct_callers.append(node_name or node_file)
+                    with open_generation_read_session(str(route.db_path)) as (conn, _):
+                        cur = conn.cursor()
+                        # Query callers by target symbols
+                        if target_set:
+                            placeholders = ",".join("?" for _ in target_set)
+                            cur.execute(
+                                f"""
+                                SELECT DISTINCT caller.file_path
+                                FROM nodes target
+                                JOIN edges e ON e.target_id = target.id
+                                JOIN nodes caller ON caller.id = e.source_id
+                                WHERE target.project = ?
+                                  AND target.name IN ({placeholders})
+                                  AND caller.file_path != ''
+                                """,
+                                (route.effective_project_id, *target_set),
+                            )
+                            for row in cur.fetchall():
+                                if row[0]:
+                                    p = root / row[0]
+                                    if p.is_file():
+                                        candidate_files_to_scan.add(p)
 
-                                entities.append(
-                                    ImpactedEntity(
-                                        id=node_id,
-                                        entity_type="symbol" if node_name else "file",
-                                        name=node_name or os.path.basename(node_file),
-                                        path=node_file,
-                                        confidence=0.85 if is_test else 1.0,
-                                        tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value if is_test else ConfidenceTier.CONFIRMED_DIRECT.value,
-                                        severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
-                                        reason=f"Code reference to {rel_path}",
-                                        evidence=f"CBM AST link from {node_file}",
-                                        classification="unit_test" if is_test else "caller_symbol",
-                                        direct_or_transitive="transitive" if is_test else "direct",
-                                        hop_distance=1,
-                                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                                        metadata={"node": node},
+                        # Query callers by target files
+                        for tf in query.files:
+                            clean_rel = tf.replace("\\", "/").strip("./")
+                            cur.execute(
+                                """
+                                SELECT DISTINCT caller.file_path
+                                FROM nodes target
+                                JOIN edges e ON e.target_id = target.id
+                                JOIN nodes caller ON caller.id = e.source_id
+                                WHERE target.project = ?
+                                  AND target.file_path = ?
+                                  AND caller.file_path != ''
+                                """,
+                                (route.effective_project_id, clean_rel),
+                            )
+                            for row in cur.fetchall():
+                                if row[0]:
+                                    p = root / row[0]
+                                    if p.is_file():
+                                        candidate_files_to_scan.add(p)
+                    used_cbm_index = True
+                except Exception as cbm_err:
+                    logger.debug(f"Direct CBM SQLite candidate retrieval failed: {cbm_err}")
+            elif route.route_type == RouteType.DIVERGENT_FALLBACK:
+                warnings.append(
+                    ImpactWarning(
+                        code="CBM_INDEX_DIVERGENT",
+                        message=f"CBM index unsafe for workspace: {route.divergence_reason}. Falling back to bounded working-tree scan.",
+                        severity="info",
+                    )
+                )
+
+            # Stage 2: Discover newly created, modified, or unindexed files in working tree & fresh commits
+            # 2a. Uncommitted and untracked changes
+            try:
+                proc = subprocess.run(
+                    ["git", "status", "--porcelain", "-uall"],
+                    cwd=str(root),
+                    capture_output=True,
+                    text=True,
+                    timeout=2.0,
+                )
+                if proc.returncode == 0:
+                    for line in proc.stdout.splitlines():
+                        if len(line) >= 4:
+                            f_part = line[3:].strip()
+                            if " -> " in f_part:
+                                f_part = f_part.split(" -> ")[1].strip()
+                            if f_part.endswith(".py"):
+                                p = (root / f_part).resolve()
+                                if p.is_file():
+                                    candidate_files_to_scan.add(p)
+            except Exception:
+                pass
+
+            # 2b. Committed changes since CBM database was indexed (fresh commits absent from cache)
+            index_verified = True
+            if used_cbm_index:
+                try:
+                    committed_delta_files: set[str] = set()
+                    indexed_commit = route.indexed_commit
+                    head_proc = subprocess.run(
+                        ["git", "rev-parse", "HEAD"],
+                        cwd=str(root),
+                        capture_output=True,
+                        text=True,
+                        timeout=1.5,
+                    )
+                    current_head = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
+
+                    if indexed_commit and current_head:
+                        if indexed_commit == current_head:
+                            index_verified = True
+                        else:
+                            anc_proc = subprocess.run(
+                                ["git", "merge-base", "--is-ancestor", indexed_commit, current_head],
+                                cwd=str(root),
+                                timeout=1.5,
+                            )
+                            if anc_proc.returncode == 0:
+                                diff_proc = subprocess.run(
+                                    ["git", "diff", "--name-only", indexed_commit, current_head],
+                                    cwd=str(root),
+                                    capture_output=True,
+                                    text=True,
+                                    timeout=2.0,
+                                )
+                                if diff_proc.returncode == 0:
+                                    for line in diff_proc.stdout.splitlines():
+                                        if line.strip().endswith(".py"):
+                                            committed_delta_files.add(line.strip())
+                                index_verified = True
+                            else:
+                                index_verified = False
+                                warnings.append(
+                                    ImpactWarning(
+                                        code="INDEX_FRESHNESS_UNCERTAIN",
+                                        message=f"Indexed commit {indexed_commit[:8]} is not an ancestor of current HEAD {current_head[:8]}; committed delta coverage cannot be authoritatively guaranteed.",
+                                        severity="warning",
                                     )
                                 )
-                                edges.append(
-                                    UnifiedImpactEdge(
-                                        source=node_id,
-                                        target=f"file:{rel_path}",
-                                        relationship="calls",
-                                        confidence=1.0,
-                                        tier=ConfidenceTier.CONFIRMED_DIRECT.value,
-                                        severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
-                                        evidence="CBM AST edge",
-                                        classification="ast_call",
-                                        hop_distance=1,
-                                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                                    )
-                                )
-                except Exception as exc:
-                    logger.debug(f"CBM RPC call failed, falling back to static AST: {exc}")
-                    use_ast_scan = True
+                                status = ProviderStatus.PARTIAL.value
+                    else:
+                        index_verified = False
+                        warnings.append(
+                            ImpactWarning(
+                                code="INDEX_FRESHNESS_UNCERTAIN",
+                                message="Indexed commit metadata is unavailable; committed delta coverage cannot be authoritatively guaranteed.",
+                                severity="warning",
+                            )
+                        )
+                        status = ProviderStatus.PARTIAL.value
 
-            # 2. Static AST Parameter-Aware Scan across Workspace Files
-            if use_ast_scan:
-                target_set = set(candidate_targets)
-                target_stems = {p.stem for p in processed_target_files if p.stem}
-                if contract_key == "event_id":
-                    target_stems.update({"cbm_client", "telemetry_events", "telemetry_normalizer"})
+                    # Bounded heuristic fallback when indexed commit cannot be verified
+                    if not index_verified and route.db_path and route.db_path.exists():
+                        db_mtime = route.db_path.stat().st_mtime
+                        from datetime import datetime, timezone
+                        dt_iso = datetime.fromtimestamp(db_mtime, tz=timezone.utc).isoformat()
+                        log_proc = subprocess.run(
+                            ["git", "log", "-n", "100", f"--since={dt_iso}", "--name-only", "--format="],
+                            cwd=str(root),
+                            capture_output=True,
+                            text=True,
+                            timeout=2.0,
+                        )
+                        if log_proc.returncode == 0:
+                            for line in log_proc.stdout.splitlines():
+                                if line.strip().endswith(".py"):
+                                    committed_delta_files.add(line.strip())
 
-                seen_caller_ids: set[str] = set()
-                scanned_count = 0
+                    for cf in committed_delta_files:
+                        p = (root / cf).resolve()
+                        if p.is_file():
+                            candidate_files_to_scan.add(p)
+                except Exception as delta_err:
+                    logger.debug(f"Fresh commit delta check failed: {delta_err}")
 
+            # Stage 3: Scan workspace files if CBM not used, if CBM yielded 0 candidates, or if index freshness is uncertain
+            should_scan_workspace = (not used_cbm_index) or (len(candidate_files_to_scan) == 0) or (not index_verified)
+            if should_scan_workspace:
                 for candidate_file in root.rglob("*.py"):
-                    if scanned_count > 250:
+                    if scanned_files_count >= max_scan_budget:
+                        search_budget_exhausted = True
                         break
                     if any(p in candidate_file.parts for p in (".git", "venv", ".venv", "__pycache__")):
                         continue
                     if candidate_file in processed_target_files:
                         continue
-                    scanned_count += 1
+                    scanned_files_count += 1
 
                     try:
-                        cf_rel = candidate_file.relative_to(root).as_posix()
                         cf_text = candidate_file.read_text(encoding="utf-8", errors="ignore")
-
-                        # Fast text pre-filter
                         matches_sym = any(s in cf_text for s in target_set) if target_set else False
                         matches_contract = bool(contract_key and contract_key in cf_text)
                         matches_file = any(stem in cf_text for stem in target_stems) if target_stems else False
-                        if not matches_sym and not matches_contract and not matches_file:
-                            continue
-
-                        c_tree = ast.parse(cf_text)
-                        is_test = "test" in cf_rel.lower()
-                        visitor = CallSiteVisitor(
-                            target_symbols=target_set,
-                            arg_filter=arg_filter,
-                            contract_key=contract_key,
-                            file_rel=cf_rel,
-                            is_test=is_test,
-                            target_module_stems=target_stems,
-                        )
-                        visitor.visit(c_tree)
-
-                        unresolved_callsites.extend(visitor.unresolved_callsites)
-                        warnings.extend(visitor.warnings)
-
-                        rel_target_str = query.files[0].replace("\\", "/") if query.files else ""
-
-                        if visitor.confirmed_calls:
-                            for call in visitor.confirmed_calls:
-                                c_name = call["caller"]
-                                c_sym = call["symbol"]
-                                caller_label = c_name or cf_rel
-                                caller_id = f"symbol:{caller_label}@{cf_rel}"
-                                if caller_id in seen_caller_ids:
-                                    continue
-                                seen_caller_ids.add(caller_id)
-
-                                if is_test:
-                                    tests_affected.append(f"{cf_rel}::{caller_label}")
-                                else:
-                                    direct_callers.append(f"{cf_rel}::{caller_label}")
-
-                                entities.append(
-                                    ImpactedEntity(
-                                        id=caller_id,
-                                        entity_type="symbol" if c_name else "file",
-                                        name=caller_label,
-                                        path=cf_rel,
-                                        confidence=call["confidence"],
-                                        tier=call["tier"],
-                                        severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
-                                        reason=f"Syntactic reference to {c_sym} from {cf_rel}",
-                                        evidence=call["evidence"],
-                                        classification=call["classification"],
-                                        direct_or_transitive="transitive" if is_test else "direct",
-                                        hop_distance=1,
-                                        resolution_evidence=call["res_evidence"],
-                                        metadata={"target_symbol": c_sym, "line": call["line"]},
-                                    )
-                                )
-                                edges.append(
-                                    UnifiedImpactEdge(
-                                        source=caller_id,
-                                        target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
-                                        relationship="calls",
-                                        confidence=call["confidence"],
-                                        tier=call["tier"],
-                                        severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
-                                        evidence=call["evidence"],
-                                        classification="direct_call",
-                                        hop_distance=1,
-                                        resolution_evidence=call["res_evidence"],
-                                    )
-                                )
-
-                        elif visitor.contract_producers:
-                            for prod in visitor.contract_producers:
-                                c_name = prod["caller"]
-                                c_sym = prod["symbol"]
-                                caller_label = c_name or cf_rel
-                                caller_id = f"symbol:{caller_label}@{cf_rel}"
-                                if caller_id in seen_caller_ids:
-                                    continue
-                                seen_caller_ids.add(caller_id)
-
-                                is_verified = prod["res_evidence"] == ResolutionEvidence.STATIC_RESOLVED.value
-                                if is_verified:
-                                    if is_test:
-                                        tests_affected.append(f"{cf_rel}::{caller_label}")
-                                    else:
-                                        direct_callers.append(f"{cf_rel}::{caller_label}")
-                                else:
-                                    # Heuristic candidate
-                                    direct_callers.append(f"{cf_rel}::{caller_label}")
-
-                                sev = ImpactSeverity.HIGH.value if is_verified else ImpactSeverity.LOW.value
-                                rel = "produces" if is_verified else "references"
-                                edge_class = "contract_edge" if is_verified else "heuristic_contract_edge"
-
-                                entities.append(
-                                    ImpactedEntity(
-                                        id=caller_id,
-                                        entity_type="symbol" if c_name else "file",
-                                        name=caller_label,
-                                        path=cf_rel,
-                                        confidence=prod["confidence"],
-                                        tier=prod["tier"],
-                                        severity=sev,
-                                        reason=f"Contract key reference '{c_sym}' in {cf_rel}",
-                                        evidence=prod["evidence"],
-                                        classification=prod["classification"],
-                                        direct_or_transitive="direct" if is_verified else "transitive",
-                                        hop_distance=1 if is_verified else 2,
-                                        resolution_evidence=prod["res_evidence"],
-                                        metadata={"contract_key": c_sym, "line": prod["line"]},
-                                    )
-                                )
-                                edges.append(
-                                    UnifiedImpactEdge(
-                                        source=caller_id,
-                                        target=f"contract:{c_sym}",
-                                        relationship=rel,
-                                        confidence=prod["confidence"],
-                                        tier=prod["tier"],
-                                        severity=sev,
-                                        evidence=prod["evidence"],
-                                        classification=edge_class,
-                                        hop_distance=1 if is_verified else 2,
-                                        resolution_evidence=prod["res_evidence"],
-                                    )
-                                )
-
-                        elif visitor.dynamic_candidates:
-                            for cand in visitor.dynamic_candidates:
-                                c_name = cand["caller"]
-                                c_sym = cand["symbol"]
-                                caller_label = c_name or cf_rel
-                                caller_id = f"symbol:{caller_label}@{cf_rel}"
-                                if caller_id in seen_caller_ids:
-                                    continue
-                                seen_caller_ids.add(caller_id)
-
-                                if is_test:
-                                    tests_affected.append(f"{cf_rel}::{caller_label}")
-                                else:
-                                    direct_callers.append(f"{cf_rel}::{caller_label}")
-
-                                entities.append(
-                                    ImpactedEntity(
-                                        id=caller_id,
-                                        entity_type="symbol" if c_name else "file",
-                                        name=caller_label,
-                                        path=cf_rel,
-                                        confidence=cand["confidence"],
-                                        tier=cand["tier"],
-                                        severity=ImpactSeverity.LOW.value,
-                                        reason=f"Unresolved dynamic dispatch callsite in {cf_rel}",
-                                        evidence=cand["evidence"],
-                                        classification=cand["classification"],
-                                        direct_or_transitive="transitive",
-                                        hop_distance=1,
-                                        resolution_evidence=cand["res_evidence"],
-                                        metadata={"target_symbol": c_sym, "line": cand["line"]},
-                                    )
-                                )
-                                edges.append(
-                                    UnifiedImpactEdge(
-                                        source=caller_id,
-                                        target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
-                                        relationship="may_call",
-                                        confidence=cand["confidence"],
-                                        tier=cand["tier"],
-                                        severity=ImpactSeverity.LOW.value,
-                                        evidence=cand["evidence"],
-                                        classification="dynamic_dispatch_edge",
-                                        hop_distance=1,
-                                        resolution_evidence=cand["res_evidence"],
-                                    )
-                                )
+                        if matches_sym or matches_contract or matches_file:
+                            candidate_files_to_scan.add(candidate_file)
                     except Exception:
                         continue
+
+            if search_budget_exhausted:
+                status = ProviderStatus.PARTIAL.value
+                warnings.append(
+                    ImpactWarning(
+                        code="SEARCH_BUDGET_EXHAUSTED",
+                        message=f"Candidate scan halted at budget limit of {max_scan_budget} files; results may be partial.",
+                        severity="warning",
+                    )
+                )
+
+            # Stage 4: Static AST Parameter-Aware Scan across all Discovered Candidate Files
+            seen_caller_ids: set[str] = set()
+
+            for candidate_file in sorted(candidate_files_to_scan):
+                if not candidate_file.is_file():
+                    continue
+                if candidate_file in processed_target_files:
+                    continue
+
+                try:
+                    cf_rel = candidate_file.relative_to(root).as_posix()
+                    cf_text = candidate_file.read_text(encoding="utf-8", errors="ignore")
+
+                    c_tree = ast.parse(cf_text)
+                    is_test = "test" in cf_rel.lower()
+                    visitor = CallSiteVisitor(
+                        target_symbols=target_set,
+                        arg_filter=arg_filter,
+                        contract_key=contract_key,
+                        file_rel=cf_rel,
+                        is_test=is_test,
+                        target_module_stems=target_stems,
+                    )
+                    visitor.visit(c_tree)
+
+                    unresolved_callsites.extend(visitor.unresolved_callsites)
+                    warnings.extend(visitor.warnings)
+
+                    rel_target_str = query.files[0].replace("\\", "/") if query.files else ""
+
+                    if visitor.confirmed_calls:
+                        for call in visitor.confirmed_calls:
+                            c_name = call["caller"]
+                            c_sym = call["symbol"]
+                            caller_label = c_name or cf_rel
+                            caller_id = f"symbol:{caller_label}@{cf_rel}"
+                            if caller_id in seen_caller_ids:
+                                continue
+                            seen_caller_ids.add(caller_id)
+
+                            if is_test:
+                                tests_affected.append(f"{cf_rel}::{caller_label}")
+                            else:
+                                direct_callers.append(f"{cf_rel}::{caller_label}")
+
+                            entities.append(
+                                ImpactedEntity(
+                                    id=caller_id,
+                                    entity_type="symbol" if c_name else "file",
+                                    name=caller_label,
+                                    path=cf_rel,
+                                    confidence=call["confidence"],
+                                    tier=call["tier"],
+                                    severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
+                                    reason=f"Syntactic reference to {c_sym} from {cf_rel}",
+                                    evidence=call["evidence"],
+                                    classification=call["classification"],
+                                    direct_or_transitive="transitive" if is_test else "direct",
+                                    hop_distance=1,
+                                    resolution_evidence=call["res_evidence"],
+                                    metadata={"target_symbol": c_sym, "line": call["line"]},
+                                )
+                            )
+                            edges.append(
+                                UnifiedImpactEdge(
+                                    source=caller_id,
+                                    target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
+                                    relationship="calls",
+                                    confidence=call["confidence"],
+                                    tier=call["tier"],
+                                    severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
+                                    evidence=call["evidence"],
+                                    classification="direct_call",
+                                    hop_distance=1,
+                                    resolution_evidence=call["res_evidence"],
+                                )
+                            )
+
+                    elif visitor.contract_producers:
+                        for prod in visitor.contract_producers:
+                            c_name = prod["caller"]
+                            c_sym = prod["symbol"]
+                            caller_label = c_name or cf_rel
+                            caller_id = f"symbol:{caller_label}@{cf_rel}"
+                            if caller_id in seen_caller_ids:
+                                continue
+                            seen_caller_ids.add(caller_id)
+
+                            is_verified = prod["res_evidence"] == ResolutionEvidence.STATIC_RESOLVED.value
+                            if is_verified:
+                                if is_test:
+                                    tests_affected.append(f"{cf_rel}::{caller_label}")
+                                else:
+                                    direct_callers.append(f"{cf_rel}::{caller_label}")
+                            else:
+                                # Heuristic candidate
+                                direct_callers.append(f"{cf_rel}::{caller_label}")
+
+                            sev = ImpactSeverity.HIGH.value if is_verified else ImpactSeverity.LOW.value
+                            rel = "produces" if is_verified else "references"
+                            edge_class = "contract_edge" if is_verified else "heuristic_contract_edge"
+
+                            entities.append(
+                                ImpactedEntity(
+                                    id=caller_id,
+                                    entity_type="symbol" if c_name else "file",
+                                    name=caller_label,
+                                    path=cf_rel,
+                                    confidence=prod["confidence"],
+                                    tier=prod["tier"],
+                                    severity=sev,
+                                    reason=f"Contract key reference '{c_sym}' in {cf_rel}",
+                                    evidence=prod["evidence"],
+                                    classification=prod["classification"],
+                                    direct_or_transitive="direct" if is_verified else "transitive",
+                                    hop_distance=1 if is_verified else 2,
+                                    resolution_evidence=prod["res_evidence"],
+                                    metadata={"contract_key": c_sym, "line": prod["line"]},
+                                )
+                            )
+                            edges.append(
+                                UnifiedImpactEdge(
+                                    source=caller_id,
+                                    target=f"contract:{c_sym}",
+                                    relationship=rel,
+                                    confidence=prod["confidence"],
+                                    tier=prod["tier"],
+                                    severity=sev,
+                                    evidence=prod["evidence"],
+                                    classification=edge_class,
+                                    hop_distance=1 if is_verified else 2,
+                                    resolution_evidence=prod["res_evidence"],
+                                )
+                            )
+
+                    elif visitor.dynamic_candidates:
+                        for cand in visitor.dynamic_candidates:
+                            c_name = cand["caller"]
+                            c_sym = cand["symbol"]
+                            caller_label = c_name or cf_rel
+                            caller_id = f"symbol:{caller_label}@{cf_rel}"
+                            if caller_id in seen_caller_ids:
+                                continue
+                            seen_caller_ids.add(caller_id)
+
+                            if is_test:
+                                tests_affected.append(f"{cf_rel}::{caller_label}")
+                            else:
+                                direct_callers.append(f"{cf_rel}::{caller_label}")
+
+                            entities.append(
+                                ImpactedEntity(
+                                    id=caller_id,
+                                    entity_type="symbol" if c_name else "file",
+                                    name=caller_label,
+                                    path=cf_rel,
+                                    confidence=cand["confidence"],
+                                    tier=cand["tier"],
+                                    severity=ImpactSeverity.LOW.value,
+                                    reason=f"Unresolved dynamic dispatch callsite in {cf_rel}",
+                                    evidence=cand["evidence"],
+                                    classification=cand["classification"],
+                                    direct_or_transitive="transitive",
+                                    hop_distance=1,
+                                    resolution_evidence=cand["res_evidence"],
+                                    metadata={"target_symbol": c_sym, "line": cand["line"]},
+                                )
+                            )
+                            edges.append(
+                                UnifiedImpactEdge(
+                                    source=caller_id,
+                                    target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
+                                    relationship="may_call",
+                                    confidence=cand["confidence"],
+                                    tier=cand["tier"],
+                                    severity=ImpactSeverity.LOW.value,
+                                    evidence=cand["evidence"],
+                                    classification="dynamic_dispatch_edge",
+                                    hop_distance=1,
+                                    resolution_evidence=cand["res_evidence"],
+                                )
+                            )
+                except Exception:
+                    continue
 
         except Exception as top_err:
             status = ProviderStatus.FAILED.value
@@ -788,5 +1005,9 @@ class CodeImpactProvider(ImpactProvider):
                 "direct_callers": sorted(list(set(direct_callers))),
                 "tests_affected": sorted(list(set(tests_affected))),
                 "unresolved_callsites": unresolved_callsites,
+                "files_scanned": scanned_files_count if should_scan_workspace else len(candidate_files_to_scan),
+                "candidates_evaluated": len(candidate_files_to_scan),
+                "cbm_index_used": used_cbm_index,
+                "search_budget_exhausted": search_budget_exhausted,
             },
         )

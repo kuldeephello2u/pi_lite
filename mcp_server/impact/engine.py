@@ -188,8 +188,9 @@ class UnifiedImpactEngine:
                 unresolved_callsites.extend(res.metadata.get("unresolved_callsites", []))
 
         # 4. Cross-layer graph stitching: connect code symbols -> exposed routes -> services -> database tables
+        has_routes_or_services = any(e.entity_type in ("http_route", "service") for e in entity_map.values())
         topo = ctx.get("topology")
-        if topo is None:
+        if topo is None and query.include_topology and has_routes_or_services:
             try:
                 from ..topology_scanner import scan_service_topology
                 topo = scan_service_topology(root_path=query.workspace_root, mode="cached")
