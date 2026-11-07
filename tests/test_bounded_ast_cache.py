@@ -217,3 +217,49 @@ def test_ast_cache_oversized_entry_rejection():
     assert cache.stats["size"] == 0
     assert cache.stats["misses"] == 1
     assert cache.stats["bytes_used"] == 0
+    assert cache.stats["oversized_rejections"] == 1
+
+
+def test_ast_cache_telemetry_metrics():
+    """Verifies that stats exposes hits, misses, evictions, oversized_rejections, bytes_used, multiplier, and peak_rss_mb."""
+    cache = BoundedASTCache(maxsize=10, max_bytes=50000, max_entry_bytes=2000, multiplier=48)
+    st = cache.stats
+
+    assert st["multiplier"] == 48
+    assert st["max_bytes"] == 50000
+    assert st["max_entry_bytes"] == 2000
+    assert st["oversized_rejections"] == 0
+    assert "peak_rss_mb" in st
+    assert isinstance(st["peak_rss_mb"], float) and st["peak_rss_mb"] > 0.0
+
+
+def test_ast_cache_concurrent_parsing_and_eviction():
+    """Proves thread-safety and byte conservation under concurrent parsing with active eviction."""
+    import concurrent.futures
+
+    # Small byte budget so 20 threads parsing 50 distinct files will repeatedly trigger evictions
+    cache = BoundedASTCache(maxsize=20, max_bytes=25000, max_entry_bytes=5000, multiplier=48)
+
+    def worker_job(worker_id):
+        results = []
+        for i in range(10):
+            # Mix shared and unique code snippets
+            code = f"def fn_{worker_id}_{i}():\n    return {i * worker_id}\n"
+            tree = cache.get_or_parse(code, filename=f"w_{worker_id}_{i}.py")
+            assert isinstance(tree, ast.AST)
+            results.append(tree)
+        return len(results)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        futures = [executor.submit(worker_job, w) for w in range(15)]
+        for f in concurrent.futures.as_completed(futures):
+            assert f.result() == 10
+
+    st = cache.stats
+    assert st["size"] <= 20
+    assert st["bytes_used"] <= 25000
+    assert st["evictions"] > 0
+    assert st["hits"] + st["misses"] == 150
+    # Bytes used must equal the sum of bytes of currently held entries
+    actual_held_bytes = sum(b for _, b in cache._cache.values())
+    assert st["bytes_used"] == actual_held_bytes

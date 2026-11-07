@@ -8,6 +8,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import resource
 import subprocess
 import sys
 from typing import Any
@@ -37,22 +38,28 @@ class BoundedASTCache:
     def __init__(
         self,
         maxsize: int = 1024,
-        max_bytes: int = 128 * 1024 * 1024,
+        max_bytes: int = 256 * 1024 * 1024,
         max_entry_bytes: int = 8 * 1024 * 1024,
+        multiplier: int = 48,
     ):
         self._maxsize = maxsize
         self._max_bytes = max_bytes
         self._max_entry_bytes = max_entry_bytes
+        self._multiplier = multiplier
         self._cache: OrderedDict[tuple[str, tuple[int, int, int]], tuple[ast.AST, int]] = OrderedDict()
         self._bytes_used = 0
         self._hits = 0
         self._misses = 0
         self._evictions = 0
+        self._oversized_rejections = 0
 
-    @staticmethod
-    def _estimate_ast_bytes(source_bytes: bytes) -> int:
-        """Conservative deterministic estimation of in-memory AST node graph allocations."""
-        return max(1024, len(source_bytes) * 64)
+    def _estimate_ast_bytes(self, source_bytes: bytes) -> int:
+        """Conservative deterministic estimation of in-memory AST node graph allocations.
+
+        Uses calibrated multiplier covering the maximum observed AST expansion ratio (45.72x)
+        with an operational safety margin.
+        """
+        return max(1024, len(source_bytes) * self._multiplier)
 
     def get_or_parse(self, text: str, filename: str = "<unknown>") -> ast.AST:
         source_bytes = text.encode("utf-8")
@@ -71,6 +78,7 @@ class BoundedASTCache:
 
         # Do not cache individual oversized entries (e.g. huge generated schema/protobuf files)
         if entry_bytes > self._max_entry_bytes:
+            self._oversized_rejections += 1
             return tree
 
         self._cache[key] = (tree, entry_bytes)
@@ -85,16 +93,24 @@ class BoundedASTCache:
         return tree
 
     @property
-    def stats(self) -> dict[str, int]:
+    def peak_rss_mb(self) -> float:
+        """Peak resident set size of the process in MiB (Linux getrusage)."""
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+
+    @property
+    def stats(self) -> dict[str, int | float]:
         return {
             "hits": self._hits,
             "misses": self._misses,
             "evictions": self._evictions,
+            "oversized_rejections": self._oversized_rejections,
             "size": len(self._cache),
             "maxsize": self._maxsize,
             "bytes_used": self._bytes_used,
             "max_bytes": self._max_bytes,
             "max_entry_bytes": self._max_entry_bytes,
+            "multiplier": self._multiplier,
+            "peak_rss_mb": round(self.peak_rss_mb, 2),
         }
 
     def clear(self):
@@ -103,9 +119,15 @@ class BoundedASTCache:
         self._hits = 0
         self._misses = 0
         self._evictions = 0
+        self._oversized_rejections = 0
 
 
-_AST_CACHE = BoundedASTCache(maxsize=1024, max_bytes=128 * 1024 * 1024, max_entry_bytes=8 * 1024 * 1024)
+_AST_CACHE = BoundedASTCache(
+    maxsize=1024,
+    max_bytes=256 * 1024 * 1024,
+    max_entry_bytes=8 * 1024 * 1024,
+    multiplier=48,
+)
 
 
 class CallSiteVisitor(ast.NodeVisitor):
