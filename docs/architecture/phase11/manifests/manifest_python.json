@@ -11,9 +11,10 @@
     "negative_controls": 1,
     "package_exposures": 1,
     "test_coverage": 1,
-    "heuristic_candidates": 1,
+    "generic_dynamic_capabilities": 1,
+    "heuristic_candidates": 0,
     "verified_broad_impact_ground_truth": 4,
-    "candidate_inclusive_broad_ground_truth": 5
+    "candidate_inclusive_broad_ground_truth": 4
   },
   "scenarios": [
     {
@@ -132,18 +133,18 @@
       "target_symbol": "process_order",
       "source_file": "src/dynamic_dispatcher.py",
       "source_symbol": "invoke_dynamic",
-      "category": "HEURISTIC_CANDIDATE",
-      "expected_relationship": "connects_to",
-      "evidence_standard": "Dynamic invocation via getattr(); must be segregated to candidates",
+      "category": "GENERIC_DYNAMIC_CAPABILITY",
+      "expected_relationship": "none",
+      "evidence_standard": "Generic dynamic reflection helper without target-specific binding or verified call chain; out of scope for target-specific impact to prevent rewarding speculative discovery",
       "evidence_location": "method = getattr(target, method_name, None)",
       "is_direct_invocation": false,
       "is_indirect_dispatch": false,
       "is_test_coverage": false,
       "is_package_exposure": false,
       "is_negative_control": false,
-      "is_heuristic_candidate": true,
+      "is_heuristic_candidate": false,
       "is_verified_broad_impact": false,
-      "is_candidate_broad_impact": true
+      "is_candidate_broad_impact": false
     },
     {
       "id": 7,

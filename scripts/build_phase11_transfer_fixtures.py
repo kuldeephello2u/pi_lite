@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""build_phase11_holdout_fixtures.py: Generates canonical independent holdout fixtures and manifests for all 11 Phase 11 ecosystems.
+"""build_phase11_transfer_fixtures.py: Generates canonical independent holdout fixtures and manifests for all 11 Phase 11 ecosystems.
 
 Holdout fixtures use completely distinct domain entities (InventoryService.reserve_stock / reserveStock),
 different package topologies, and separate negative controls (AuditMetricsStore.reserve_stock)
@@ -11,8 +11,8 @@ import json
 from pathlib import Path
 
 PI_LITE_ROOT = Path("/home/kuldeep/Desktop/code/pi_lite")
-HOLDOUT_FIXTURE_ROOT = PI_LITE_ROOT / "tests" / "fixtures" / "phase11_holdout"
-HOLDOUT_MANIFEST_ROOT = PI_LITE_ROOT / "docs" / "architecture" / "phase11" / "manifests_holdout"
+HOLDOUT_FIXTURE_ROOT = PI_LITE_ROOT / "tests" / "fixtures" / "phase11_transfer"
+HOLDOUT_MANIFEST_ROOT = PI_LITE_ROOT / "docs" / "architecture" / "phase11" / "manifests_transfer"
 
 
 def create_all_holdouts():
@@ -93,7 +93,7 @@ pub use inventory_service::InventoryService;
 """)
     (rs / "src" / "audit_metrics.rs").write_text("pub struct AuditMetricsStore;\nimpl AuditMetricsStore { pub fn reserve_stock(&self, _id: &str) -> bool { true } }\n")
     (rs / "src" / "dynamic_stock_dispatcher.rs").write_text("pub struct DynamicDispatcher;\n")
-    (rs / "tests" / "test_inventory_service.rs").write_text("""use phase11_holdout_rust::inventory_service::InventoryService;
+    (rs / "tests" / "test_inventory_service.rs").write_text("""use phase11_transfer_rust::inventory_service::InventoryService;
 #[test] fn test_reserve() { assert_eq!(InventoryService.reserve_stock("A", 1), "A:1"); }
 """)
     _write_manifest("rust", "src/inventory_service.rs", "reserve_stock", "InventoryService", [
@@ -336,7 +336,7 @@ class InventoryTest { public function testReserve() { assert((new InventoryServi
     dart_dir = HOLDOUT_FIXTURE_ROOT / "dart_flutter"
     (dart_dir / "lib" / "src").mkdir(parents=True, exist_ok=True)
     (dart_dir / "test").mkdir(parents=True, exist_ok=True)
-    (dart_dir / "pubspec.yaml").write_text("name: phase11_holdout_dart\nenvironment:\n  sdk: '>=3.0.0 <4.0.0'\n")
+    (dart_dir / "pubspec.yaml").write_text("name: phase11_transfer_dart\nenvironment:\n  sdk: '>=3.0.0 <4.0.0'\n")
     (dart_dir / "lib" / "src" / "inventory_service.dart").write_text("""class InventoryService {
   bool reserveStock(String sku, int qty) => qty > 0;
 }
@@ -531,7 +531,7 @@ def _write_manifest(language: str, target_file: str, target_symbol: str, target_
         "language": language,
         "version": "1.0.0-holdout",
         "dataset": "holdout",
-        "fixture_root": f"tests/fixtures/phase11_holdout/{language if language != 'dart' else 'dart_flutter'}",
+        "fixture_root": f"tests/fixtures/phase11_transfer/{language if language != 'dart' else 'dart_flutter'}",
         "description": f"{language.capitalize()} independent holdout dataset",
         "metadata": {
             "total_records": len(recs),

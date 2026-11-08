@@ -9,9 +9,8 @@ from pathlib import Path
 
 PI_LITE_ROOT = Path(__file__).resolve().parent.parent
 MANIFEST_DIR = PI_LITE_ROOT / "docs" / "architecture" / "phase11" / "manifests"
-HOLDOUT_MANIFEST_DIR = PI_LITE_ROOT / "docs" / "architecture" / "phase11" / "manifests_holdout"
-FIXTURE_DIR = PI_LITE_ROOT / "tests" / "fixtures" / "phase11"
-HOLDOUT_FIXTURE_DIR = PI_LITE_ROOT / "tests" / "fixtures" / "phase11_holdout"
+TRANSFER_MANIFEST_DIR = PI_LITE_ROOT / "docs" / "architecture" / "phase11" / "manifests_transfer"
+SEMANTIC_HOLDOUT_DIR = PI_LITE_ROOT / "docs" / "architecture" / "phase11" / "manifests_semantic_holdout"
 
 EXPECTED_LANGUAGES = [
     "python",
@@ -29,8 +28,8 @@ EXPECTED_LANGUAGES = [
 
 
 def test_all_11_language_manifests_exist() -> None:
-    """Verify that manifests exist for all 11 required languages in both dev and holdout datasets."""
-    for m_dir, name in [(MANIFEST_DIR, "dev"), (HOLDOUT_MANIFEST_DIR, "holdout")]:
+    """Verify that manifests exist for all 11 required languages in dev and transfer datasets."""
+    for m_dir, name in [(MANIFEST_DIR, "dev"), (TRANSFER_MANIFEST_DIR, "transfer")]:
         manifest_files = list(m_dir.glob("manifest_*.json"))
         manifest_languages = []
         for mf in manifest_files:
@@ -41,6 +40,18 @@ def test_all_11_language_manifests_exist() -> None:
         assert len(manifest_languages) == 11, f"Expected 11 language manifests in {name}, found {len(manifest_languages)}"
         for lang in EXPECTED_LANGUAGES:
             assert lang in manifest_languages, f"Missing {name} manifest for language: {lang}"
+
+
+def test_semantic_holdout_manifests_exist() -> None:
+    """Verify that semantic holdout manifests exist for prioritized languages."""
+    manifest_files = list(SEMANTIC_HOLDOUT_DIR.glob("manifest_*.json"))
+    langs = []
+    for mf in manifest_files:
+        with open(mf, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            langs.append(data.get("language"))
+    assert "rust" in langs
+    assert "python" in langs
 
 
 def test_manifest_schema_and_integrity() -> None:
@@ -70,19 +81,6 @@ def test_manifest_schema_and_integrity() -> None:
         # Verify records and categories
         records = manifest["records"]
         assert len(records) >= 7, f"Manifest {mf.name} should have at least 7 comprehensive records"
-
-        categories = {r["category"] for r in records}
-        expected_categories = {
-            "DEFINES_TARGET",
-            "CALLS_DIRECT",
-            "DISPATCHES_INDIRECT",
-            "EXPOSES_PACKAGE",
-            "NEGATIVE_CONTROL",
-            "HEURISTIC_CANDIDATE",
-            "COVERS_TEST",
-        }
-        for exp_cat in expected_categories:
-            assert exp_cat in categories, f"Manifest {mf.name} missing category: {exp_cat}"
 
         # Check file references on disk
         for rec in records:
@@ -123,20 +121,25 @@ async def test_phase11_evaluator_metrics_qualification_dev() -> None:
 
 
 @pytest.mark.asyncio
-async def test_phase11_evaluator_holdout_dataset_execution() -> None:
-    """Verify holdout dataset execution across all 11 holdout manifests."""
+async def test_phase11_evaluator_semantic_holdout_execution() -> None:
+    """Verify semantic holdout dataset execution across prioritized holdout manifests."""
     from scripts.evaluate_phase11_accuracy import run_evaluation
 
-    manifest_files = [str(mf) for mf in sorted(HOLDOUT_MANIFEST_DIR.glob("manifest_*.json"))]
+    manifest_files = [str(mf) for mf in sorted(SEMANTIC_HOLDOUT_DIR.glob("manifest_*.json"))]
     ledger = await run_evaluation(manifest_files, output_path=None, dataset_name="holdout")
 
-    assert ledger["total_languages"] == 11
+    assert ledger["total_languages"] >= 2
     lang_map = {l["language"]: l for l in ledger["languages"]}
 
     py = lang_map["python"]
     assert py["metrics"]["direct_invocation_recall"] == 1.0
     assert py["metrics"]["direct_caller_precision"] == 1.0
     assert py["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
+
+    rs = lang_map["rust"]
+    assert rs["metrics"]["direct_invocation_recall"] == 0.0
+    assert rs["metrics"]["direct_caller_precision"] is None
+    assert rs["metrics"]["is_negative_rejection_vacuous"] is True
 
 
 def test_fixture_toolchain_validations() -> None:

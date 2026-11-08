@@ -1,10 +1,10 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "language": "java",
+  "language": "javascript",
   "version": "1.0.0-holdout",
-  "dataset": "holdout",
-  "fixture_root": "tests/fixtures/phase11_holdout/java",
-  "description": "Java independent holdout dataset",
+  "dataset": "transfer",
+  "fixture_root": "tests/fixtures/phase11_transfer/javascript",
+  "description": "Javascript independent holdout dataset",
   "metadata": {
     "total_records": 7,
     "direct_invocations": 2,
@@ -17,8 +17,8 @@
   "scenarios": [
     {
       "scenario_id": "JA_HOLDOUT_1",
-      "description": "Holdout scenario for java",
-      "target_file": "src/main/java/com/example/inventory/InventoryService.java",
+      "description": "Holdout scenario for javascript",
+      "target_file": "src/inventoryService.js",
       "target_symbol": "reserveStock",
       "target_container": "InventoryService"
     }
@@ -27,9 +27,9 @@
     {
       "id": 1,
       "scenario_id": "JA_HOLDOUT_1",
-      "target_file": "src/main/java/com/example/inventory/InventoryService.java",
+      "target_file": "src/inventoryService.js",
       "target_symbol": "reserveStock",
-      "source_file": "src/main/java/com/example/inventory/InventoryService.java",
+      "source_file": "src/inventoryService.js",
       "source_symbol": "reserveStock",
       "category": "DEFINES_TARGET",
       "expected_relationship": "defines",
@@ -46,9 +46,9 @@
     {
       "id": 2,
       "scenario_id": "JA_HOLDOUT_1",
-      "target_file": "src/main/java/com/example/inventory/InventoryService.java",
+      "target_file": "src/inventoryService.js",
       "target_symbol": "reserveStock",
-      "source_file": "src/main/java/com/example/inventory/WarehouseDispatcher.java",
+      "source_file": "src/warehouseDispatcher.js",
       "source_symbol": "allocateItems",
       "category": "CALLS_DIRECT",
       "expected_relationship": "calls",
@@ -65,9 +65,9 @@
     {
       "id": 3,
       "scenario_id": "JA_HOLDOUT_1",
-      "target_file": "src/main/java/com/example/inventory/InventoryService.java",
+      "target_file": "src/inventoryService.js",
       "target_symbol": "reserveStock",
-      "source_file": "src/main/java/com/example/inventory/StockAllocator.java",
+      "source_file": "src/stockAllocator.js",
       "source_symbol": "dispatch",
       "category": "DISPATCHES_INDIRECT",
       "expected_relationship": "dispatches_indirect",
@@ -84,9 +84,9 @@
     {
       "id": 4,
       "scenario_id": "JA_HOLDOUT_1",
-      "target_file": "src/main/java/com/example/inventory/InventoryService.java",
+      "target_file": "src/inventoryService.js",
       "target_symbol": "reserveStock",
-      "source_file": "src/main/java/com/example/inventory/InventoryFacade.java",
+      "source_file": "src/index.js",
       "source_symbol": null,
       "category": "EXPOSES_PACKAGE",
       "expected_relationship": "exposes_package",
@@ -103,9 +103,9 @@
     {
       "id": 5,
       "scenario_id": "JA_HOLDOUT_1",
-      "target_file": "src/main/java/com/example/inventory/InventoryService.java",
+      "target_file": "src/inventoryService.js",
       "target_symbol": "reserveStock",
-      "source_file": "src/main/java/com/example/audit/AuditMetrics.java",
+      "source_file": "src/auditMetrics.js",
       "source_symbol": "reserveStock",
       "category": "NEGATIVE_CONTROL",
       "expected_relationship": "none",
@@ -122,9 +122,9 @@
     {
       "id": 6,
       "scenario_id": "JA_HOLDOUT_1",
-      "target_file": "src/main/java/com/example/inventory/InventoryService.java",
+      "target_file": "src/inventoryService.js",
       "target_symbol": "reserveStock",
-      "source_file": "src/main/java/com/example/inventory/DynamicDispatcher.java",
+      "source_file": "src/dynamicStockDispatcher.js",
       "source_symbol": null,
       "category": "HEURISTIC_CANDIDATE",
       "expected_relationship": "connects_to",
@@ -141,10 +141,10 @@
     {
       "id": 7,
       "scenario_id": "JA_HOLDOUT_1",
-      "target_file": "src/main/java/com/example/inventory/InventoryService.java",
+      "target_file": "src/inventoryService.js",
       "target_symbol": "reserveStock",
-      "source_file": "src/test/java/com/example/inventory/InventoryTest.java",
-      "source_symbol": "testReserve",
+      "source_file": "test/inventoryService.test.js",
+      "source_symbol": null,
       "category": "COVERS_TEST",
       "expected_relationship": "covers_test",
       "evidence_standard": "Holdout COVERS_TEST",

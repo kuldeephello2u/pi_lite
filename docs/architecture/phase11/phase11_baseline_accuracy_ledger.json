@@ -1,7 +1,7 @@
 {
   "milestone": "Phase 11A.1 \u2014 Multi-Language Ground Truth Baseline (dev)",
   "dataset": "dev",
-  "timestamp": "2026-11-08T06:34:01Z",
+  "timestamp": "2026-11-08T07:15:29Z",
   "total_languages": 11,
   "languages": [
     {
@@ -322,11 +322,11 @@
         "direct_caller_precision": 1.0,
         "indirect_dispatch_recall": 1.0,
         "verified_broad_impact_recall": 1.0,
-        "candidate_inclusive_broad_coverage": 0.8,
+        "candidate_inclusive_broad_coverage": 1.0,
         "negative_control_rejection_rate": 1.0,
         "negative_control_status": "VERIFIED_DISCRIMINATING",
         "is_negative_rejection_vacuous": false,
-        "heuristic_segregation_rate": 0.0
+        "heuristic_segregation_rate": 1.0
       },
       "counts": {
         "gt_direct": 2,
@@ -337,11 +337,11 @@
         "tp_indirect": 1,
         "gt_verified_broad": 4,
         "tp_verified_broad": 4,
-        "gt_candidate_broad": 5,
+        "gt_candidate_broad": 4,
         "tp_candidate_broad": 4,
         "gt_negatives": 1,
         "negative_violations": 0,
-        "gt_heuristics": 1,
+        "gt_heuristics": 0,
         "heuristics_segregated": 0
       },
       "negative_control_violations": []

@@ -33,7 +33,8 @@ from mcp_server.impact.engine import UnifiedImpactEngine
 from mcp_server.impact.models import UnifiedImpactQuery
 
 DEFAULT_MANIFEST_DIR = os.path.join(PI_LITE_ROOT, "docs/architecture/phase11/manifests")
-HOLDOUT_MANIFEST_DIR = os.path.join(PI_LITE_ROOT, "docs/architecture/phase11/manifests_holdout")
+TRANSFER_MANIFEST_DIR = os.path.join(PI_LITE_ROOT, "docs/architecture/phase11/manifests_transfer")
+SEMANTIC_HOLDOUT_MANIFEST_DIR = os.path.join(PI_LITE_ROOT, "docs/architecture/phase11/manifests_semantic_holdout")
 DEFAULT_LEDGER_OUTPUT = os.path.join(PI_LITE_ROOT, "docs/architecture/phase11/phase11_baseline_accuracy_ledger.json")
 
 
@@ -389,13 +390,20 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Evaluate Pi Lite Phase 11 multi-language semantic accuracy.")
     parser.add_argument("--manifest", type=str, help="Specific manifest JSON file to evaluate.")
     parser.add_argument("--language", type=str, default="all", help="Language to evaluate ('all' or specific e.g. 'rust', 'go').")
-    parser.add_argument("--dataset", type=str, choices=["dev", "holdout"], default="dev", help="Dataset to evaluate: 'dev' or 'holdout'.")
+    parser.add_argument("--dataset", type=str, choices=["dev", "transfer", "holdout"], default="dev", help="Dataset to evaluate: 'dev', 'transfer', or 'holdout'.")
     parser.add_argument("--manifest-dir", type=str, help="Custom manifest directory.")
     parser.add_argument("--output", type=str, default=DEFAULT_LEDGER_OUTPUT, help="Output path for accuracy ledger JSON.")
     parser.add_argument("--fail-on-negatives", action="store_true", default=True, help="Exit non-zero if negative control violated.")
     args = parser.parse_args()
 
-    manifest_dir = args.manifest_dir or (HOLDOUT_MANIFEST_DIR if args.dataset == "holdout" else DEFAULT_MANIFEST_DIR)
+    if args.manifest_dir:
+        manifest_dir = args.manifest_dir
+    elif args.dataset == "holdout":
+        manifest_dir = SEMANTIC_HOLDOUT_MANIFEST_DIR
+    elif args.dataset == "transfer":
+        manifest_dir = TRANSFER_MANIFEST_DIR
+    else:
+        manifest_dir = DEFAULT_MANIFEST_DIR
 
     if args.manifest:
         manifest_files = [args.manifest]
