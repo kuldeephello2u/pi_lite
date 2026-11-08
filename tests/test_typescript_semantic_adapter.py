@@ -267,12 +267,20 @@ def test_concrete_direct_call_vs_interface_dispatch():
         assert "ConcreteConsumer::run" in direct_edges[0].source
         assert direct_edges[0].confidence == 1.0
 
-        # 4. Indirect dispatch edge with conf=0.85
+        # 4. Indirect dispatch edge with conf=0.85 targets the interface contract
         indirect_edges = [e for e in res.edges if e.relationship == EdgeRelationship.DISPATCHES_INDIRECT.value]
         assert len(indirect_edges) == 1
         assert "InterfaceConsumer::dispatch" in indirect_edges[0].source
         assert indirect_edges[0].confidence == 0.85
-        assert indirect_edges[0].attributes.get("container_class") == "OrderService"
+        assert indirect_edges[0].target == "symbol:IOrderService::processOrder@src/OrderService.ts"
+        assert indirect_edges[0].attributes.get("container_class") == "IOrderService"
+        assert "OrderService" in indirect_edges[0].attributes.get("implemented_by")
+
+        # 5. Structural implements edge connects concrete class to interface contract
+        implements_edges = [e for e in res.edges if e.relationship == EdgeRelationship.IMPLEMENTS.value]
+        assert len(implements_edges) == 1
+        assert "OrderService::processOrder" in implements_edges[0].source
+        assert "IOrderService::processOrder" in implements_edges[0].target
 
 
 def test_dynamic_reflection_bracket_call_candidate():
@@ -414,3 +422,327 @@ def test_callsite_precision_discrimination():
         assert edge.target == "symbol:OrderService::processOrder@src/OrderService.ts"
         assert edge.attributes.get("line_number") == 9
         assert edge.attributes.get("receiver") == "genuineSvc"
+
+
+def test_multiple_structural_implementations_interface_dispatch():
+    """Verify polymorphic interface dispatch targets interface method when multiple implementations exist.
+    Neither implementing class may be falsely promoted to a direct caller.
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        (root / "src").mkdir()
+
+        target_file = root / "src" / "INotificationHandler.ts"
+        target_file.write_text("""
+        export interface INotificationHandler {
+          sendNotification(msg: string): boolean;
+        }
+        """)
+
+        impl1_file = root / "src" / "EmailHandler.ts"
+        impl1_file.write_text("""
+        import { INotificationHandler } from "./INotificationHandler";
+        export class EmailHandler implements INotificationHandler {
+          public sendNotification(msg: string): boolean { return true; }
+        }
+        """)
+
+        impl2_file = root / "src" / "SmsHandler.ts"
+        impl2_file.write_text("""
+        import { INotificationHandler } from "./INotificationHandler";
+        export class SmsHandler implements INotificationHandler {
+          public sendNotification(msg: string): boolean { return true; }
+        }
+        """)
+
+        consumer_file = root / "src" / "AlertDispatcher.ts"
+        consumer_file.write_text("""
+        import { INotificationHandler } from "./INotificationHandler";
+        export class AlertDispatcher {
+          private handler: INotificationHandler;
+          constructor(handler: INotificationHandler) {
+            this.handler = handler;
+          }
+          public dispatchAlert(msg: string): boolean {
+            return this.handler.sendNotification(msg);
+          }
+        }
+        """)
+
+        adapter = TypeScriptSemanticAdapter()
+        entities, targets, target_types, class_to_methods = adapter.extract_definitions(
+            target_file, "src/INotificationHandler.ts", ["sendNotification"]
+        )
+        cand_files, _, _ = adapter.discover_candidates(
+            root, set(targets), {"INotificationHandler"}, target_types, {target_file}
+        )
+        res = adapter.analyze_candidates(
+            cand_files, root, set(targets), target_types, {"INotificationHandler"}, "src/INotificationHandler.ts", class_to_methods
+        )
+
+        # 1. Interface dispatch target must be INotificationHandler::sendNotification
+        indirect_edges = [e for e in res.edges if e.relationship == EdgeRelationship.DISPATCHES_INDIRECT.value]
+        assert len(indirect_edges) == 1
+        ind_edge = indirect_edges[0]
+        assert "AlertDispatcher::dispatchAlert" in ind_edge.source
+        assert ind_edge.target == "symbol:INotificationHandler::sendNotification@src/INotificationHandler.ts"
+        assert ind_edge.attributes.get("container_class") == "INotificationHandler"
+
+        # 2. Both structural implementors are tracked in implemented_by
+        implementors = set(ind_edge.attributes.get("implemented_by", []))
+        assert "EmailHandler" in implementors
+        assert "SmsHandler" in implementors
+
+        # 3. NEITHER EmailHandler nor SmsHandler is falsely reported as an unconditional direct caller
+        assert len(res.direct_callers) == 0
+
+        # 4. Structural implements edges connect both concrete classes to the interface contract
+        implements_edges = [e for e in res.edges if e.relationship == EdgeRelationship.IMPLEMENTS.value]
+        assert len(implements_edges) == 2
+        impl_sources = {e.source for e in implements_edges}
+        assert any("EmailHandler::sendNotification" in s for s in impl_sources)
+        assert any("SmsHandler::sendNotification" in s for s in impl_sources)
+        for ie in implements_edges:
+            assert ie.target == "symbol:INotificationHandler::sendNotification@src/INotificationHandler.ts"
+
+
+def test_negative_control_incompatible_same_name_rejected():
+    """Verify same-name method on incompatible receiver type is rejected as a negative control."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        (root / "src").mkdir()
+
+        target_file = root / "src" / "PaymentService.ts"
+        target_file.write_text("""
+        export class PaymentService {
+          public chargeCard(amount: number): boolean { return true; }
+        }
+        """)
+
+        unrelated_file = root / "src" / "BatteryCharger.ts"
+        unrelated_file.write_text("""
+        export class BatteryCharger {
+          public chargeCard(voltage: number): boolean { return false; }
+        }
+        """)
+
+        caller_file = root / "src" / "ChargerClient.ts"
+        caller_file.write_text("""
+        import { BatteryCharger } from "./BatteryCharger";
+        export class ChargerClient {
+          private charger: BatteryCharger;
+          constructor(c: BatteryCharger) {
+            this.charger = c;
+          }
+          public run(): boolean {
+            return this.charger.chargeCard(12);
+          }
+        }
+        """)
+
+        adapter = TypeScriptSemanticAdapter()
+        entities, targets, target_types, class_to_methods = adapter.extract_definitions(
+            target_file, "src/PaymentService.ts", ["chargeCard"]
+        )
+        cand_files, _, _ = adapter.discover_candidates(
+            root, set(targets), {"PaymentService"}, target_types, {target_file}
+        )
+        res = adapter.analyze_candidates(
+            cand_files, root, set(targets), target_types, {"PaymentService"}, "src/PaymentService.ts", class_to_methods
+        )
+
+        # Negative control invocation must be completely rejected
+        assert len(res.direct_callers) == 0
+        assert not any("ChargerClient" in e.source for e in res.edges)
+
+
+def test_conditional_safeguards_default_override_and_mutation():
+    """Verify receiver hardening:
+    - Constructor default overridden by argument flow demotes to conditional candidate (conf=0.50).
+    - Mutating reassignment outside constructor demotes to conditional candidate (conf=0.50).
+    - Concrete instantiation without overrides or mutations remains confirmed direct call (conf=1.0).
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        (root / "src").mkdir()
+
+        target_file = root / "src" / "TargetService.ts"
+        target_file.write_text("""
+        export class TargetService {
+          public execute(cmd: string): boolean { return true; }
+        }
+        """)
+
+        other_file = root / "src" / "MockService.ts"
+        other_file.write_text("""
+        export class MockService {
+          public execute(cmd: string): boolean { return false; }
+        }
+        """)
+
+        consumers_file = root / "src" / "Gateways.ts"
+        consumers_file.write_text("""
+        import { TargetService } from "./TargetService";
+        import { MockService } from "./MockService";
+
+        // 1. Concrete direct call
+        export class DefiniteGateway {
+          private svc: TargetService;
+          constructor() {
+            this.svc = new TargetService();
+          }
+          public runDefinite(cmd: string): boolean {
+            return this.svc.execute(cmd);
+          }
+        }
+
+        // 2. Overridden default parameter
+        export class OverriddenGateway {
+          constructor(public svc: TargetService = new TargetService()) {}
+          public runOverridden(cmd: string): boolean {
+            return this.svc.execute(cmd);
+          }
+        }
+
+        // Caller providing overriding argument
+        export function runOverrideCaller() {
+          const g = new OverriddenGateway(new MockService() as any);
+          return g.runOverridden("test");
+        }
+
+        // 3. Mutating receiver outside constructor
+        export class MutatingGateway {
+          private svc: TargetService = new TargetService();
+          public swap(newSvc: TargetService): void {
+            this.svc = newSvc;
+          }
+          public runMutating(cmd: string): boolean {
+            return this.svc.execute(cmd);
+          }
+        }
+        """)
+
+        adapter = TypeScriptSemanticAdapter()
+        entities, targets, target_types, class_to_methods = adapter.extract_definitions(
+            target_file, "src/TargetService.ts", ["execute"]
+        )
+        cand_files, _, _ = adapter.discover_candidates(
+            root, set(targets), {"TargetService"}, target_types, {target_file}
+        )
+        res = adapter.analyze_candidates(
+            cand_files, root, set(targets), target_types, {"TargetService"}, "src/TargetService.ts", class_to_methods
+        )
+
+        # 1. DefiniteGateway is the ONLY direct caller
+        assert "src/Gateways.ts::DefiniteGateway::runDefinite" in res.direct_callers
+        assert "src/Gateways.ts::OverriddenGateway::runOverridden" not in res.direct_callers
+        assert "src/Gateways.ts::MutatingGateway::runMutating" not in res.direct_callers
+
+        # 2. OverriddenGateway and MutatingGateway are demoted to conditional candidates
+        cond_edges = [
+            e for e in res.edges
+            if e.relationship == EdgeRelationship.CONNECTS_TO.value and e.classification == "conditional_target_candidate"
+        ]
+        assert len(cond_edges) == 2
+        cond_sources = {e.source for e in cond_edges}
+        assert any("OverriddenGateway::runOverridden" in s for s in cond_sources)
+        assert any("MutatingGateway::runMutating" in s for s in cond_sources)
+        for ce in cond_edges:
+            assert ce.confidence == 0.50
+
+
+def test_mixed_type_only_and_runtime_imports():
+    """Verify inline type specifiers in mixed imports are segregated into references_type edges."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        (root / "src").mkdir()
+
+        target_file = root / "src" / "OrderModule.ts"
+        target_file.write_text("""
+        export interface OrderData {
+          id: string;
+        }
+        export class OrderProcessor {
+          public process(d: OrderData): boolean { return true; }
+        }
+        """)
+
+        client_file = root / "src" / "Client.ts"
+        client_file.write_text("""
+        import { type OrderData, OrderProcessor } from "./OrderModule";
+
+        export class Client {
+          private proc: OrderProcessor;
+          constructor() {
+            this.proc = new OrderProcessor();
+          }
+          public handle(data: OrderData): boolean {
+            return this.proc.process(data);
+          }
+        }
+        """)
+
+        adapter = TypeScriptSemanticAdapter()
+        entities, targets, target_types, class_to_methods = adapter.extract_definitions(
+            target_file, "src/OrderModule.ts", ["process"]
+        )
+        cand_files, _, _ = adapter.discover_candidates(
+            root, set(targets), {"OrderProcessor", "OrderData"}, target_types, {target_file}
+        )
+        res = adapter.analyze_candidates(
+            cand_files, root, set(targets), target_types, {"OrderProcessor", "OrderData"}, "src/OrderModule.ts", class_to_methods
+        )
+
+        # 1. Concrete direct call edge
+        direct_edges = [e for e in res.edges if e.relationship == EdgeRelationship.CALLS.value]
+        assert len(direct_edges) == 1
+        assert "Client::handle" in direct_edges[0].source
+
+        # 2. Segregated type-only reference edge for OrderData
+        type_edges = [e for e in res.edges if e.relationship == EdgeRelationship.REFERENCES_TYPE.value]
+        assert len(type_edges) == 1
+        assert "symbol:OrderData@src/Client.ts" in type_edges[0].source
+        assert type_edges[0].confidence == 0.60
+
+
+def test_export_type_and_barrel_segregation():
+    """Verify export type { ... } from '...' is segregated from runtime barrel package exposures."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        (root / "src").mkdir()
+
+        target_file = root / "src" / "Types.ts"
+        target_file.write_text("""
+        export interface ConfigOptions {
+          env: string;
+        }
+        export class RuntimeConfig {
+          public load(): boolean { return true; }
+        }
+        """)
+
+        barrel_file = root / "index.ts"
+        barrel_file.write_text("""
+        export type { ConfigOptions } from "./src/Types";
+        export { RuntimeConfig } from "./src/Types";
+        """)
+
+        adapter = TypeScriptSemanticAdapter()
+        entities, targets, target_types, class_to_methods = adapter.extract_definitions(
+            target_file, "src/Types.ts", ["load"]
+        )
+        exp_entities, exp_edges = adapter.extract_package_exposures(
+            root, [target_file], targets, target_types, {"Types"}
+        )
+
+        # 1. Runtime export emits package_exposure (conf=1.0)
+        pkg_edges = [e for e in exp_edges if e.relationship == EdgeRelationship.EXPOSES_PACKAGE.value]
+        assert len(pkg_edges) == 1
+        assert "RuntimeConfig" in pkg_edges[0].source
+        assert pkg_edges[0].confidence == 1.0
+
+        # 2. Type-only export emits references_type (conf=0.60)
+        type_edges = [e for e in exp_edges if e.relationship == EdgeRelationship.REFERENCES_TYPE.value]
+        assert len(type_edges) == 1
+        assert "ConfigOptions" in type_edges[0].source
+        assert type_edges[0].confidence == 0.60

@@ -52,6 +52,7 @@ def test_semantic_holdout_manifests_exist() -> None:
             langs.append(data.get("language"))
     assert "rust" in langs
     assert "python" in langs
+    assert "typescript" in langs
 
 
 def test_manifest_schema_and_integrity() -> None:
@@ -154,6 +155,12 @@ async def test_phase11_evaluator_semantic_holdout_execution() -> None:
     assert js["metrics"]["direct_caller_precision"] == 1.0
     assert js["metrics"]["is_negative_rejection_vacuous"] is False
     assert js["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
+
+    ts = lang_map["typescript"]
+    assert ts["metrics"]["direct_invocation_recall"] == 1.0
+    assert ts["metrics"]["direct_caller_precision"] == 1.0
+    assert ts["metrics"]["is_negative_rejection_vacuous"] is False
+    assert ts["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
 
 
 @pytest.mark.asyncio

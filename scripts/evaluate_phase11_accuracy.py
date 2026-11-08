@@ -98,7 +98,9 @@ def edge_matches_target(edge: dict[str, Any], rec: dict[str, Any], scenario: dic
     # Check file match if expected_file and target_file are both present
     if expected_file and target_file:
         if target_file != expected_file and not expected_file.endswith(target_file) and not target_file.endswith(expected_file):
-            return False
+            implementor_files = [normalize_path(f) for f in attrs.get("implemented_by_files", [])]
+            if not (edge.get("relationship") == "dispatches_indirect" and any(f == expected_file or expected_file.endswith(f) or f.endswith(expected_file) for f in implementor_files)):
+                return False
 
     # Extract container and symbol
     edge_container = attrs.get("container_class")
@@ -115,11 +117,15 @@ def edge_matches_target(edge: dict[str, Any], rec: dict[str, Any], scenario: dic
     # 1. If record explicitly demands a target_container, edge must supply and match it
     if rec.get("target_container"):
         if edge_container != rec.get("target_container"):
-            return False
+            implementors = attrs.get("implemented_by", [])
+            if not (edge.get("relationship") == "dispatches_indirect" and rec.get("target_container") in implementors):
+                return False
     # 2. If scenario specifies container and edge provides a container, they must match
     elif expected_container and edge_container:
         if edge_container != expected_container:
-            return False
+            implementors = attrs.get("implemented_by", [])
+            if not (edge.get("relationship") == "dispatches_indirect" and expected_container in implementors):
+                return False
 
     return True
 

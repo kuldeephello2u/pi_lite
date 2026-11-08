@@ -498,6 +498,7 @@ class TypeScriptASTParser:
             "top_level_vars": {},
             "callsites": [],
             "tests": [],
+            "constructor_instantiations": [],
         }
 
         while self.pos < self.n:
@@ -679,6 +680,19 @@ class TypeScriptASTParser:
         if is_type_only:
             result["type_imports"].append(import_entry)
         else:
+            if type_specifiers:
+                type_named = {k: v for k, v in named_imports.items() if k in type_specifiers}
+                runtime_named = {k: v for k, v in named_imports.items() if k not in type_specifiers}
+                import_entry["named_imports"] = runtime_named
+                result["type_imports"].append({
+                    "specifier": specifier,
+                    "default_import": None,
+                    "named_imports": type_named,
+                    "type_specifiers": list(type_specifiers),
+                    "namespace_import": None,
+                    "is_type_only": True,
+                    "line": start_line,
+                })
             result["imports"].append(import_entry)
 
         if self.match("SYM", ";"):
@@ -1267,6 +1281,9 @@ class TypeScriptASTParser:
                     if reassigned_field in c_assigns:
                         c_assigns[reassigned_field]["has_mutating_reassignment"] = True
                         c_assigns[reassigned_field]["is_conditional"] = True
+                    if reassigned_field in class_info["fields"]:
+                        class_info["fields"][reassigned_field]["has_mutating_reassignment"] = True
+                        class_info["fields"][reassigned_field]["is_conditional"] = True
 
         # Step 3: Scan all method bodies for callsites
         for m_name, m_data in class_info["methods"].items():
@@ -1281,6 +1298,7 @@ class TypeScriptASTParser:
                 param_types=m_data.get("param_types"),
                 param_defaults=m_data.get("param_defaults"),
                 top_level_vars=result.get("top_level_vars"),
+                instantiations_out=result.get("constructor_instantiations"),
             )
 
         result["classes"][class_name] = class_info
@@ -1407,6 +1425,7 @@ class TypeScriptASTParser:
             param_types=param_types,
             param_defaults=param_defaults,
             top_level_vars=result.get("top_level_vars"),
+            instantiations_out=result.get("constructor_instantiations"),
         )
 
         result["functions"][func_name] = {
@@ -1466,6 +1485,7 @@ class TypeScriptASTParser:
             enclosing_method=test_name,
             is_test=True,
             top_level_vars=result.get("top_level_vars"),
+            instantiations_out=result.get("constructor_instantiations"),
         )
         result["tests"].append({"name": test_name, "line": test_fn_tok.line})
 
@@ -1482,6 +1502,7 @@ class TypeScriptASTParser:
         param_defaults: Optional[Dict[str, str]] = None,
         is_test: bool = False,
         top_level_vars: Optional[Dict[str, str]] = None,
+        instantiations_out: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         """Scan token sequence for direct method invocations, interface dispatches, and dynamic bracket reflection."""
         constructor_fields = constructor_fields or {}
@@ -1525,25 +1546,61 @@ class TypeScriptASTParser:
                     elif annotated_t:
                         local_var_types[var_ident] = annotated_t
 
-            # Detect chained direct invocation: new TargetClass(...).method(...)
+            # Detect constructor instantiation: new TargetClass(...) or chained new TargetClass(...).method(...)
             if (
                 tok.kind == "KW"
                 and tok.val == "new"
-                and i + 4 < m
+                and i + 3 < m
                 and tokens[i + 1].kind == "IDENT"
                 and tokens[i + 2].kind == "SYM"
                 and tokens[i + 2].val == "("
             ):
                 target_cls = tokens[i + 1].val
-                # Skip to closing paren of constructor invocation
                 paren_d = 1
                 k = i + 3
+                args_toks: List[List[TSToken]] = []
+                current_arg_toks: List[TSToken] = []
                 while k < m and paren_d > 0:
-                    if tokens[k].kind == "SYM" and tokens[k].val == "(":
+                    t = tokens[k]
+                    if t.kind == "SYM" and t.val in ("(", "[", "{"):
                         paren_d += 1
-                    elif tokens[k].kind == "SYM" and tokens[k].val == ")":
+                        current_arg_toks.append(t)
+                    elif t.kind == "SYM" and t.val in (")", "]", "}"):
                         paren_d -= 1
+                        if paren_d == 0:
+                            if current_arg_toks:
+                                args_toks.append(current_arg_toks)
+                            k += 1
+                            break
+                        current_arg_toks.append(t)
+                    elif paren_d == 1 and t.kind == "SYM" and t.val == ",":
+                        args_toks.append(current_arg_toks)
+                        current_arg_toks = []
+                    else:
+                        current_arg_toks.append(t)
                     k += 1
+
+                resolved_args: Dict[int, str] = {}
+                for arg_idx, a_toks in enumerate(args_toks):
+                    if not a_toks:
+                        continue
+                    if len(a_toks) >= 2 and a_toks[0].kind == "KW" and a_toks[0].val == "new" and a_toks[1].kind == "IDENT":
+                        resolved_args[arg_idx] = a_toks[1].val
+                    elif len(a_toks) == 1 and a_toks[0].kind == "IDENT":
+                        v_name = a_toks[0].val
+                        if v_name in local_var_types:
+                            resolved_args[arg_idx] = local_var_types[v_name]
+                        elif top_level_vars and v_name in top_level_vars:
+                            resolved_args[arg_idx] = top_level_vars[v_name]
+                        elif v_name and v_name[0].isupper():
+                            resolved_args[arg_idx] = v_name
+
+                if resolved_args and instantiations_out is not None:
+                    instantiations_out.append({
+                        "class": target_cls,
+                        "args": resolved_args,
+                        "line": tok.line,
+                    })
 
                 if (
                     k < m
@@ -1699,6 +1756,8 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
         self._target_implemented_interfaces: Dict[str, Set[str]] = {}
         self._target_classes: Set[str] = set()
         self._target_interfaces: Set[str] = set()
+        self._interface_definitions: Dict[str, Tuple[Path, str, Dict[str, Any]]] = {}
+        self._class_definitions: Dict[str, Tuple[Path, str, Dict[str, Any]]] = {}
 
     @property
     def language(self) -> str:
@@ -1732,6 +1791,7 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
 
         # Parse classes
         for cls_name, cls_info in tree["classes"].items():
+            self._class_definitions[cls_name] = (abs_path, rel_path, cls_info)
             target_types.add(cls_name)
             self._target_classes.add(cls_name)
             methods_in_cls: Set[str] = set()
@@ -1770,6 +1830,7 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
 
         # Parse interfaces
         for iface_name, iface_info in tree["interfaces"].items():
+            self._interface_definitions[iface_name] = (abs_path, rel_path, iface_info)
             target_types.add(iface_name)
             self._target_interfaces.add(iface_name)
             iface_methods: Set[str] = set()
@@ -1900,33 +1961,43 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
                             if target_files
                             else f"file:{rel_entry}"
                         )
-                        edge = UnifiedImpactEdge.create_package_exposure(
-                            source=f"symbol:{exposed_sym}@{rel_entry}",
-                            target=target_id,
-                            exposed_symbol=exposed_sym,
-                            confidence=1.0,
-                            evidence=f"Public barrel re-export '{exposed_sym}' from {rel_entry}",
-                            line_number=exp.get("line"),
-                        )
-                        edges.append(edge)
-                        entities.append(
-                            ImpactedEntity(
-                                id=f"symbol:{exposed_sym}@{rel_entry}",
-                                entity_type="symbol",
-                                name=f"{rel_entry}::{exposed_sym}",
-                                path=rel_entry,
-                                confidence=1.0,
-                                tier=ConfidenceTier.CONFIRMED_DIRECT.value,
-                                severity=ImpactSeverity.MEDIUM.value,
-                                reason=f"Public package barrel export: {exposed_sym}",
-                                evidence=f"Re-exported in {rel_entry}",
-                                classification="package_exposure",
-                                direct_or_transitive="direct",
-                                hop_distance=1,
-                                resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                                metadata={"exposed_symbol": exposed_sym, "line": exp.get("line")},
+                        if exp.get("is_type"):
+                            edge = UnifiedImpactEdge.create_references_type(
+                                source=f"symbol:{exposed_sym}@{rel_entry}",
+                                target=target_id,
+                                confidence=0.60,
+                                evidence=f"Type-only barrel re-export '{exposed_sym}' from {rel_entry}",
+                                line_number=exp.get("line"),
                             )
-                        )
+                            edges.append(edge)
+                        else:
+                            edge = UnifiedImpactEdge.create_package_exposure(
+                                source=f"symbol:{exposed_sym}@{rel_entry}",
+                                target=target_id,
+                                exposed_symbol=exposed_sym,
+                                confidence=1.0,
+                                evidence=f"Public barrel re-export '{exposed_sym}' from {rel_entry}",
+                                line_number=exp.get("line"),
+                            )
+                            edges.append(edge)
+                            entities.append(
+                                ImpactedEntity(
+                                    id=f"symbol:{exposed_sym}@{rel_entry}",
+                                    entity_type="symbol",
+                                    name=f"{rel_entry}::{exposed_sym}",
+                                    path=rel_entry,
+                                    confidence=1.0,
+                                    tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                    severity=ImpactSeverity.MEDIUM.value,
+                                    reason=f"Public package barrel export: {exposed_sym}",
+                                    evidence=f"Re-exported in {rel_entry}",
+                                    classification="package_exposure",
+                                    direct_or_transitive="direct",
+                                    hop_distance=1,
+                                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                    metadata={"exposed_symbol": exposed_sym, "line": exp.get("line")},
+                                )
+                            )
 
         return entities, edges
 
@@ -1991,6 +2062,7 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
         result = AdapterAnalysisResult()
         seen_caller_ids: Set[str] = set()
         seen_callsites: Set[Tuple[str, int, str, str]] = set()
+        seen_implements_edges: Set[Tuple[str, str]] = set()
 
         # Select concrete class matching target stems, or any concrete target class
         primary_target_type = next(
@@ -2004,12 +2076,20 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
 
         primary_target_sym = next(iter(sorted(target_set))) if target_set else ""
 
-        # Step 1: Pre-parse workspace symbols and interface implementations across candidates
+        # Step 1: Pre-parse workspace symbols, interface implementations, and constructor instantiations
         trees: Dict[Path, Dict[str, Any]] = {}
         interface_to_implementors: Dict[str, Set[str]] = {}
+        interface_to_implementor_files: Dict[str, Set[str]] = {}
+        interface_definitions: Dict[str, Tuple[Path, str, Dict[str, Any]]] = dict(self._interface_definitions)
+        class_definitions: Dict[str, Tuple[Path, str, Dict[str, Any]]] = dict(self._class_definitions)
+
         for c, ifaces in self._target_implemented_interfaces.items():
             for iface in ifaces:
                 interface_to_implementors.setdefault(iface, set()).add(c)
+                if c in class_definitions:
+                    interface_to_implementor_files.setdefault(iface, set()).add(class_definitions[c][1])
+                elif target_rel_file:
+                    interface_to_implementor_files.setdefault(iface, set()).add(target_rel_file)
 
         for cf in sorted(candidate_files):
             try:
@@ -2021,10 +2101,36 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
                 logger.warning(f"Failed to parse candidate TypeScript file {cf}: {exc}")
                 continue
 
-            # Record any implemented interfaces found in candidate files
+            cf_rel = cf.relative_to(root).as_posix()
+            # Record any implemented interfaces and definitions found in candidate files
             for cls_name, cls_info in trees[cf]["classes"].items():
+                class_definitions[cls_name] = (cf, cf_rel, cls_info)
                 for iface in cls_info.get("implements", []):
                     interface_to_implementors.setdefault(iface, set()).add(cls_name)
+                    interface_to_implementor_files.setdefault(iface, set()).add(cf_rel)
+
+            for iface_name, iface_info in trees[cf]["interfaces"].items():
+                interface_definitions[iface_name] = (cf, cf_rel, iface_info)
+
+        # Build constructor instantiation map to track injected arguments
+        class_injected_param_types: Dict[str, Dict[int, Set[str]]] = {}
+        for cf, tree in trees.items():
+            file_imp_map: Dict[str, str] = {}
+            for imp in tree.get("imports", []):
+                for local_name, imp_name in imp.get("named_imports", {}).items():
+                    file_imp_map[local_name] = imp_name
+                if imp.get("default_import"):
+                    file_imp_map[imp["default_import"]] = imp["default_import"]
+            for inst in tree.get("constructor_instantiations", []):
+                cls = inst.get("class")
+                if not cls:
+                    continue
+                canonical_cls = file_imp_map.get(cls, cls)
+                args = inst.get("args", {})
+                param_map = class_injected_param_types.setdefault(canonical_cls, {})
+                for idx, arg_raw in args.items():
+                    resolved_t = file_imp_map.get(arg_raw, arg_raw)
+                    param_map.setdefault(idx, set()).add(resolved_t)
 
         # Step 2: Analyze each candidate file
         for cf in sorted(candidate_files):
@@ -2148,6 +2254,7 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
                     # Determine receiver binding
                     raw_rec_type = cs.get("receiver_bound_type")
                     bound_type = imported_type_bindings.get(raw_rec_type, raw_rec_type) if raw_rec_type else None
+                    field_info: Optional[Dict[str, Any]] = None
 
                     # If not explicitly on callsite, resolve via class fields/constructor
                     clean_rec = receiver.replace("?.", ".").strip()
@@ -2157,22 +2264,40 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
                             field_name = clean_rec[5:]
                             # Check constructor assignments
                             c_info = cls_meta.get("constructor_assignments", {}).get(field_name)
-                            if c_info and c_info.get("type"):
-                                raw_t = c_info["type"]
-                                bound_type = imported_type_bindings.get(raw_t, raw_t)
+                            if c_info:
+                                field_info = c_info
+                                if c_info.get("type"):
+                                    raw_t = c_info["type"]
+                                    bound_type = imported_type_bindings.get(raw_t, raw_t)
                             # Check field declarations
                             if not bound_type and field_name in cls_meta.get("fields", {}):
-                                raw_t = cls_meta["fields"][field_name].get("type")
+                                f_info = cls_meta["fields"][field_name]
+                                if not field_info:
+                                    field_info = f_info
+                                raw_t = f_info.get("type")
                                 if raw_t:
                                     bound_type = imported_type_bindings.get(raw_t, raw_t)
+                    elif enclosing_container and enclosing_container in tree["classes"] and clean_rec.startswith("this."):
+                        field_name = clean_rec[5:]
+                        cls_meta = tree["classes"][enclosing_container]
+                        field_info = cls_meta.get("constructor_assignments", {}).get(field_name) or cls_meta.get("fields", {}).get(field_name)
+
+                    is_interface_type = bool(
+                        bound_type
+                        and (
+                            bound_type in self._target_interfaces
+                            or bound_type in interface_definitions
+                        )
+                    )
 
                     # Sub-case C1: Concrete Direct Call on target class (e.g. OrderService, InventoryService)
                     is_concrete_target = bool(
                         bound_type
+                        and not is_interface_type
                         and (
                             bound_type in self._target_classes
-                            or bound_type == primary_target_type
-                            or (not self._target_classes and bound_type in target_types)
+                            or (bound_type == primary_target_type and primary_target_type in self._target_classes)
+                            or (not self._target_classes and bound_type in target_types and not is_interface_type)
                         )
                     )
 
@@ -2181,7 +2306,7 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
                         bound_type
                         and not is_concrete_target
                         and (
-                            bound_type in self._target_interfaces
+                            is_interface_type
                             or (
                                 bound_type in interface_to_implementors
                                 and any(impl in self._target_classes or impl in target_types for impl in interface_to_implementors[bound_type])
@@ -2197,13 +2322,77 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
                         )
                         continue
 
-                    # Execute Sub-case C1: Concrete Direct Call / Test Coverage
+                    # Check for conditional safeguards on concrete target
+                    is_conditional_target = False
+                    conditional_reason = None
+                    if is_concrete_target and field_info:
+                        if field_info.get("has_mutating_reassignment"):
+                            is_conditional_target = True
+                            conditional_reason = "mutating reassignment outside constructor"
+                        elif enclosing_container and enclosing_container in class_injected_param_types:
+                            c_params = tree["classes"][enclosing_container].get("constructor_params", [])
+                            assigned_p = field_info.get("assigned_param")
+                            if assigned_p and assigned_p in c_params:
+                                p_idx = c_params.index(assigned_p)
+                                injected = class_injected_param_types[enclosing_container].get(p_idx, set())
+                                if injected:
+                                    # Overriding argument passed
+                                    if any(inj != primary_target_type and inj not in self._target_classes for inj in injected):
+                                        is_conditional_target = True
+                                        conditional_reason = f"constructor parameter default overridden by argument ({', '.join(sorted(injected))})"
+
+                    # Execute Sub-case C1: Concrete Direct Call / Test Coverage / Conditional Candidate
                     if is_concrete_target:
                         callsite_key = (caller_id, cs_line, receiver, method_name)
                         if callsite_key not in seen_callsites:
                             seen_callsites.add(callsite_key)
 
-                            if cs_is_test:
+                            if is_conditional_target:
+                                if caller_id not in seen_caller_ids:
+                                    seen_caller_ids.add(caller_id)
+                                    cond_ev = f"Conditional candidate call on receiver {receiver} ({conditional_reason}) bound to {primary_target_type}"
+                                    cand_label = f"{cf_rel}::{caller_label} (heuristic: conditional_target, confidence=0.50)"
+                                    if cand_label not in result.heuristic_candidates:
+                                        result.heuristic_candidates.append(cand_label)
+                                    result.edges.append(
+                                        UnifiedImpactEdge(
+                                            source=caller_id,
+                                            target=target_endpoint,
+                                            relationship=EdgeRelationship.CONNECTS_TO.value,
+                                            confidence=0.50,
+                                            tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                            severity=ImpactSeverity.LOW.value,
+                                            evidence=cond_ev,
+                                            classification="conditional_target_candidate",
+                                            hop_distance=1,
+                                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                            attributes={
+                                                "container_class": primary_target_type,
+                                                "receiver": receiver,
+                                                "conditional_reason": conditional_reason,
+                                                "line_number": cs_line,
+                                            },
+                                        )
+                                    )
+                                    result.entities.append(
+                                        ImpactedEntity(
+                                            id=caller_id,
+                                            entity_type="symbol",
+                                            name=caller_label,
+                                            path=cf_rel,
+                                            confidence=0.50,
+                                            tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                            severity=ImpactSeverity.LOW.value,
+                                            reason=f"Conditional candidate call to {primary_target_type}.{method_name}",
+                                            evidence=cond_ev,
+                                            classification="conditional_target_candidate",
+                                            direct_or_transitive="transitive",
+                                            hop_distance=1,
+                                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                            metadata={"target_symbol": method_name, "receiver": receiver, "line": cs_line},
+                                        )
+                                    )
+                            elif cs_is_test:
                                 test_id = f"{cf_rel}::{caller_label}"
                                 if test_id not in result.tests_affected:
                                     result.tests_affected.append(test_id)
@@ -2279,22 +2468,67 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
                     elif is_interface_target:
                         if caller_id not in seen_caller_ids:
                             seen_caller_ids.add(caller_id)
+                            # Locate interface definition file
+                            iface_rel_file = target_rel_file
+                            if bound_type in interface_definitions:
+                                iface_rel_file = interface_definitions[bound_type][1]
+                            elif bound_type in imported_type_bindings:
+                                for imp in tree.get("imports", []) + tree.get("type_imports", []):
+                                    if bound_type in imp.get("named_imports", {}):
+                                        resolved_p = resolve_ts_module_path(cf, imp.get("specifier"), root)
+                                        if resolved_p and resolved_p.is_file():
+                                            iface_rel_file = resolved_p.relative_to(root).as_posix()
+                                            break
+
+                            iface_target = f"symbol:{bound_type}::{method_name}@{iface_rel_file}"
+                            implementors = sorted(list(interface_to_implementors.get(bound_type, set())))
+                            implementor_files = sorted(list(interface_to_implementor_files.get(bound_type, set())))
+                            if not implementors and primary_target_type:
+                                implementors = [primary_target_type]
+                                implementor_files = [target_rel_file]
+
                             edge = UnifiedImpactEdge.create_indirect_dispatch(
                                 source=caller_id,
-                                target=target_endpoint,
+                                target=iface_target,
                                 confidence=0.85,
-                                evidence=f"Polymorphic indirect dispatch through interface {bound_type} to {primary_target_type}.{method_name}",
-                                container_class=primary_target_type,
+                                evidence=f"Polymorphic indirect dispatch through interface {bound_type}.{method_name}",
+                                container_class=bound_type,
                                 line_number=cs_line,
                                 binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
                                 attributes={
-                                    "container_class": primary_target_type,
+                                    "container_class": bound_type,
                                     "interface": bound_type,
+                                    "implemented_by": implementors,
+                                    "implemented_by_files": implementor_files,
                                     "receiver": receiver,
                                     "line_number": cs_line,
                                 },
                             )
                             result.edges.append(edge)
+
+                            # Emit structural implements edges
+                            for impl_name in implementors:
+                                impl_file = target_rel_file
+                                if impl_name in class_definitions:
+                                    impl_file = class_definitions[impl_name][1]
+                                impl_sym = f"symbol:{impl_name}::{method_name}@{impl_file}"
+                                impl_key = (impl_sym, iface_target)
+                                if impl_key not in seen_implements_edges:
+                                    seen_implements_edges.add(impl_key)
+                                    result.edges.append(
+                                        UnifiedImpactEdge.create_implements(
+                                            source=impl_sym,
+                                            target=iface_target,
+                                            confidence=1.0,
+                                            evidence=f"Class '{impl_name}' implements interface '{bound_type}'",
+                                            attributes={
+                                                "implementing_class": impl_name,
+                                                "interface": bound_type,
+                                                "method": method_name,
+                                            },
+                                        )
+                                    )
+
                             result.entities.append(
                                 ImpactedEntity(
                                     id=caller_id,
@@ -2304,13 +2538,13 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
                                     confidence=0.85,
                                     tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
                                     severity=ImpactSeverity.MEDIUM.value,
-                                    reason=f"Polymorphic indirect dispatch to {primary_target_type}.{method_name}",
+                                    reason=f"Polymorphic indirect dispatch through interface {bound_type} to {method_name}",
                                     evidence=f"Interface receiver {receiver}: {bound_type} at line {cs_line}",
                                     classification="polymorphic_dispatcher",
                                     direct_or_transitive="transitive",
                                     hop_distance=2,
                                     resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                                    metadata={"target_symbol": method_name, "interface": bound_type, "line": cs_line},
+                                    metadata={"target_symbol": method_name, "interface": bound_type, "implemented_by": implementors, "line": cs_line},
                                 )
                             )
 

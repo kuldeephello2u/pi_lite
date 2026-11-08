@@ -116,6 +116,7 @@ class EdgeRelationship(str, Enum):
     RUNS = "runs"
     CONNECTS_TO = "connects_to"
     REFERENCES_TYPE = "references_type"
+    IMPLEMENTS = "implements"
 
 
 class TestIntent(str, Enum):
@@ -327,6 +328,33 @@ class UnifiedImpactEdge:
             severity=ImpactSeverity.LOW.value,
             evidence=evidence,
             classification="type_reference",
+            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+            attributes=attrs,
+        )
+
+    @classmethod
+    def create_implements(
+        cls,
+        source: str,
+        target: str,
+        confidence: float = 1.0,
+        evidence: str = "",
+        line_number: int | None = None,
+        attributes: dict[str, Any] | None = None,
+    ) -> UnifiedImpactEdge:
+        """Factory for structural interface/trait implementation relationship."""
+        attrs = dict(attributes or {})
+        if line_number is not None:
+            attrs["line_number"] = line_number
+        return cls(
+            source=source,
+            target=target,
+            relationship=EdgeRelationship.IMPLEMENTS.value,
+            confidence=confidence,
+            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+            severity=ImpactSeverity.MEDIUM.value,
+            evidence=evidence,
+            classification="implements_contract",
             resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
             attributes=attrs,
         )
