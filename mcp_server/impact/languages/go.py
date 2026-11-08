@@ -222,8 +222,60 @@ def clean_go_type(raw_type: str) -> tuple[str, bool]:
     return t, is_pointer
 
 
-def parse_param_types(tokens: list[GoToken]) -> list[str]:
-    """Parse Go parameter list tokens into a list of normalized type strings."""
+GO_BUILTIN_TYPES = {
+    "bool", "byte", "complex64", "complex128", "error", "float32", "float64",
+    "int", "int8", "int16", "int32", "int64", "rune", "string",
+    "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "any",
+}
+
+
+def normalize_go_type(
+    raw_type: str,
+    pkg_name: str = "",
+    type_aliases: Optional[dict[str, str]] = None,
+) -> str:
+    """Normalize Go type to preserve qualified identity, variadic flags, and aliases."""
+    t = raw_type.strip()
+    if not t:
+        return ""
+
+    prefix = ""
+    # Variadic ...T
+    if t.startswith("..."):
+        prefix = "..."
+        t = t[3:].strip()
+
+    # Pointers and slices
+    while t.startswith("[]") or t.startswith("*"):
+        if t.startswith("[]"):
+            prefix += "[]"
+            t = t[2:].strip()
+        elif t.startswith("*"):
+            prefix += "*"
+            t = t[1:].strip()
+
+    # Resolve type aliases if known: e.g. type TargetID = string
+    if type_aliases and t in type_aliases:
+        alias_target = type_aliases[t]
+        return prefix + normalize_go_type(alias_target, pkg_name, type_aliases)
+
+    # Built-in primitive types have universal Go identity without package qualification
+    if t in GO_BUILTIN_TYPES:
+        return prefix + t
+
+    # Explicitly qualified types (e.g. alpha.Identifier) preserve qualification
+    if "." in t:
+        return prefix + t
+
+    # Unqualified user-defined type in known package: qualify to avoid collisions across packages
+    if pkg_name:
+        return prefix + f"{pkg_name}.{t}"
+
+    return prefix + t
+
+
+def split_param_groups(tokens: list[GoToken]) -> list[list[GoToken]]:
+    """Split parameter tokens on comma at nesting depth 0."""
     groups: list[list[GoToken]] = []
     curr: list[GoToken] = []
     depth = 0
@@ -242,54 +294,72 @@ def parse_param_types(tokens: list[GoToken]) -> list[str]:
             curr.append(t)
     if curr:
         groups.append(curr)
-
-    params: list[str] = []
-    for g in groups:
-        if not g:
-            continue
-        if len(g) >= 2 and g[0].kind == "IDENT":
-            type_tokens = g[1:]
-        else:
-            type_tokens = g
-
-        raw_type = "".join(t.val for t in type_tokens)
-        clean, is_ptr = clean_go_type(raw_type)
-        if raw_type.startswith("[]"):
-            params.append("[]" + clean)
-        elif is_ptr:
-            params.append("*" + clean)
-        else:
-            params.append(clean)
-    return params
+    return groups
 
 
-def parse_return_types(tokens: list[GoToken]) -> list[str]:
+def parse_param_types(
+    tokens: list[GoToken],
+    pkg_name: str = "",
+    type_aliases: Optional[dict[str, str]] = None,
+) -> list[str]:
+    """Parse Go parameter list tokens into a list of normalized type strings."""
+    groups = split_param_groups(tokens)
+    if not groups:
+        return []
+
+    is_named = any(len(g) >= 2 and g[0].kind == "IDENT" and g[1].val != "." for g in groups)
+    raw_types: list[str] = []
+    if is_named:
+        last_type = ""
+        rev_types: list[str] = []
+        for g in reversed(groups):
+            if len(g) >= 2 and g[0].kind == "IDENT" and g[1].val != ".":
+                type_raw = "".join(t.val for t in g[1:])
+                last_type = type_raw
+                rev_types.append(type_raw)
+            elif len(g) == 1 and g[0].kind == "IDENT" and last_type:
+                rev_types.append(last_type)
+            else:
+                rev_types.append("".join(t.val for t in g))
+        raw_types = list(reversed(rev_types))
+    else:
+        for g in groups:
+            raw_types.append("".join(t.val for t in g))
+
+    return [normalize_go_type(rt, pkg_name, type_aliases) for rt in raw_types]
+
+
+def parse_return_types(
+    tokens: list[GoToken],
+    pkg_name: str = "",
+    type_aliases: Optional[dict[str, str]] = None,
+) -> list[str]:
     """Parse Go return type tokens into a list of normalized type strings."""
     clean_toks = [t for t in tokens if t.val != "{"]
     if not clean_toks:
         return []
     if clean_toks[0].val == "(" and clean_toks[-1].val == ")":
-        return parse_param_types(clean_toks[1:-1])
+        return parse_param_types(clean_toks[1:-1], pkg_name, type_aliases)
     raw = "".join(t.val for t in clean_toks)
     if not raw:
         return []
-    clean, is_ptr = clean_go_type(raw)
-    if raw.startswith("[]"):
-        return ["[]" + clean]
-    elif is_ptr:
-        return ["*" + clean]
-    else:
-        return [clean]
+    return [normalize_go_type(raw, pkg_name, type_aliases)]
 
 
-def are_go_signatures_compatible(sig1: dict[str, Any], sig2: dict[str, Any]) -> bool:
-    """Check if method signature matches interface method signature."""
+def are_go_signatures_compatible(
+    sig1: dict[str, Any],
+    sig2: dict[str, Any],
+    type_aliases: Optional[dict[str, str]] = None,
+) -> bool:
+    """Check if method signature matches interface method signature with fail-closed type identity."""
     p1 = sig1.get("params", [])
     p2 = sig2.get("params", [])
     if len(p1) != len(p2):
         return False
     for a, b in zip(p1, p2):
-        if a != b:
+        norm_a = normalize_go_type(a, type_aliases=type_aliases)
+        norm_b = normalize_go_type(b, type_aliases=type_aliases)
+        if norm_a != norm_b:
             return False
 
     r1 = sig1.get("returns", [])
@@ -297,7 +367,9 @@ def are_go_signatures_compatible(sig1: dict[str, Any], sig2: dict[str, Any]) -> 
     if len(r1) != len(r2):
         return False
     for a, b in zip(r1, r2):
-        if a != b:
+        norm_a = normalize_go_type(a, type_aliases=type_aliases)
+        norm_b = normalize_go_type(b, type_aliases=type_aliases)
+        if norm_a != norm_b:
             return False
 
     return True
@@ -310,6 +382,8 @@ class GoASTParser:
         self.tokens = tokens
         self.pos = 0
         self.n = len(tokens)
+        self.package = ""
+        self.type_aliases: dict[str, str] = {}
 
     def peek(self, offset: int = 0) -> Optional[GoToken]:
         idx = self.pos + offset
@@ -354,7 +428,8 @@ class GoASTParser:
             if tok.kind == "IDENT" and tok.val == "package":
                 self.consume()
                 if self.match("IDENT"):
-                    result["package"] = self.consume().val
+                    self.package = self.consume().val
+                    result["package"] = self.package
                 continue
 
             # import ...
@@ -427,7 +502,9 @@ class GoASTParser:
             target_parts: list[str] = []
             while self.pos < self.n and not (self.match("SYM", ";") or (self.peek() and self.peek().line > type_line)):
                 target_parts.append(self.consume().val)
-            result["type_aliases"][type_name] = "".join(target_parts)
+            target_str = "".join(target_parts)
+            self.type_aliases[type_name] = target_str
+            result["type_aliases"][type_name] = target_str
             return
 
         # Struct: type Name struct { ... }
@@ -516,8 +593,8 @@ class GoASTParser:
                             p_toks = sig_toks[1:close_idx] if close_idx != -1 else []
                             r_toks = sig_toks[close_idx + 1 :] if close_idx != -1 else []
                             methods[m_name] = {
-                                "params": parse_param_types(p_toks),
-                                "returns": parse_return_types(r_toks),
+                                "params": parse_param_types(p_toks, pkg_name=self.package, type_aliases=self.type_aliases),
+                                "returns": parse_return_types(r_toks, pkg_name=self.package, type_aliases=self.type_aliases),
                                 "raw_sig": "".join(t.val for t in sig_toks),
                                 "line": m_line,
                             }
@@ -634,8 +711,8 @@ class GoASTParser:
         while self.pos < self.n and not self.match("SYM", "{"):
             ret_tokens.append(self.consume())
 
-        method_params = parse_param_types(param_tokens)
-        method_returns = parse_return_types(ret_tokens)
+        method_params = parse_param_types(param_tokens, pkg_name=self.package, type_aliases=self.type_aliases)
+        method_returns = parse_return_types(ret_tokens, pkg_name=self.package, type_aliases=self.type_aliases)
         sig = {
             "params": method_params,
             "returns": method_returns,
@@ -919,6 +996,7 @@ class GoSemanticAdapter(LanguageSemanticAdapter):
         struct_defs: dict[str, dict[str, Any]] = {}  # struct_name -> {"file": str, "line": int, "embedded_structs": list[str]}
         struct_methods: dict[str, dict[str, dict[str, Any]]] = {}  # struct_name -> {method_name -> info}
         method_receivers: dict[str, dict[str, Any]] = {}  # method_name -> {"receiver_type": str, "is_pointer": bool}
+        global_type_aliases: dict[str, str] = {}
         known_types: set[str] = set(target_types)
 
         files_to_preindex = set(candidate_files)
@@ -936,6 +1014,7 @@ class GoSemanticAdapter(LanguageSemanticAdapter):
                 tokens = tokenize_go(text)
                 tree = GoASTParser(tokens).parse_file()
                 file_trees[cf] = tree
+                global_type_aliases.update(tree.get("type_aliases", {}))
 
                 for s_name, s_info in tree["structs"].items():
                     struct_fields[s_name] = s_info["fields"]
@@ -1014,7 +1093,7 @@ class GoSemanticAdapter(LanguageSemanticAdapter):
                         break
                     m_info = s_meths[m_name]
                     iface_sig = iface_meth if isinstance(iface_meth, dict) else {}
-                    if not are_go_signatures_compatible(m_info.get("signature", {}), iface_sig):
+                    if not are_go_signatures_compatible(m_info.get("signature", {}), iface_sig, type_aliases=global_type_aliases):
                         all_satisfied = False
                         break
                     if m_info.get("is_pointer", False):
