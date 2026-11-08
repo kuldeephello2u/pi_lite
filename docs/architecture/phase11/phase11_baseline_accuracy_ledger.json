@@ -1,17 +1,17 @@
 {
   "milestone": "Phase 11A.1 \u2014 Multi-Language Ground Truth Baseline (dev)",
   "dataset": "dev",
-  "timestamp": "2026-11-08T14:10:40Z",
+  "timestamp": "2026-11-08T14:54:00Z",
   "total_languages": 1,
   "languages": [
     {
       "language": "javascript",
-      "total_records": 10,
+      "total_records": 7,
       "prediction_counts": {
-        "predicted_callers": 2,
+        "predicted_callers": 1,
         "predicted_tests": 1,
-        "predicted_graph_edges": 8,
-        "total_predictions": 11
+        "predicted_graph_edges": 4,
+        "total_predictions": 6
       },
       "metrics": {
         "production_direct_call_recall": 1.0,
@@ -19,7 +19,7 @@
         "combined_direct_invocation_recall": 1.0,
         "direct_invocation_recall": 1.0,
         "direct_caller_precision": 1.0,
-        "indirect_dispatch_recall": 0.0,
+        "indirect_dispatch_recall": 1.0,
         "verified_broad_impact_recall": 1.0,
         "candidate_inclusive_broad_coverage": 1.0,
         "negative_control_rejection_rate": 1.0,
@@ -28,23 +28,23 @@
         "heuristic_segregation_rate": 1.0
       },
       "counts": {
-        "gt_direct": 4,
-        "tp_direct": 4,
+        "gt_direct": 2,
+        "tp_direct": 2,
         "fp_direct": 0,
         "fn_direct": 0,
-        "gt_production_direct": 3,
-        "tp_production_direct": 3,
+        "gt_production_direct": 1,
+        "tp_production_direct": 1,
         "fn_production_direct": 0,
         "gt_test_coverage": 1,
         "tp_test_coverage": 1,
         "fn_test_coverage": 0,
-        "gt_indirect": 0,
-        "tp_indirect": 0,
-        "gt_verified_broad": 5,
-        "tp_verified_broad": 5,
-        "gt_candidate_broad": 6,
-        "tp_candidate_broad": 6,
-        "gt_negatives": 2,
+        "gt_indirect": 1,
+        "tp_indirect": 1,
+        "gt_verified_broad": 4,
+        "tp_verified_broad": 4,
+        "gt_candidate_broad": 5,
+        "tp_candidate_broad": 5,
+        "gt_negatives": 1,
         "negative_violations": 0,
         "gt_heuristics": 1,
         "heuristics_segregated": 1

@@ -1443,6 +1443,19 @@ def resolve_js_module_path(source_file: Path, specifier: str, root: Path) -> Opt
     return None
 
 
+def _split_identifier_words(s: str) -> Set[str]:
+    """Split identifier into lowercase component words from camelCase, snake_case, or PascalCase."""
+    parts = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?=[A-Z][a-z]|\b)|\d+", s)
+    return {p.lower() for p in parts if len(p) >= 3}
+
+
+GENERIC_STEM_STOPWORDS: Set[str] = {
+    "service", "client", "handler", "manager", "controller",
+    "helper", "util", "utils", "dispatcher", "dispatch", "gateway", "impl",
+    "factory", "provider", "adapter", "store", "base", "core", "common",
+}
+
+
 # ---------------------------------------------------------------------------
 # JavaScript Semantic Adapter
 # ---------------------------------------------------------------------------
@@ -1764,13 +1777,25 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
         primary_target_sym = list(target_set)[0] if target_set else ""
         primary_target_type = list(target_types)[0] if target_types else ""
 
-        # Workspace-wide class hierarchy (child_class -> super_class)
+        # Workspace-wide class hierarchy (child_class -> super_class) and method implementations
         class_hierarchy: Dict[str, str] = {}
+        method_implementing_classes: Dict[str, Set[str]] = {}
         for cf, tree in file_trees.items():
             for c_name, c_info in tree["classes"].items():
                 super_cls = c_info.get("super_class")
                 if super_cls:
                     class_hierarchy[c_name] = super_cls
+                for m_name in c_info.get("methods", {}):
+                    method_implementing_classes.setdefault(m_name, set()).add(c_name)
+        for c_name, m_names in class_to_methods.items():
+            for m_name in m_names:
+                method_implementing_classes.setdefault(m_name, set()).add(c_name)
+
+        target_linkage_tokens: Set[str] = set()
+        for t in (set(target_types) | set(target_stems) | set(target_set)):
+            for w in _split_identifier_words(t):
+                if w not in GENERIC_STEM_STOPWORDS and len(w) >= 3:
+                    target_linkage_tokens.add(w)
 
         def is_target_subtype(cls_name: Optional[str]) -> bool:
             if not cls_name:
@@ -2083,38 +2108,64 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
 
                     # Sub-case C2: Indirect Polymorphic Dispatch via constructor-injected handler property
                     elif is_unconstrained_param:
+                        field_name = clean_rec.split(".", 1)[1] if clean_rec.startswith("this.") else clean_rec
+                        caller_scope_words = _split_identifier_words(field_name) | _split_identifier_words(enclosing_container or "")
+                        has_target_linkage = bool(
+                            imported_type_bindings
+                            or (caller_scope_words & target_linkage_tokens)
+                            or any(stem.lower() in field_name.lower() for stem in target_stems if len(stem) >= 3)
+                            or any(t.lower() in field_name.lower() for t in target_types if len(t) >= 3)
+                        )
                         if caller_id not in seen_caller_ids:
                             seen_caller_ids.add(caller_id)
-                            result.edges.append(
-                                UnifiedImpactEdge.create_indirect_dispatch(
-                                    source=caller_id,
-                                    target=target_endpoint,
-                                    confidence=0.85,
-                                    evidence=f"Polymorphic indirect dispatch via injected handler property '{receiver}.{method_name}'",
-                                    container_class=primary_target_type,
-                                    line_number=cs_line,
-                                    binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
-                                    attributes={"container_class": primary_target_type, "receiver": receiver},
+                            if has_target_linkage:
+                                result.edges.append(
+                                    UnifiedImpactEdge.create_indirect_dispatch(
+                                        source=caller_id,
+                                        target=target_endpoint,
+                                        confidence=0.85,
+                                        evidence=f"Polymorphic indirect dispatch via injected handler property '{receiver}.{method_name}' with verified target linkage",
+                                        container_class=primary_target_type,
+                                        line_number=cs_line,
+                                        binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                                        attributes={"container_class": primary_target_type, "receiver": receiver},
+                                    )
                                 )
-                            )
-                            result.entities.append(
-                                ImpactedEntity(
-                                    id=caller_id,
-                                    entity_type="symbol",
-                                    name=caller_label,
-                                    path=cf_rel,
-                                    confidence=0.85,
-                                    tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
-                                    severity=ImpactSeverity.MEDIUM.value,
-                                    reason=f"Polymorphic indirect dispatch to {primary_target_type}.{method_name}",
-                                    evidence=f"Injected handler receiver {receiver}",
-                                    classification="polymorphic_dispatcher",
-                                    direct_or_transitive="transitive",
-                                    hop_distance=2,
-                                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                                    metadata={"target_symbol": method_name, "receiver": receiver, "line": cs_line},
+                                result.entities.append(
+                                    ImpactedEntity(
+                                        id=caller_id,
+                                        entity_type="symbol",
+                                        name=caller_label,
+                                        path=cf_rel,
+                                        confidence=0.85,
+                                        tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
+                                        severity=ImpactSeverity.MEDIUM.value,
+                                        reason=f"Polymorphic indirect dispatch to {primary_target_type}.{method_name}",
+                                        evidence=f"Injected handler receiver {receiver} with verified target linkage",
+                                        classification="polymorphic_dispatcher",
+                                        direct_or_transitive="transitive",
+                                        hop_distance=2,
+                                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                        metadata={"target_symbol": method_name, "receiver": receiver, "line": cs_line},
+                                    )
                                 )
-                            )
+                            else:
+                                # Unconstrained injected receiver without target-specific linkage: candidate only, NEVER authoritative indirect dispatch
+                                result.edges.append(
+                                    UnifiedImpactEdge(
+                                        source=caller_id,
+                                        target=target_endpoint,
+                                        relationship=EdgeRelationship.CONNECTS_TO.value,
+                                        confidence=0.40,
+                                        tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                        severity=ImpactSeverity.LOW.value,
+                                        evidence=f"Unconstrained injected receiver '{receiver}' without target-specific type binding or contract linkage",
+                                        classification="unconstrained_injected_candidate",
+                                        hop_distance=2,
+                                        resolution_evidence=ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                                        attributes={"container_class": primary_target_type, "receiver": receiver, "line_number": cs_line},
+                                    )
+                                )
 
         # Fallback check for dynamic candidate files without explicit callsite
         for cf in sorted(candidate_files):

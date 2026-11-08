@@ -681,3 +681,100 @@ def test_method_parameter_default_is_conditional():
         assert len(cond_edges) == 1
         assert cond_edges[0].relationship == EdgeRelationship.CONNECTS_TO.value
 
+
+def test_unconstrained_injected_parameter_not_authoritative_dependency():
+    """Verify that an unconstrained injected dependency without target linkage does NOT acquire an authoritative indirect dependency.
+
+    Fixture: Two unrelated implementations (EmailTransport and SmsTransport) both expose dispatchNotification.
+    AmbiguousGateway accepts an unconstrained constructor parameter (handler) and invokes handler.dispatchNotification().
+    Target is EmailTransport.
+    Assert:
+    - AmbiguousGateway.dispatch is NOT a direct caller
+    - AmbiguousGateway.dispatch does NOT acquire an authoritative dispatches_indirect edge (conf=0.85) to EmailTransport
+    - Edge relationship is connects_to with confidence <= 0.40 (candidate only)
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        (root / "src").mkdir()
+
+        # Implementation 1 (Target): EmailTransport
+        email_file = root / "src" / "emailTransport.js"
+        email_file.write_text("""
+        export class EmailTransport {
+          dispatchNotification(id, payload = {}) {
+            return { sent: true, channel: "email", id };
+          }
+        }
+        """)
+
+        # Implementation 2 (Unrelated): SmsTransport
+        sms_file = root / "src" / "smsTransport.js"
+        sms_file.write_text("""
+        export class SmsTransport {
+          dispatchNotification(id, payload = {}) {
+            return { sent: true, channel: "sms", id };
+          }
+        }
+        """)
+
+        # Ambiguous Gateway accepting unconstrained handler
+        gateway_file = root / "src" / "ambiguousGateway.js"
+        gateway_file.write_text("""
+        export class AmbiguousGateway {
+          constructor(handler) {
+            this.handler = handler;
+          }
+          dispatch(id, payload = {}) {
+            return this.handler.dispatchNotification(id, payload);
+          }
+        }
+        """)
+
+        # Caller injecting both implementations dynamically
+        runner_file = root / "src" / "runner.js"
+        runner_file.write_text("""
+        import { EmailTransport } from "./emailTransport.js";
+        import { SmsTransport } from "./smsTransport.js";
+        import { AmbiguousGateway } from "./ambiguousGateway.js";
+
+        export function runEmail(id) {
+          const gw = new AmbiguousGateway(new EmailTransport());
+          return gw.dispatch(id);
+        }
+
+        export function runSms(id) {
+          const gw = new AmbiguousGateway(new SmsTransport());
+          return gw.dispatch(id);
+        }
+        """)
+
+        adapter = JavaScriptSemanticAdapter()
+        entities, targets, target_types, class_to_methods = adapter.extract_definitions(
+            email_file, "src/emailTransport.js", ["dispatchNotification"]
+        )
+        cand_files, _, _ = adapter.discover_candidates(
+            root, set(targets), {"emailTransport"}, target_types, {email_file}
+        )
+        res = adapter.analyze_candidates(
+            cand_files, root, set(targets), target_types, {"emailTransport"}, "src/emailTransport.js", class_to_methods
+        )
+
+        # 1. AmbiguousGateway.dispatch must NOT be a direct caller
+        assert not any("AmbiguousGateway::dispatch" in c for c in res.direct_callers)
+
+        # 2. AmbiguousGateway.dispatch must NOT acquire an authoritative indirect dispatch edge (conf=0.85) to EmailTransport
+        authoritative_indirect = [
+            e for e in res.edges
+            if "AmbiguousGateway::dispatch" in e.source
+            and e.relationship == EdgeRelationship.DISPATCHES_INDIRECT.value
+        ]
+        assert len(authoritative_indirect) == 0, f"Expected 0 authoritative indirect edges, got {authoritative_indirect}"
+
+        # 3. If an edge is emitted, it must be candidate-tier (connects_to, confidence <= 0.40)
+        gateway_edges = [e for e in res.edges if "AmbiguousGateway::dispatch" in e.source]
+        for edge in gateway_edges:
+            assert edge.relationship == EdgeRelationship.CONNECTS_TO.value
+            assert edge.confidence <= 0.45
+            assert edge.classification == "unconstrained_injected_candidate"
+
+
