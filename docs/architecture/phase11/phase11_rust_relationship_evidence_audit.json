@@ -382,6 +382,23 @@
         }
       },
       {
+        "source": "symbol:EventBroadcaster::broadcast@src/dispatch/broadcast.rs",
+        "target": "symbol:dispatch_event@src/sinks/kafka.rs",
+        "relationship": "dispatches_indirect",
+        "confidence": 0.85,
+        "tier": "confirmed_transitive",
+        "severity": "high",
+        "evidence": "Polymorphic generic dispatch via <S: MessageSink>",
+        "classification": "indirect_dispatch",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "binding_strength": "receiver_type_resolved",
+          "container_class": "MessageSink",
+          "line_number": 9
+        }
+      },
+      {
         "source": "symbol:OrderDispatcher::send_order_event@src/dispatch/order.rs",
         "target": "symbol:dispatch_event@src/sinks/kafka.rs",
         "relationship": "calls",

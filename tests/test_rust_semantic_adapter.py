@@ -194,12 +194,15 @@ async def test_fresh_independent_rust_semantic_holdout() -> None:
     # 2. Integration test coverage
     assert any("test_kafka_pipeline.rs" in t for t in tests)
 
-    # 3. Dynamic trait object dispatch: RouterService::route_event (Box<dyn MessageSink>)
+    # 3. Dynamic trait object dispatch & Generic trait bound dispatch
     indirect_edges = [
         e for e in edges if e["relationship"] == EdgeRelationship.DISPATCHES_INDIRECT.value
     ]
+    assert len(indirect_edges) == 2
     assert any("router.rs" in e["source"] and "route_event" in e["source"] for e in indirect_edges)
+    assert any("broadcast.rs" in e["source"] and "broadcast" in e["source"] for e in indirect_edges)
     assert not any("router.rs" in c for c in callers)
+    assert not any("broadcast.rs" in c for c in callers)
 
     # 4. Macro candidate: emit_sink_event! segregated with confidence=0.45
     candidates = code["heuristic_candidates"]
@@ -214,4 +217,30 @@ async def test_fresh_independent_rust_semantic_holdout() -> None:
             assert "file_sync.rs" not in e["source"]
             assert "logger.rs" not in e["source"]
             assert "collector.rs" not in e["source"]
+
+
+def test_rust_method_level_generics_ast_parser() -> None:
+    """Verify that method-level generic bounds on impl methods are preserved and merged with impl bounds."""
+    code = """
+    pub trait DataSink {
+        fn write_record(&mut self, rec: &str) -> bool;
+    }
+
+    pub struct RecordPipeline;
+
+    impl RecordPipeline {
+        pub fn ingest<S: DataSink>(sink: &mut S, item: &str) -> bool {
+            sink.write_record(item)
+        }
+    }
+    """
+    tokens = tokenize_rust(code)
+    tree = RustASTParser(tokens).parse_file()
+    assert len(tree["impls"]) == 1
+    imp = tree["impls"][0]
+    assert len(imp["methods"]) == 1
+    method = imp["methods"][0]
+    assert method["name"] == "ingest"
+    assert method["generics"] == {"S": "DataSink"}
+    assert method["params"]["sink"] == "&mut S"
 

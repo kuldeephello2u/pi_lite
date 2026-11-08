@@ -85,6 +85,8 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
 
     # Record classifications
     gt_direct = [r for r in records if r.get("is_direct_invocation")]
+    gt_prod_direct = [r for r in records if r.get("is_direct_invocation") and not r.get("is_test_coverage")]
+    gt_test_coverage = [r for r in records if r.get("is_test_coverage")]
     gt_indirect = [r for r in records if r.get("is_indirect_dispatch")]
     gt_verified_broad = [r for r in records if r.get("is_verified_broad_impact")]
     gt_candidate_broad = [r for r in records if r.get("is_candidate_broad_impact")]
@@ -93,8 +95,12 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
 
     # Accumulators
     tp_direct: Set[int] = set()
+    tp_prod_direct: Set[int] = set()
+    tp_test_coverage: Set[int] = set()
     fp_direct: Set[str] = set()
     fn_direct: Set[int] = set()
+    fn_prod_direct: Set[int] = set()
+    fn_test_coverage: Set[int] = set()
 
     tp_indirect: Set[int] = set()
     fn_indirect: Set[int] = set()
@@ -183,8 +189,16 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
 
                 if matched:
                     tp_direct.add(rec_id)
+                    if not rec.get("is_test_coverage"):
+                        tp_prod_direct.add(rec_id)
+                    else:
+                        tp_test_coverage.add(rec_id)
                 else:
                     fn_direct.add(rec_id)
+                    if not rec.get("is_test_coverage"):
+                        fn_prod_direct.add(rec_id)
+                    else:
+                        fn_test_coverage.add(rec_id)
 
             # Indirect Dispatch Verification
             if rec.get("is_indirect_dispatch"):
@@ -228,6 +242,14 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
     num_tp_direct = len(tp_direct)
     num_fp_direct = len(fp_direct)
     direct_recall = (num_tp_direct / num_gt_direct) if num_gt_direct > 0 else 0.0
+
+    num_gt_prod_direct = len(gt_prod_direct)
+    num_tp_prod_direct = len(tp_prod_direct)
+    prod_direct_recall = (num_tp_prod_direct / num_gt_prod_direct) if num_gt_prod_direct > 0 else 0.0
+
+    num_gt_test_coverage = len(gt_test_coverage)
+    num_tp_test_coverage = len(tp_test_coverage)
+    test_coverage_recall = (num_tp_test_coverage / num_gt_test_coverage) if num_gt_test_coverage > 0 else 0.0
 
     # Requirement A: If no predictions were made (TP+FP=0), precision is mathematically undefined (None / null)
     if (num_tp_direct + num_fp_direct) == 0:
@@ -278,6 +300,9 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
             "total_predictions": total_predictions,
         },
         "metrics": {
+            "production_direct_call_recall": round(prod_direct_recall, 4),
+            "test_coverage_recall": round(test_coverage_recall, 4),
+            "combined_direct_invocation_recall": round(direct_recall, 4),
             "direct_invocation_recall": round(direct_recall, 4),
             "direct_caller_precision": direct_precision,  # null if TP+FP=0
             "indirect_dispatch_recall": round(indirect_recall, 4),
@@ -293,6 +318,12 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
             "tp_direct": num_tp_direct,
             "fp_direct": num_fp_direct,
             "fn_direct": len(fn_direct),
+            "gt_production_direct": num_gt_prod_direct,
+            "tp_production_direct": num_tp_prod_direct,
+            "fn_production_direct": len(fn_prod_direct),
+            "gt_test_coverage": num_gt_test_coverage,
+            "tp_test_coverage": num_tp_test_coverage,
+            "fn_test_coverage": len(fn_test_coverage),
             "gt_indirect": num_gt_indirect,
             "tp_indirect": num_tp_indirect,
             "gt_verified_broad": num_gt_verified_broad,

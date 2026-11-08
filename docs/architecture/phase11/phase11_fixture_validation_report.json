@@ -1,6 +1,6 @@
 {
   "milestone": "Phase 11A.2 \u2014 Multi-Language Fixture Toolchain Validation",
-  "timestamp": "2026-11-08T08:38:59Z",
+  "timestamp": "2026-11-08T09:30:57Z",
   "summary": {
     "total_fixtures": 11,
     "validated_passed": 8,
@@ -14,7 +14,7 @@
       "command": "python3 -m py_compile /home/kuldeep/Desktop/code/pi_lite/tests/fixtures/phase11/python/src/order_service.py ...",
       "exit_code": 0,
       "error": null,
-      "duration_ms": 58.85
+      "duration_ms": 44.59
     },
     "rust": {
       "status": "VALIDATED_PASSED",
@@ -22,7 +22,7 @@
       "command": "cargo check && cargo test",
       "exit_code": 0,
       "error": null,
-      "duration_ms": 486.81
+      "duration_ms": 375.55
     },
     "go": {
       "status": "VALIDATED_PASSED",
@@ -30,7 +30,7 @@
       "command": "go test ./...",
       "exit_code": 0,
       "error": null,
-      "duration_ms": 94.54
+      "duration_ms": 76.59
     },
     "javascript": {
       "status": "VALIDATED_PASSED",
@@ -38,7 +38,7 @@
       "command": "node --test ...",
       "exit_code": 0,
       "error": null,
-      "duration_ms": 127.16
+      "duration_ms": 128.09
     },
     "typescript": {
       "status": "VALIDATED_PASSED",
@@ -46,7 +46,7 @@
       "command": "tsc --noEmit -p tsconfig.json",
       "exit_code": 0,
       "error": null,
-      "duration_ms": 554.14
+      "duration_ms": 614.46
     },
     "java": {
       "status": "VALIDATED_PASSED",
@@ -54,13 +54,13 @@
       "command": "javac -d <tmp> src/**/*.java",
       "exit_code": 0,
       "error": null,
-      "duration_ms": 842.05
+      "duration_ms": 751.66
     },
     "php": {
       "status": "NOT_VALIDATED",
       "reason": "TOOLCHAIN_MISSING: php",
       "toolchain": "php",
-      "duration_ms": 0.13
+      "duration_ms": 0.08
     },
     "dart_flutter": {
       "status": "VALIDATED_PASSED",
@@ -68,19 +68,19 @@
       "command": "dart analyze lib/",
       "exit_code": 0,
       "error": null,
-      "duration_ms": 832.8
+      "duration_ms": 696.71
     },
     "kotlin": {
       "status": "NOT_VALIDATED",
       "reason": "TOOLCHAIN_MISSING: kotlinc",
       "toolchain": "kotlinc",
-      "duration_ms": 0.1
+      "duration_ms": 0.09
     },
     "csharp": {
       "status": "NOT_VALIDATED",
       "reason": "TOOLCHAIN_MISSING: dotnet",
       "toolchain": "dotnet",
-      "duration_ms": 0.07
+      "duration_ms": 0.06
     },
     "cpp": {
       "status": "VALIDATED_PASSED",
@@ -88,7 +88,7 @@
       "command": "/usr/bin/g++ -std=c++17 -Iinclude src/*.cpp tests/*.cpp",
       "exit_code": 0,
       "error": null,
-      "duration_ms": 1289.21
+      "duration_ms": 1414.53
     }
   }
 }

@@ -808,9 +808,12 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
 
             for imp in tree["impls"]:
                 s_name = imp["struct_name"]
+                t_name = imp["trait_name"]
                 m_names = {m["name"] for m in imp["methods"]}
                 class_to_methods.setdefault(s_name, set()).update(m_names)
                 target_types.add(s_name)
+                if t_name:
+                    target_types.add(t_name)
                 for m in imp["methods"]:
                     if not candidate_targets or m["name"] in candidate_targets:
                         if m["name"] not in candidate_targets:
@@ -977,13 +980,19 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
         result = AdapterAnalysisResult()
         seen_caller_ids: set[str] = set()
 
-        # Step 1: Pre-index structs, traits, and impl relationships across candidate files
+        # Step 1: Pre-index structs, traits, and impl relationships across candidate files and target file
         file_trees: dict[Path, dict[str, Any]] = {}
         struct_fields: dict[str, dict[str, str]] = {}
         trait_impls: dict[str, set[str]] = {}  # trait_name -> set(struct_names)
         known_types: set[str] = set(target_types)
 
-        for cf in sorted(candidate_files):
+        files_to_preindex = set(candidate_files)
+        if target_rel_file:
+            tf = root / target_rel_file
+            if tf.is_file():
+                files_to_preindex.add(tf)
+
+        for cf in sorted(files_to_preindex):
             try:
                 text = cf.read_text(encoding="utf-8", errors="ignore")
                 tokens = tokenize_rust(text)
@@ -1046,7 +1055,8 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
             callable_items: list[tuple[dict[str, Any], Optional[str], Optional[str], dict[str, str]]] = []
             for imp in tree["impls"]:
                 for m in imp["methods"]:
-                    callable_items.append((m, imp["struct_name"], imp["trait_name"], imp.get("generic_bounds", {})))
+                    m_generics = {**imp.get("generic_bounds", {}), **m.get("generics", {})}
+                    callable_items.append((m, imp["struct_name"], imp["trait_name"], m_generics))
             for fn in tree["functions"]:
                 callable_items.append((fn, None, None, fn.get("generics", {})))
 
@@ -1442,6 +1452,7 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                             # 3. Generic Trait Bound Dispatch
                             elif clean_type in generics and (
                                 generics[clean_type] in target_types
+                                or any(generics[clean_type].endswith(f"::{tt}") for tt in target_types)
                                 or (generics[clean_type] in trait_impls and any(tt in trait_impls[generics[clean_type]] for tt in target_types))
                             ):
                                 bound_trait = generics[clean_type]
