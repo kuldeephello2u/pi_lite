@@ -394,3 +394,290 @@ def test_parse_error_resilience():
         # Must not raise exception, produces valid result
         assert isinstance(res.direct_callers, list)
 
+
+def test_conditional_constructor_parameter_default():
+    """Verify constructor default parameter (transport = new OrderService()) is classified as conditional candidate, never direct."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        (root / "src").mkdir()
+
+        target_file = root / "src" / "orderService.js"
+        target_file.write_text("""
+        export class OrderService {
+          processOrder(id) { return true; }
+        }
+        """)
+
+        gateway_file = root / "src" / "gateway.js"
+        gateway_file.write_text("""
+        import { OrderService } from "./orderService.js";
+        export class OrderGateway {
+          constructor(service = new OrderService()) {
+            this.service = service;
+          }
+          dispatch(id) {
+            return this.service.processOrder(id);
+          }
+        }
+        """)
+
+        adapter = JavaScriptSemanticAdapter()
+        entities, targets, target_types, class_to_methods = adapter.extract_definitions(
+            target_file, "src/orderService.js", ["processOrder"]
+        )
+        cand_files, _, _ = adapter.discover_candidates(
+            root, set(targets), {"orderService"}, target_types, {target_file}
+        )
+        res = adapter.analyze_candidates(
+            cand_files, root, set(targets), target_types, {"orderService"}, "src/orderService.js", class_to_methods
+        )
+
+        # Must NOT be in direct_callers
+        assert not any("dispatch" in c for c in res.direct_callers)
+
+        # Must have conditional candidate edge with connects_to and confidence <= 0.70
+        cond_edges = [e for e in res.edges if e.classification == "conditional_target_candidate"]
+        assert len(cond_edges) == 1
+        assert cond_edges[0].relationship == EdgeRelationship.CONNECTS_TO.value
+        assert cond_edges[0].confidence == 0.50
+        assert "constructor parameter default" in cond_edges[0].evidence
+
+
+def test_conditional_fallback_logical_or_and_nullish():
+    """Verify fallback defaults (opt || new Target(), opt ?? new Target()) are conditional candidates, never direct."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        (root / "src").mkdir()
+
+        target_file = root / "src" / "orderService.js"
+        target_file.write_text("""
+        export class OrderService {
+          processOrder(id) { return true; }
+        }
+        """)
+
+        fallback_file = root / "src" / "fallbacks.js"
+        fallback_file.write_text("""
+        import { OrderService } from "./orderService.js";
+
+        export class LogicalOrGateway {
+          constructor(optService = null) {
+            this.service = optService || new OrderService();
+          }
+          dispatchOr(id) {
+            return this.service.processOrder(id);
+          }
+        }
+
+        export class NullishGateway {
+          constructor(optService = null) {
+            this.service = optService ?? new OrderService();
+          }
+          dispatchNullish(id) {
+            return this.service.processOrder(id);
+          }
+        }
+        """)
+
+        adapter = JavaScriptSemanticAdapter()
+        entities, targets, target_types, class_to_methods = adapter.extract_definitions(
+            target_file, "src/orderService.js", ["processOrder"]
+        )
+        cand_files, _, _ = adapter.discover_candidates(
+            root, set(targets), {"orderService"}, target_types, {target_file}
+        )
+        res = adapter.analyze_candidates(
+            cand_files, root, set(targets), target_types, {"orderService"}, "src/orderService.js", class_to_methods
+        )
+
+        # Neither must be in direct_callers
+        assert not any("dispatchOr" in c for c in res.direct_callers)
+        assert not any("dispatchNullish" in c for c in res.direct_callers)
+
+        # Both must produce conditional candidate edges
+        cond_edges = [e for e in res.edges if e.classification == "conditional_target_candidate"]
+        assert len(cond_edges) == 2
+        for edge in cond_edges:
+            assert edge.relationship == EdgeRelationship.CONNECTS_TO.value
+            assert edge.confidence == 0.50
+
+
+def test_unconditional_concrete_binding_confirmed():
+    """Verify this.x = new Target() with no conflicting writes produces confirmed direct call."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        (root / "src").mkdir()
+
+        target_file = root / "src" / "orderService.js"
+        target_file.write_text("""
+        export class OrderService {
+          processOrder(id) { return true; }
+        }
+        """)
+
+        client_file = root / "src" / "client.js"
+        client_file.write_text("""
+        import { OrderService } from "./orderService.js";
+
+        export class DirectClient {
+          constructor() {
+            this.service = new OrderService();
+          }
+          process(id) {
+            return this.service.processOrder(id);
+          }
+        }
+        """)
+
+        adapter = JavaScriptSemanticAdapter()
+        entities, targets, target_types, class_to_methods = adapter.extract_definitions(
+            target_file, "src/orderService.js", ["processOrder"]
+        )
+        cand_files, _, _ = adapter.discover_candidates(
+            root, set(targets), {"orderService"}, target_types, {target_file}
+        )
+        res = adapter.analyze_candidates(
+            cand_files, root, set(targets), target_types, {"orderService"}, "src/orderService.js", class_to_methods
+        )
+
+        # Must be in direct_callers
+        assert any("DirectClient::process" in c for c in res.direct_callers)
+        direct_edges = [e for e in res.edges if e.classification == "direct_call"]
+        assert len(direct_edges) == 1
+        assert direct_edges[0].relationship == EdgeRelationship.CALLS.value
+        assert direct_edges[0].confidence == 1.0
+
+
+def test_mutable_reassignment_outside_constructor():
+    """Verify class method reassigning this.x = ... outside constructor invalidates direct call."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        (root / "src").mkdir()
+
+        target_file = root / "src" / "orderService.js"
+        target_file.write_text("""
+        export class OrderService {
+          processOrder(id) { return true; }
+        }
+        """)
+
+        mutable_file = root / "src" / "mutable.js"
+        mutable_file.write_text("""
+        import { OrderService } from "./orderService.js";
+
+        export class MutableClient {
+          constructor() {
+            this.service = new OrderService();
+          }
+          setService(newService) {
+            this.service = newService;
+          }
+          run(id) {
+            return this.service.processOrder(id);
+          }
+        }
+        """)
+
+        adapter = JavaScriptSemanticAdapter()
+        entities, targets, target_types, class_to_methods = adapter.extract_definitions(
+            target_file, "src/orderService.js", ["processOrder"]
+        )
+        cand_files, _, _ = adapter.discover_candidates(
+            root, set(targets), {"orderService"}, target_types, {target_file}
+        )
+        res = adapter.analyze_candidates(
+            cand_files, root, set(targets), target_types, {"orderService"}, "src/orderService.js", class_to_methods
+        )
+
+        # Must NOT be in direct_callers because setService mutates this.service
+        assert not any("MutableClient::run" in c for c in res.direct_callers)
+        cond_edges = [e for e in res.edges if e.classification == "conditional_target_candidate"]
+        assert len(cond_edges) == 1
+        assert "mutating reassignment outside constructor" in cond_edges[0].evidence
+
+
+def test_unconstrained_parameters_in_function_and_method():
+    """Verify unconstrained function/method parameters remain unresolved with zero authoritative edges."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        (root / "src").mkdir()
+
+        target_file = root / "src" / "orderService.js"
+        target_file.write_text("""
+        export class OrderService {
+          processOrder(id) { return true; }
+        }
+        """)
+
+        unbound_file = root / "src" / "unbound.js"
+        unbound_file.write_text("""
+        // Standalone function with unconstrained parameter
+        export function broadcastOrder(handler, orderId) {
+          return handler.processOrder(orderId);
+        }
+
+        // Class method with unconstrained parameter
+        export class Runner {
+          execute(handler, orderId) {
+            return handler.processOrder(orderId);
+          }
+        }
+        """)
+
+        adapter = JavaScriptSemanticAdapter()
+        entities, targets, target_types, class_to_methods = adapter.extract_definitions(
+            target_file, "src/orderService.js", ["processOrder"]
+        )
+        cand_files, _, _ = adapter.discover_candidates(
+            root, set(targets), {"orderService"}, target_types, {target_file}
+        )
+        res = adapter.analyze_candidates(
+            cand_files, root, set(targets), target_types, {"orderService"}, "src/orderService.js", class_to_methods
+        )
+
+        # ZERO direct callers, ZERO edges to target
+        assert len(res.direct_callers) == 0
+        assert len(res.edges) == 0
+
+
+def test_method_parameter_default_is_conditional():
+    """Verify method parameter default (e.g. run(svc = new OrderService())) is conditional candidate."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        (root / "src").mkdir()
+
+        target_file = root / "src" / "orderService.js"
+        target_file.write_text("""
+        export class OrderService {
+          processOrder(id) { return true; }
+        }
+        """)
+
+        param_file = root / "src" / "paramMethod.js"
+        param_file.write_text("""
+        import { OrderService } from "./orderService.js";
+
+        export class DefaultParamRunner {
+          run(svc = new OrderService()) {
+            return svc.processOrder("X1");
+          }
+        }
+        """)
+
+        adapter = JavaScriptSemanticAdapter()
+        entities, targets, target_types, class_to_methods = adapter.extract_definitions(
+            target_file, "src/orderService.js", ["processOrder"]
+        )
+        cand_files, _, _ = adapter.discover_candidates(
+            root, set(targets), {"orderService"}, target_types, {target_file}
+        )
+        res = adapter.analyze_candidates(
+            cand_files, root, set(targets), target_types, {"orderService"}, "src/orderService.js", class_to_methods
+        )
+
+        # Must NOT be in direct_callers
+        assert not any("DefaultParamRunner::run" in c for c in res.direct_callers)
+        cond_edges = [e for e in res.edges if e.classification == "conditional_target_candidate"]
+        assert len(cond_edges) == 1
+        assert cond_edges[0].relationship == EdgeRelationship.CONNECTS_TO.value
+

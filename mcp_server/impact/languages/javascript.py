@@ -761,33 +761,64 @@ class JavaScriptASTParser:
                                 break
                         body_tokens.append(b_tok)
 
-                # If constructor: parse field assignments on `this`
-                if method_name == "constructor":
-                    self._extract_constructor_assignments(
-                        body_tokens, class_info["constructor_assignments"], params, param_defaults
-                    )
-
                 class_info["methods"][method_name] = {
                     "name": method_name,
                     "is_static": is_static,
                     "is_async": is_async,
                     "params": params,
+                    "param_defaults": param_defaults,
                     "line": method_line,
                     "body_tokens": body_tokens,
                 }
-
-                # Scan method body for callsites
-                self._extract_callsites_from_tokens(
-                    body_tokens,
-                    result["callsites"],
-                    enclosing_container=class_name,
-                    enclosing_method=method_name,
-                    constructor_fields=class_info["constructor_assignments"],
-                    params=params,
-                )
                 continue
 
             self.consume()
+
+        # Step 1: If constructor is present, parse field assignments on `this`
+        if "constructor" in class_info["methods"]:
+            ctor = class_info["methods"]["constructor"]
+            self._extract_constructor_assignments(
+                ctor["body_tokens"],
+                class_info["constructor_assignments"],
+                ctor["params"],
+                ctor.get("param_defaults", {}),
+            )
+
+        # Step 2: Check for mutating reassignments in any method outside constructor
+        c_assigns = class_info["constructor_assignments"]
+        for m_name, m_data in class_info["methods"].items():
+            if m_name == "constructor":
+                continue
+            m_tokens = m_data.get("body_tokens", [])
+            m_len = len(m_tokens)
+            for idx in range(m_len):
+                m_tok = m_tokens[idx]
+                if (
+                    m_tok.kind == "KW"
+                    and m_tok.val == "this"
+                    and idx + 3 < m_len
+                    and m_tokens[idx + 1].kind == "SYM"
+                    and m_tokens[idx + 1].val == "."
+                    and m_tokens[idx + 2].kind == "IDENT"
+                    and m_tokens[idx + 3].kind == "SYM"
+                    and m_tokens[idx + 3].val == "="
+                ):
+                    reassigned_field = m_tokens[idx + 2].val
+                    if reassigned_field in c_assigns:
+                        c_assigns[reassigned_field]["has_mutating_reassignment"] = True
+                        c_assigns[reassigned_field]["is_conditional"] = True
+
+        # Step 3: Scan all method bodies for callsites
+        for m_name, m_data in class_info["methods"].items():
+            self._extract_callsites_from_tokens(
+                m_data["body_tokens"],
+                result["callsites"],
+                enclosing_container=class_name,
+                enclosing_method=m_name,
+                constructor_fields=class_info["constructor_assignments"],
+                params=m_data["params"],
+                param_defaults=m_data.get("param_defaults"),
+            )
 
         result["classes"][class_name] = class_info
 
@@ -814,15 +845,31 @@ class JavaScriptASTParser:
                 and tokens[i + 3].val == "="
             ):
                 field_name = tokens[i + 2].val
-                # Scan rhs of assignment until ';' or line boundary
-                rhs_tokens = tokens[i + 4 : min(i + 20, m)]
-                instantiated_type = None
-                assigned_param = None
+                # Collect RHS tokens until semicolon or end of statement
+                rhs_tokens: List[JSToken] = []
+                depth = 0
+                for j in range(i + 4, min(i + 40, m)):
+                    r_tok = tokens[j]
+                    if r_tok.kind == "SYM" and r_tok.val in ("(", "[", "{"):
+                        depth += 1
+                    elif r_tok.kind == "SYM" and r_tok.val in (")", "]", "}"):
+                        depth -= 1
+                        if depth < 0:
+                            break
+                    elif depth == 0 and r_tok.kind == "SYM" and r_tok.val in (";", ","):
+                        break
+                    elif depth == 0 and r_tok.kind == "KW" and r_tok.val in ("this", "return", "if", "const", "let", "var"):
+                        break
+                    rhs_tokens.append(r_tok)
+
+                instantiated_type: Optional[str] = None
+                assigned_param: Optional[str] = None
+                is_fallback = False
 
                 for k, r_tok in enumerate(rhs_tokens):
-                    if r_tok.kind == "SYM" and r_tok.val == ";":
-                        break
-                    if (
+                    if r_tok.kind == "SYM" and r_tok.val in ("||", "??", "?"):
+                        is_fallback = True
+                    elif (
                         r_tok.kind == "KW"
                         and r_tok.val == "new"
                         and k + 1 < len(rhs_tokens)
@@ -832,15 +879,25 @@ class JavaScriptASTParser:
                     elif r_tok.kind == "IDENT" and r_tok.val in params:
                         assigned_param = r_tok.val
 
-                # If assigned to a parameter with default `new Target()`
+                is_parameter_default = False
                 if not instantiated_type and assigned_param and assigned_param in param_defaults:
                     instantiated_type = param_defaults[assigned_param]
+                    is_parameter_default = True
 
-                is_unconstrained = bool(assigned_param and not instantiated_type)
+                is_conditional = is_fallback or is_parameter_default or (assigned_param is not None and instantiated_type is not None)
+                is_unconstrained = bool(assigned_param and not instantiated_type and not is_fallback)
+
+                # Check if this field was already assigned earlier in the constructor
+                has_mutating_reassignment = field_name in assignments
+
                 assignments[field_name] = {
                     "type": instantiated_type,
                     "assigned_param": assigned_param,
+                    "is_conditional": is_conditional or has_mutating_reassignment,
+                    "is_fallback": is_fallback,
+                    "is_parameter_default": is_parameter_default,
                     "is_unconstrained": is_unconstrained,
+                    "has_mutating_reassignment": has_mutating_reassignment,
                     "line": tok.line,
                 }
 
@@ -855,7 +912,7 @@ class JavaScriptASTParser:
         if self.match("IDENT"):
             fn_name = self.consume().val
 
-        params, _ = self._parse_param_list()
+        params, param_defaults = self._parse_param_list()
 
         body_tokens: List[JSToken] = []
         if self.match("SYM", "{"):
@@ -874,6 +931,7 @@ class JavaScriptASTParser:
         result["functions"].append({
             "name": fn_name,
             "params": params,
+            "param_defaults": param_defaults,
             "line": fn_tok.line,
             "is_exported": is_exported,
             "is_default": is_default,
@@ -886,6 +944,7 @@ class JavaScriptASTParser:
             enclosing_container=None,
             enclosing_method=fn_name,
             params=params,
+            param_defaults=param_defaults,
         )
 
     def _parse_var_declaration(self, result: Dict[str, Any], is_exported: bool = False) -> None:
@@ -985,7 +1044,7 @@ class JavaScriptASTParser:
                 self.consume()
             self.consume()  # 'function'
 
-        params, _ = self._parse_param_list()
+        params, param_defaults = self._parse_param_list()
 
         if self.match("SYM", "=>"):
             self.consume()
@@ -1008,6 +1067,7 @@ class JavaScriptASTParser:
             "class_name": class_name,
             "method_name": method_name,
             "params": params,
+            "param_defaults": param_defaults,
             "line": method_line,
             "body_tokens": body_tokens,
         }
@@ -1020,6 +1080,7 @@ class JavaScriptASTParser:
                 "is_static": False,
                 "is_async": False,
                 "params": params,
+                "param_defaults": param_defaults,
                 "line": method_line,
                 "body_tokens": body_tokens,
             }
@@ -1030,6 +1091,7 @@ class JavaScriptASTParser:
             enclosing_container=class_name,
             enclosing_method=method_name,
             params=params,
+            param_defaults=param_defaults,
         )
 
     def _parse_cjs_export(self, result: Dict[str, Any]) -> None:
@@ -1137,6 +1199,7 @@ class JavaScriptASTParser:
         enclosing_method: Optional[str] = None,
         constructor_fields: Optional[Dict[str, Any]] = None,
         params: Optional[List[str]] = None,
+        param_defaults: Optional[Dict[str, str]] = None,
         is_test: bool = False,
     ) -> None:
         """Scan a sequence of tokens to extract method calls, bracket dispatches, and new instantiations."""
@@ -1144,6 +1207,7 @@ class JavaScriptASTParser:
         local_var_types: Dict[str, str] = {}
         constructor_fields = constructor_fields or {}
         params = params or []
+        param_defaults = param_defaults or {}
 
         i = 0
         while i < m:
@@ -1218,10 +1282,19 @@ class JavaScriptASTParser:
                             break
 
                 receiver_str = "".join(receiver_parts)
+                is_param_default = False
+                param_default_type = None
+                if not receiver_bound_type and receiver_str in param_defaults:
+                    receiver_bound_type = param_defaults[receiver_str]
+                    is_param_default = True
+                    param_default_type = param_defaults[receiver_str]
+
                 callsites_out.append({
                     "callee": f"{receiver_str}.{method_name}",
                     "receiver": receiver_str,
                     "receiver_bound_type": receiver_bound_type,
+                    "is_param_default": is_param_default,
+                    "param_default_type": param_default_type,
                     "method": method_name,
                     "is_computed": False,
                     "is_literal_property": False,
@@ -1843,6 +1916,8 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
 
                     # Determine receiver binding strength
                     receiver_bound_type = None
+                    is_conditional_target = False
+                    conditional_reason = None
                     is_unconstrained_param = False
 
                     # Check receiver parts (e.g. this.orderService or service)
@@ -1862,7 +1937,15 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
                         bound_raw = tree["top_level_vars"][clean_rec].get("instantiated_type")
                         receiver_bound_type = imported_type_bindings.get(bound_raw, bound_raw)
 
-                    # 2. Constructor property assignments (e.g. this.orderService = ... || new OrderService())
+                    # 2. Method parameter default (e.g. function foo(svc = new OrderService()))
+                    if cs.get("is_param_default"):
+                        p_def_raw = cs.get("param_default_type") or cs.get("receiver_bound_type")
+                        if p_def_raw:
+                            receiver_bound_type = imported_type_bindings.get(p_def_raw, p_def_raw)
+                        is_conditional_target = True
+                        conditional_reason = "parameter default"
+
+                    # 3. Constructor property assignments (e.g. this.orderService = ... || new OrderService())
                     if not receiver_bound_type and enclosing_container and enclosing_container in tree["classes"]:
                         c_assigns = tree["classes"][enclosing_container].get("constructor_assignments", {})
                         if clean_rec.startswith("this."):
@@ -1872,18 +1955,28 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
                                 raw_t = field_info.get("type")
                                 if raw_t:
                                     receiver_bound_type = imported_type_bindings.get(raw_t, raw_t)
+                                    if field_info.get("is_conditional") or field_info.get("has_mutating_reassignment"):
+                                        is_conditional_target = True
+                                        if field_info.get("has_mutating_reassignment"):
+                                            conditional_reason = "mutating reassignment outside constructor"
+                                        elif field_info.get("is_fallback"):
+                                            conditional_reason = "conditional fallback (|| / ??)"
+                                        elif field_info.get("is_parameter_default"):
+                                            conditional_reason = "constructor parameter default"
+                                        else:
+                                            conditional_reason = "conditional assignment"
                                 elif field_info.get("is_unconstrained"):
                                     is_unconstrained_param = True
 
-                    # 3. Super call (super.processOrder)
+                    # 4. Super call (super.processOrder)
                     if clean_rec == "super" and enclosing_container in inherited_classes:
                         receiver_bound_type = primary_target_type
 
-                    # 4. Direct Class reference (OrderService.processOrder)
+                    # 5. Direct Class reference (OrderService.processOrder)
                     if clean_rec in target_types or imported_type_bindings.get(clean_rec) in target_types:
                         receiver_bound_type = primary_target_type
 
-                    # 5. Fallback in test files: inline instantiation `new OrderService().processOrder()`
+                    # 6. Fallback in test files: inline instantiation `new OrderService().processOrder()`
                     if not receiver_bound_type and cs_is_test and (
                         "OrderService" in clean_rec or "InventoryService" in clean_rec or any(t in clean_rec for t in target_types)
                     ):
@@ -1896,8 +1989,8 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
                         or is_target_subtype(receiver_bound_type)
                     )
 
-                    # Sub-case C1: Verified Direct Call / Test Coverage
-                    if is_direct_target:
+                    # Sub-case C1a: Verified Concrete Direct Call / Test Coverage
+                    if is_direct_target and not is_conditional_target:
                         if caller_id not in seen_caller_ids:
                             seen_caller_ids.add(caller_id)
                             if cs_is_test:
@@ -1944,13 +2037,52 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
                                 )
                             )
 
-                    # Sub-case C2: Indirect Polymorphic Dispatch (e.g. this.orderHandler.processOrder)
-                    elif is_unconstrained_param or (
-                        receiver.startswith("this.") and not is_direct_target
-                    ) or (
-                        # Parameter passed to function/method without concrete constructor proof
-                        enclosing_container and clean_rec in tree["classes"].get(enclosing_container, {}).get("methods", {}).get(enclosing_method, {}).get("params", [])
-                    ):
+                    # Sub-case C1b: Conditional Target Candidate (Defaults, Fallbacks, Reassignments)
+                    elif is_direct_target and is_conditional_target:
+                        if caller_id not in seen_caller_ids:
+                            seen_caller_ids.add(caller_id)
+                            cond_evidence = f"Conditional candidate call on receiver {receiver} ({conditional_reason}) bound to {primary_target_type}"
+                            result.edges.append(
+                                UnifiedImpactEdge(
+                                    source=caller_id,
+                                    target=target_endpoint,
+                                    relationship=EdgeRelationship.CONNECTS_TO.value,
+                                    confidence=0.50,
+                                    tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                    severity=ImpactSeverity.LOW.value,
+                                    evidence=cond_evidence,
+                                    classification="conditional_target_candidate",
+                                    hop_distance=1,
+                                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                    attributes={
+                                        "container_class": primary_target_type,
+                                        "receiver": receiver,
+                                        "conditional_reason": conditional_reason,
+                                        "line_number": cs_line,
+                                    },
+                                )
+                            )
+                            result.entities.append(
+                                ImpactedEntity(
+                                    id=caller_id,
+                                    entity_type="symbol",
+                                    name=caller_label,
+                                    path=cf_rel,
+                                    confidence=0.50,
+                                    tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                    severity=ImpactSeverity.LOW.value,
+                                    reason=f"Conditional target candidate call to {primary_target_type}.{method_name}",
+                                    evidence=cond_evidence,
+                                    classification="conditional_target_candidate",
+                                    direct_or_transitive="transitive",
+                                    hop_distance=1,
+                                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                    metadata={"target_symbol": method_name, "receiver": receiver, "line": cs_line},
+                                )
+                            )
+
+                    # Sub-case C2: Indirect Polymorphic Dispatch via constructor-injected handler property
+                    elif is_unconstrained_param:
                         if caller_id not in seen_caller_ids:
                             seen_caller_ids.add(caller_id)
                             result.edges.append(
@@ -1958,7 +2090,7 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
                                     source=caller_id,
                                     target=target_endpoint,
                                     confidence=0.85,
-                                    evidence=f"Polymorphic indirect dispatch via handler parameter '{receiver}.{method_name}'",
+                                    evidence=f"Polymorphic indirect dispatch via injected handler property '{receiver}.{method_name}'",
                                     container_class=primary_target_type,
                                     line_number=cs_line,
                                     binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
@@ -1975,7 +2107,7 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
                                     tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
                                     severity=ImpactSeverity.MEDIUM.value,
                                     reason=f"Polymorphic indirect dispatch to {primary_target_type}.{method_name}",
-                                    evidence=f"Unconstrained handler receiver {receiver}",
+                                    evidence=f"Injected handler receiver {receiver}",
                                     classification="polymorphic_dispatcher",
                                     direct_or_transitive="transitive",
                                     hop_distance=2,

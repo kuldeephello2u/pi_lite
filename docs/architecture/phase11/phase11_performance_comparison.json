@@ -1,15 +1,15 @@
 {
-  "timestamp": "2026-11-08T13:39:21Z",
+  "timestamp": "2026-11-08T14:11:23Z",
   "baseline_commit": "d8496e6",
   "feature_branch": "feat/phase11c3-javascript-semantic-adapter",
-  "total_wall_clock_seconds": 2.54,
+  "total_wall_clock_seconds": 2.74,
   "ru_maxrss_semantics": "ru_maxrss represents process high-water mark; isolated fresh subprocesses measure independent peak RSS per workload.",
   "baseline": {
     "javascript_order_service": {
-      "cold_latency_ms": 13.25,
-      "warm_p50_ms": 10.23,
-      "warm_p95_ms": 11.27,
-      "peak_rss_kb": 25812,
+      "cold_latency_ms": 13.55,
+      "warm_p50_ms": 10.7,
+      "warm_p95_ms": 12.05,
+      "peak_rss_kb": 30128,
       "files_scanned": 0,
       "direct_callers": 0,
       "tests_affected": 0,
@@ -19,10 +19,10 @@
       "name": "JavaScript (orderService.js::processOrder)"
     },
     "go_order_service": {
-      "cold_latency_ms": 5.97,
-      "warm_p50_ms": 4.81,
-      "warm_p95_ms": 5.24,
-      "peak_rss_kb": 25792,
+      "cold_latency_ms": 5.62,
+      "warm_p50_ms": 5.28,
+      "warm_p95_ms": 7.08,
+      "peak_rss_kb": 25928,
       "files_scanned": 0,
       "direct_callers": 0,
       "tests_affected": 0,
@@ -32,10 +32,10 @@
       "name": "Go (service.go::ProcessOrder)"
     },
     "rust_order_service": {
-      "cold_latency_ms": 4.56,
-      "warm_p50_ms": 3.27,
-      "warm_p95_ms": 3.75,
-      "peak_rss_kb": 25880,
+      "cold_latency_ms": 4.88,
+      "warm_p50_ms": 3.85,
+      "warm_p95_ms": 4.15,
+      "peak_rss_kb": 26016,
       "files_scanned": 0,
       "direct_callers": 2,
       "tests_affected": 1,
@@ -45,10 +45,10 @@
       "name": "Rust (order_service.rs::process_order)"
     },
     "python_q1_repo": {
-      "cold_latency_ms": 14.08,
-      "warm_p50_ms": 11.01,
-      "warm_p95_ms": 12.17,
-      "peak_rss_kb": 25728,
+      "cold_latency_ms": 13.81,
+      "warm_p50_ms": 11.25,
+      "warm_p95_ms": 12.53,
+      "peak_rss_kb": 25708,
       "files_scanned": 0,
       "direct_callers": 0,
       "tests_affected": 0,
@@ -58,10 +58,10 @@
       "name": "Python Q1 (repository.py::save)"
     },
     "python_q2_polyglot": {
-      "cold_latency_ms": 1.58,
-      "warm_p50_ms": 0.56,
-      "warm_p95_ms": 0.64,
-      "peak_rss_kb": 25696,
+      "cold_latency_ms": 1.65,
+      "warm_p50_ms": 0.54,
+      "warm_p95_ms": 1.28,
+      "peak_rss_kb": 25760,
       "files_scanned": 0,
       "direct_callers": 0,
       "tests_affected": 0,
@@ -71,10 +71,10 @@
       "name": "Python Q2 (billing_service/main.py)"
     },
     "python_q3_microservices": {
-      "cold_latency_ms": 1.33,
-      "warm_p50_ms": 0.56,
-      "warm_p95_ms": 0.72,
-      "peak_rss_kb": 25724,
+      "cold_latency_ms": 1.51,
+      "warm_p50_ms": 0.54,
+      "warm_p95_ms": 0.69,
+      "peak_rss_kb": 25712,
       "files_scanned": 0,
       "direct_callers": 0,
       "tests_affected": 0,
@@ -86,10 +86,10 @@
   },
   "feature": {
     "javascript_order_service": {
-      "cold_latency_ms": 6.69,
-      "warm_p50_ms": 5.69,
-      "warm_p95_ms": 6.23,
-      "peak_rss_kb": 25980,
+      "cold_latency_ms": 6.45,
+      "warm_p50_ms": 5.68,
+      "warm_p95_ms": 6.3,
+      "peak_rss_kb": 26144,
       "files_scanned": 0,
       "direct_callers": 1,
       "tests_affected": 1,
@@ -99,10 +99,10 @@
       "name": "JavaScript (orderService.js::processOrder)"
     },
     "go_order_service": {
-      "cold_latency_ms": 5.48,
-      "warm_p50_ms": 4.94,
-      "warm_p95_ms": 5.15,
-      "peak_rss_kb": 25936,
+      "cold_latency_ms": 5.16,
+      "warm_p50_ms": 4.79,
+      "warm_p95_ms": 5.49,
+      "peak_rss_kb": 26116,
       "files_scanned": 0,
       "direct_callers": 0,
       "tests_affected": 0,
@@ -112,10 +112,10 @@
       "name": "Go (service.go::ProcessOrder)"
     },
     "rust_order_service": {
-      "cold_latency_ms": 4.34,
-      "warm_p50_ms": 3.57,
-      "warm_p95_ms": 3.77,
-      "peak_rss_kb": 25988,
+      "cold_latency_ms": 4.55,
+      "warm_p50_ms": 3.45,
+      "warm_p95_ms": 3.67,
+      "peak_rss_kb": 26080,
       "files_scanned": 0,
       "direct_callers": 2,
       "tests_affected": 1,
@@ -125,10 +125,10 @@
       "name": "Rust (order_service.rs::process_order)"
     },
     "python_q1_repo": {
-      "cold_latency_ms": 13.81,
-      "warm_p50_ms": 11.06,
-      "warm_p95_ms": 12.58,
-      "peak_rss_kb": 25856,
+      "cold_latency_ms": 16.0,
+      "warm_p50_ms": 11.34,
+      "warm_p95_ms": 16.41,
+      "peak_rss_kb": 25980,
       "files_scanned": 0,
       "direct_callers": 0,
       "tests_affected": 0,
@@ -138,10 +138,10 @@
       "name": "Python Q1 (repository.py::save)"
     },
     "python_q2_polyglot": {
-      "cold_latency_ms": 1.39,
-      "warm_p50_ms": 0.56,
-      "warm_p95_ms": 0.74,
-      "peak_rss_kb": 26000,
+      "cold_latency_ms": 1.77,
+      "warm_p50_ms": 0.61,
+      "warm_p95_ms": 0.8,
+      "peak_rss_kb": 25800,
       "files_scanned": 0,
       "direct_callers": 0,
       "tests_affected": 0,
@@ -151,10 +151,10 @@
       "name": "Python Q2 (billing_service/main.py)"
     },
     "python_q3_microservices": {
-      "cold_latency_ms": 1.53,
-      "warm_p50_ms": 0.54,
-      "warm_p95_ms": 0.61,
-      "peak_rss_kb": 25932,
+      "cold_latency_ms": 2.48,
+      "warm_p50_ms": 0.65,
+      "warm_p95_ms": 4.78,
+      "peak_rss_kb": 25968,
       "files_scanned": 0,
       "direct_callers": 0,
       "tests_affected": 0,

@@ -149,6 +149,35 @@ async def test_phase11_evaluator_semantic_holdout_execution() -> None:
     assert go["metrics"]["is_negative_rejection_vacuous"] is False
     assert go["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
 
+    js = lang_map["javascript"]
+    assert js["metrics"]["direct_invocation_recall"] == 1.0
+    assert js["metrics"]["direct_caller_precision"] == 1.0
+    assert js["metrics"]["is_negative_rejection_vacuous"] is False
+    assert js["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
+
+
+@pytest.mark.asyncio
+async def test_phase11_evaluator_blind_generalization_execution() -> None:
+    """Verify blind generalization dataset execution for hardened adapters (Go, JavaScript)."""
+    from scripts.evaluate_phase11_accuracy import run_evaluation
+
+    blind_manifest_dir = PI_LITE_ROOT / "docs" / "architecture" / "phase11" / "manifests_blind"
+    manifest_files = [str(mf) for mf in sorted(blind_manifest_dir.glob("manifest_*.json"))]
+    ledger = await run_evaluation(manifest_files, output_path=None, dataset_name="blind")
+
+    assert ledger["total_languages"] >= 2
+    lang_map = {l["language"]: l for l in ledger["languages"]}
+
+    go = lang_map["go"]
+    assert go["metrics"]["direct_invocation_recall"] == 1.0
+    assert go["metrics"]["direct_caller_precision"] == 1.0
+    assert go["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
+
+    js = lang_map["javascript"]
+    assert js["metrics"]["direct_invocation_recall"] == 1.0
+    assert js["metrics"]["direct_caller_precision"] == 1.0
+    assert js["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
+
 
 def test_fixture_toolchain_validations() -> None:
     """Verify that fixture validation script executes and no available toolchains fail."""

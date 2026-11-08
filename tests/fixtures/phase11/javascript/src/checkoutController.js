@@ -1,8 +1,8 @@
 import { OrderService } from "./orderService.js";
 
 export class CheckoutController {
-  constructor(orderService = null) {
-    this.orderService = orderService || new OrderService();
+  constructor() {
+    this.orderService = new OrderService();
   }
 
   /**
