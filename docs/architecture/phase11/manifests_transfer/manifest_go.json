@@ -65,8 +65,9 @@
     {
       "id": 3,
       "scenario_id": "GO_HOLDOUT_1",
-      "target_file": "pkg/inventory/service.go",
+      "target_file": "pkg/allocator/allocator.go",
       "target_symbol": "ReserveStock",
+      "target_container": "Receiver",
       "source_file": "pkg/allocator/allocator.go",
       "source_symbol": "Dispatch",
       "category": "DISPATCHES_INDIRECT",

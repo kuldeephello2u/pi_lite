@@ -68,8 +68,9 @@
     {
       "id": 3,
       "scenario_id": "GO_SCENARIO_1",
-      "target_file": "pkg/orders/service.go",
+      "target_file": "pkg/payment/processor.go",
       "target_symbol": "ProcessOrder",
+      "target_container": "OrderProcessor",
       "source_file": "pkg/payment/processor.go",
       "source_symbol": "CompletePayment",
       "category": "DISPATCHES_INDIRECT",
