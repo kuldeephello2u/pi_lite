@@ -1,79 +1,41 @@
 {
   "milestone": "Phase 11A.1 \u2014 Multi-Language Ground Truth Baseline (holdout)",
   "dataset": "holdout",
-  "timestamp": "2026-11-08T08:11:36Z",
-  "total_languages": 2,
+  "timestamp": "2026-11-08T08:31:32Z",
+  "total_languages": 1,
   "languages": [
     {
-      "language": "python",
-      "total_records": 7,
-      "prediction_counts": {
-        "predicted_callers": 1,
-        "predicted_tests": 1,
-        "predicted_graph_edges": 5,
-        "total_predictions": 7
-      },
-      "metrics": {
-        "direct_invocation_recall": 1.0,
-        "direct_caller_precision": 1.0,
-        "indirect_dispatch_recall": 1.0,
-        "verified_broad_impact_recall": 1.0,
-        "candidate_inclusive_broad_coverage": 1.0,
-        "negative_control_rejection_rate": 1.0,
-        "negative_control_status": "VERIFIED_DISCRIMINATING",
-        "is_negative_rejection_vacuous": false,
-        "heuristic_segregation_rate": 1.0
-      },
-      "counts": {
-        "gt_direct": 2,
-        "tp_direct": 2,
-        "fp_direct": 0,
-        "fn_direct": 0,
-        "gt_indirect": 1,
-        "tp_indirect": 1,
-        "gt_verified_broad": 4,
-        "tp_verified_broad": 4,
-        "gt_candidate_broad": 4,
-        "tp_candidate_broad": 4,
-        "gt_negatives": 2,
-        "negative_violations": 0,
-        "gt_heuristics": 0,
-        "heuristics_segregated": 0
-      },
-      "negative_control_violations": []
-    },
-    {
       "language": "rust",
-      "total_records": 9,
+      "total_records": 11,
       "prediction_counts": {
-        "predicted_callers": 1,
+        "predicted_callers": 2,
         "predicted_tests": 1,
         "predicted_graph_edges": 7,
-        "total_predictions": 9
+        "total_predictions": 10
       },
       "metrics": {
         "direct_invocation_recall": 1.0,
         "direct_caller_precision": 1.0,
-        "indirect_dispatch_recall": 1.0,
-        "verified_broad_impact_recall": 1.0,
-        "candidate_inclusive_broad_coverage": 1.0,
+        "indirect_dispatch_recall": 0.5,
+        "verified_broad_impact_recall": 0.8333,
+        "candidate_inclusive_broad_coverage": 0.8571,
         "negative_control_rejection_rate": 1.0,
         "negative_control_status": "VERIFIED_DISCRIMINATING",
         "is_negative_rejection_vacuous": false,
         "heuristic_segregation_rate": 1.0
       },
       "counts": {
-        "gt_direct": 2,
-        "tp_direct": 2,
+        "gt_direct": 3,
+        "tp_direct": 3,
         "fp_direct": 0,
         "fn_direct": 0,
         "gt_indirect": 2,
-        "tp_indirect": 2,
-        "gt_verified_broad": 5,
+        "tp_indirect": 1,
+        "gt_verified_broad": 6,
         "tp_verified_broad": 5,
-        "gt_candidate_broad": 6,
+        "gt_candidate_broad": 7,
         "tp_candidate_broad": 6,
-        "gt_negatives": 2,
+        "gt_negatives": 3,
         "negative_violations": 0,
         "gt_heuristics": 1,
         "heuristics_segregated": 1

@@ -19,6 +19,7 @@ from mcp_server.impact.engine import UnifiedImpactEngine
 PI_LITE_ROOT = Path(__file__).resolve().parent.parent
 DEV_FIXTURE_ROOT = PI_LITE_ROOT / "tests" / "fixtures" / "phase11" / "rust"
 TRANSFER_FIXTURE_ROOT = PI_LITE_ROOT / "tests" / "fixtures" / "phase11_transfer" / "rust"
+VAL_FIXTURE_ROOT = PI_LITE_ROOT / "tests" / "fixtures" / "phase11_val" / "rust"
 HOLDOUT_FIXTURE_ROOT = PI_LITE_ROOT / "tests" / "fixtures" / "phase11_semantic_holdout" / "rust"
 
 
@@ -131,13 +132,13 @@ async def test_rust_transfer_fixture_impact() -> None:
 
 
 @pytest.mark.asyncio
-async def test_rust_semantic_holdout_impact() -> None:
-    """Verify complex semantic patterns: generic bounds, dynamic trait objects, macros, and negative controls."""
+async def test_rust_semantic_val_impact() -> None:
+    """Verify complex semantic patterns on reclassified validation dataset: generic bounds, dynamic trait objects, macros, and negative controls."""
     engine = UnifiedImpactEngine()
     query = UnifiedImpactQuery(
         files=["src/engine/storage.rs"],
         symbols=["flush_buffer"],
-        workspace_root=str(HOLDOUT_FIXTURE_ROOT),
+        workspace_root=str(VAL_FIXTURE_ROOT),
     )
     report = await engine.analyze(query)
     code = report.impacted_code
@@ -169,4 +170,48 @@ async def test_rust_semantic_holdout_impact() -> None:
     assert not any("file.rs" in c for c in callers)
     assert not any("socket.rs" in e["source"] for e in edges if e["relationship"] in ("calls", "dispatches_indirect"))
     assert not any("file.rs" in e["source"] for e in edges if e["relationship"] in ("calls", "dispatches_indirect"))
+
+
+@pytest.mark.asyncio
+async def test_fresh_independent_rust_semantic_holdout() -> None:
+    """Verify fresh independent Rust semantic holdout: qualified syntax, dynamic trait objects, macros, and multiple negative controls."""
+    engine = UnifiedImpactEngine()
+    query = UnifiedImpactQuery(
+        files=["src/sinks/kafka.rs"],
+        symbols=["dispatch_event"],
+        workspace_root=str(HOLDOUT_FIXTURE_ROOT),
+    )
+    report = await engine.analyze(query)
+    code = report.impacted_code
+    callers = code["direct_callers"]
+    tests = code["tests_affected"]
+    edges = report.graph_edges
+
+    # 1. Direct callers: OrderDispatcher::send_order_event and BatchDispatcher::flush_kafka_batch (<KafkaSink as MessageSink>::dispatch_event)
+    assert any("order.rs" in c and "send_order_event" in c for c in callers)
+    assert any("batch.rs" in c and "flush_kafka_batch" in c for c in callers)
+
+    # 2. Integration test coverage
+    assert any("test_kafka_pipeline.rs" in t for t in tests)
+
+    # 3. Dynamic trait object dispatch: RouterService::route_event (Box<dyn MessageSink>)
+    indirect_edges = [
+        e for e in edges if e["relationship"] == EdgeRelationship.DISPATCHES_INDIRECT.value
+    ]
+    assert any("router.rs" in e["source"] and "route_event" in e["source"] for e in indirect_edges)
+    assert not any("router.rs" in c for c in callers)
+
+    # 4. Macro candidate: emit_sink_event! segregated with confidence=0.45
+    candidates = code["heuristic_candidates"]
+    assert any("emit_sink_event" in cand for cand in candidates)
+
+    # 5. Negative controls: FileDispatcher, AuditLogger, MetricCollector all strictly rejected
+    assert not any("file_sync.rs" in c for c in callers)
+    assert not any("logger.rs" in c for c in callers)
+    assert not any("collector.rs" in c for c in callers)
+    for e in edges:
+        if e["relationship"] in ("calls", "dispatches_indirect"):
+            assert "file_sync.rs" not in e["source"]
+            assert "logger.rs" not in e["source"]
+            assert "collector.rs" not in e["source"]
 

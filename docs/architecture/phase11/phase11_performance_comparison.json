@@ -1,0 +1,159 @@
+{
+  "timestamp": "2026-11-08T08:35:03Z",
+  "baseline_commit": "9e4d4cd",
+  "feature_branch": "feat/phase11c1-rust-semantic-adapter",
+  "baseline": {
+    "repo_root": "/tmp/pi_lite_main_baseline",
+    "iterations": 20,
+    "queries": {
+      "rust_order_service": {
+        "name": "Rust (order_service.rs::process_order)",
+        "cold_latency_ms": 11.34,
+        "warm_p50_ms": 9.62,
+        "warm_p95_ms": 12.09,
+        "files_scanned": 0,
+        "direct_callers_emitted": 0,
+        "tests_emitted": 0,
+        "heuristics_emitted": 0,
+        "graph_edges_emitted": 0,
+        "ast_cache_stats": {}
+      },
+      "python_q1_repo": {
+        "name": "Python Q1 (repository.py::save)",
+        "cold_latency_ms": 10.86,
+        "warm_p50_ms": 10.03,
+        "warm_p95_ms": 17.68,
+        "files_scanned": 0,
+        "direct_callers_emitted": 0,
+        "tests_emitted": 0,
+        "heuristics_emitted": 0,
+        "graph_edges_emitted": 0,
+        "ast_cache_stats": {}
+      },
+      "python_q2_polyglot": {
+        "name": "Python Q2 (billing_service/main.py)",
+        "cold_latency_ms": 0.9,
+        "warm_p50_ms": 0.56,
+        "warm_p95_ms": 1.35,
+        "files_scanned": 0,
+        "direct_callers_emitted": 0,
+        "tests_emitted": 0,
+        "heuristics_emitted": 0,
+        "graph_edges_emitted": 0,
+        "ast_cache_stats": {}
+      },
+      "python_q3_microservices": {
+        "name": "Python Q3 (order_service/app.py)",
+        "cold_latency_ms": 0.92,
+        "warm_p50_ms": 0.56,
+        "warm_p95_ms": 0.89,
+        "files_scanned": 0,
+        "direct_callers_emitted": 0,
+        "tests_emitted": 0,
+        "heuristics_emitted": 0,
+        "graph_edges_emitted": 0,
+        "ast_cache_stats": {}
+      }
+    },
+    "memory": {
+      "start_rss_kb": 1005852,
+      "peak_rss_kb": 1005852,
+      "rss_delta_kb": 0
+    },
+    "ast_cache": {
+      "hits": 0,
+      "misses": 0,
+      "evictions": 0,
+      "oversized_rejections": 0,
+      "size": 0,
+      "maxsize": 1024,
+      "bytes_used": 0,
+      "max_bytes": 268435456,
+      "max_entry_bytes": 8388608,
+      "multiplier": 48,
+      "peak_rss_mb": 982.28
+    },
+    "idempotency_audit": {
+      "runs": 10,
+      "unique_structural_hashes": 1,
+      "is_deterministic_idempotent": true
+    }
+  },
+  "feature": {
+    "repo_root": "/home/kuldeep/Desktop/code/pi_lite",
+    "iterations": 20,
+    "queries": {
+      "rust_order_service": {
+        "name": "Rust (order_service.rs::process_order)",
+        "cold_latency_ms": 3.16,
+        "warm_p50_ms": 2.56,
+        "warm_p95_ms": 3.21,
+        "files_scanned": 0,
+        "direct_callers_emitted": 2,
+        "tests_emitted": 1,
+        "heuristics_emitted": 0,
+        "graph_edges_emitted": 5,
+        "ast_cache_stats": {}
+      },
+      "python_q1_repo": {
+        "name": "Python Q1 (repository.py::save)",
+        "cold_latency_ms": 11.62,
+        "warm_p50_ms": 12.08,
+        "warm_p95_ms": 13.8,
+        "files_scanned": 0,
+        "direct_callers_emitted": 0,
+        "tests_emitted": 0,
+        "heuristics_emitted": 0,
+        "graph_edges_emitted": 0,
+        "ast_cache_stats": {}
+      },
+      "python_q2_polyglot": {
+        "name": "Python Q2 (billing_service/main.py)",
+        "cold_latency_ms": 0.87,
+        "warm_p50_ms": 0.56,
+        "warm_p95_ms": 0.62,
+        "files_scanned": 0,
+        "direct_callers_emitted": 0,
+        "tests_emitted": 0,
+        "heuristics_emitted": 0,
+        "graph_edges_emitted": 0,
+        "ast_cache_stats": {}
+      },
+      "python_q3_microservices": {
+        "name": "Python Q3 (order_service/app.py)",
+        "cold_latency_ms": 0.83,
+        "warm_p50_ms": 0.58,
+        "warm_p95_ms": 0.64,
+        "files_scanned": 0,
+        "direct_callers_emitted": 0,
+        "tests_emitted": 0,
+        "heuristics_emitted": 0,
+        "graph_edges_emitted": 0,
+        "ast_cache_stats": {}
+      }
+    },
+    "memory": {
+      "start_rss_kb": 1005852,
+      "peak_rss_kb": 1005852,
+      "rss_delta_kb": 0
+    },
+    "ast_cache": {
+      "hits": 0,
+      "misses": 0,
+      "evictions": 0,
+      "oversized_rejections": 0,
+      "size": 0,
+      "maxsize": 1024,
+      "bytes_used": 0,
+      "max_bytes": 268435456,
+      "max_entry_bytes": 8388608,
+      "multiplier": 48,
+      "peak_rss_mb": 982.28
+    },
+    "idempotency_audit": {
+      "runs": 10,
+      "unique_structural_hashes": 1,
+      "is_deterministic_idempotent": true
+    }
+  }
+}

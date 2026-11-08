@@ -1,0 +1,452 @@
+{
+  "dev": {
+    "target": "process_order@src/order_service.rs",
+    "direct_callers": [
+      "src/checkout_controller.rs::CheckoutController::handle_checkout",
+      "src/payment_processor.rs::OrderService::process_order"
+    ],
+    "tests_affected": [
+      "tests/test_order_service.rs::test_order_service_process_order"
+    ],
+    "heuristic_candidates": [],
+    "edges": [
+      {
+        "source": "file:src/lib.rs",
+        "target": "symbol:OrderService@src/order_service.rs",
+        "relationship": "exposes_package",
+        "confidence": 1.0,
+        "tier": "confirmed_direct",
+        "severity": "medium",
+        "evidence": "src/lib.rs re-exports OrderService in public API",
+        "classification": "package_exposure",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "exposed_symbol": "OrderService",
+          "line_number": 9
+        }
+      },
+      {
+        "source": "symbol:CheckoutController::handle_checkout@src/checkout_controller.rs",
+        "target": "symbol:process_order@src/order_service.rs",
+        "relationship": "calls",
+        "confidence": 1.0,
+        "tier": "confirmed_direct",
+        "severity": "high",
+        "evidence": "Direct method invocation on OrderService instance",
+        "classification": "direct_call",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "binding_strength": "exact_ast_symbol",
+          "line_number": 17
+        }
+      },
+      {
+        "source": "symbol:OrderService::process_order@src/payment_processor.rs",
+        "target": "symbol:process_order@src/order_service.rs",
+        "relationship": "calls",
+        "confidence": 1.0,
+        "tier": "confirmed_direct",
+        "severity": "high",
+        "evidence": "Direct method invocation on OrderService instance",
+        "classification": "direct_call",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "binding_strength": "exact_ast_symbol",
+          "line_number": 11
+        }
+      },
+      {
+        "source": "symbol:PaymentProcessor::complete_payment@src/payment_processor.rs",
+        "target": "symbol:process_order@src/order_service.rs",
+        "relationship": "dispatches_indirect",
+        "confidence": 0.9,
+        "tier": "confirmed_transitive",
+        "severity": "high",
+        "evidence": "Polymorphic dispatch via &dyn / Box<dyn OrderProcessor>",
+        "classification": "indirect_dispatch",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "binding_strength": "receiver_type_resolved",
+          "container_class": "OrderProcessor",
+          "line_number": 26
+        }
+      },
+      {
+        "source": "symbol:test_order_service_process_order@tests/test_order_service.rs",
+        "target": "symbol:process_order@src/order_service.rs",
+        "relationship": "covers_test",
+        "confidence": 1.0,
+        "tier": "confirmed_direct",
+        "severity": "low",
+        "evidence": "Integration test directly exercises OrderService::process_order",
+        "classification": "test_coverage",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "test_intent": "direct_execution",
+          "execution_observed": null,
+          "binding_strength": "exact_ast_symbol",
+          "line_number": 8
+        }
+      }
+    ]
+  },
+  "transfer": {
+    "target": "reserve_stock@src/inventory_service.rs",
+    "direct_callers": [
+      "src/stock_allocator.rs::InventoryService::reserve_stock",
+      "src/warehouse_dispatcher.rs::WarehouseDispatcher::allocate_items"
+    ],
+    "tests_affected": [
+      "tests/test_inventory_service.rs::test_reserve"
+    ],
+    "heuristic_candidates": [],
+    "edges": [
+      {
+        "source": "file:src/lib.rs",
+        "target": "symbol:InventoryService@src/inventory_service.rs",
+        "relationship": "exposes_package",
+        "confidence": 1.0,
+        "tier": "confirmed_direct",
+        "severity": "medium",
+        "evidence": "src/lib.rs re-exports InventoryService in public API",
+        "classification": "package_exposure",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "exposed_symbol": "InventoryService",
+          "line_number": 6
+        }
+      },
+      {
+        "source": "symbol:InventoryService::reserve_stock@src/stock_allocator.rs",
+        "target": "symbol:reserve_stock@src/inventory_service.rs",
+        "relationship": "calls",
+        "confidence": 1.0,
+        "tier": "confirmed_direct",
+        "severity": "high",
+        "evidence": "Direct method invocation on InventoryService instance",
+        "classification": "direct_call",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "binding_strength": "exact_ast_symbol",
+          "line_number": 4
+        }
+      },
+      {
+        "source": "symbol:StockAllocator::dispatch@src/stock_allocator.rs",
+        "target": "symbol:reserve_stock@src/inventory_service.rs",
+        "relationship": "dispatches_indirect",
+        "confidence": 0.9,
+        "tier": "confirmed_transitive",
+        "severity": "high",
+        "evidence": "Polymorphic dispatch via &dyn / Box<dyn InventoryReceiver>",
+        "classification": "indirect_dispatch",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "binding_strength": "receiver_type_resolved",
+          "container_class": "InventoryReceiver",
+          "line_number": 9
+        }
+      },
+      {
+        "source": "symbol:WarehouseDispatcher::allocate_items@src/warehouse_dispatcher.rs",
+        "target": "symbol:reserve_stock@src/inventory_service.rs",
+        "relationship": "calls",
+        "confidence": 1.0,
+        "tier": "confirmed_direct",
+        "severity": "high",
+        "evidence": "Direct method invocation on InventoryService instance",
+        "classification": "direct_call",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "binding_strength": "exact_ast_symbol",
+          "line_number": 5
+        }
+      },
+      {
+        "source": "symbol:test_reserve@tests/test_inventory_service.rs",
+        "target": "symbol:reserve_stock@src/inventory_service.rs",
+        "relationship": "covers_test",
+        "confidence": 1.0,
+        "tier": "confirmed_direct",
+        "severity": "low",
+        "evidence": "Integration test directly exercises InventoryService::reserve_stock",
+        "classification": "test_coverage",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "test_intent": "direct_execution",
+          "execution_observed": null,
+          "binding_strength": "exact_ast_symbol",
+          "line_number": 2
+        }
+      }
+    ]
+  },
+  "val": {
+    "target": "flush_buffer@src/engine/storage.rs",
+    "direct_callers": [
+      "src/engine/sync.rs::DatabaseSync::sync_now"
+    ],
+    "tests_affected": [
+      "tests/test_storage_engine.rs::test_direct_sync"
+    ],
+    "heuristic_candidates": [
+      "src/macros.rs::flush_storage (heuristic: macro_definition, confidence=0.45)"
+    ],
+    "edges": [
+      {
+        "source": "file:src/engine/mod.rs",
+        "target": "symbol:StorageEngine@src/engine/storage.rs",
+        "relationship": "exposes_package",
+        "confidence": 1.0,
+        "tier": "confirmed_direct",
+        "severity": "medium",
+        "evidence": "src/engine/mod.rs re-exports StorageEngine in public API",
+        "classification": "package_exposure",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "exposed_symbol": "StorageEngine",
+          "line_number": 4
+        }
+      },
+      {
+        "source": "file:src/lib.rs",
+        "target": "symbol:MemoryEngine@src/engine/storage.rs",
+        "relationship": "exposes_package",
+        "confidence": 1.0,
+        "tier": "confirmed_direct",
+        "severity": "medium",
+        "evidence": "src/lib.rs re-exports MemoryEngine in public API",
+        "classification": "package_exposure",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "exposed_symbol": "MemoryEngine",
+          "line_number": 8
+        }
+      },
+      {
+        "source": "symbol:DatabaseSync::sync_now@src/engine/sync.rs",
+        "target": "symbol:flush_buffer@src/engine/storage.rs",
+        "relationship": "calls",
+        "confidence": 1.0,
+        "tier": "confirmed_direct",
+        "severity": "high",
+        "evidence": "Direct method invocation on MemoryEngine instance",
+        "classification": "direct_call",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "binding_strength": "exact_ast_symbol",
+          "line_number": 16
+        }
+      },
+      {
+        "source": "symbol:flush_storage@src/macros.rs",
+        "target": "symbol:flush_buffer@src/engine/storage.rs",
+        "relationship": "connects_to",
+        "confidence": 0.45,
+        "tier": "inferred_contract",
+        "severity": "low",
+        "evidence": "Macro definition 'flush_storage!' expands to target symbol",
+        "classification": "macro_definition_candidate",
+        "hop_distance": 1,
+        "resolution_evidence": "HEURISTIC_TEXTUAL",
+        "attributes": {
+          "line_number": 4
+        }
+      },
+      {
+        "source": "symbol:sync_dyn@src/engine/sync.rs",
+        "target": "symbol:flush_buffer@src/engine/storage.rs",
+        "relationship": "dispatches_indirect",
+        "confidence": 0.9,
+        "tier": "confirmed_transitive",
+        "severity": "high",
+        "evidence": "Polymorphic dispatch via &dyn / Box<dyn StorageEngine>",
+        "classification": "indirect_dispatch",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "binding_strength": "receiver_type_resolved",
+          "container_class": "StorageEngine",
+          "line_number": 27
+        }
+      },
+      {
+        "source": "symbol:sync_generic@src/engine/sync.rs",
+        "target": "symbol:flush_buffer@src/engine/storage.rs",
+        "relationship": "dispatches_indirect",
+        "confidence": 0.85,
+        "tier": "confirmed_transitive",
+        "severity": "high",
+        "evidence": "Polymorphic generic dispatch via <S: StorageEngine>",
+        "classification": "indirect_dispatch",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "binding_strength": "receiver_type_resolved",
+          "container_class": "StorageEngine",
+          "line_number": 22
+        }
+      },
+      {
+        "source": "symbol:test_direct_sync@tests/test_storage_engine.rs",
+        "target": "symbol:flush_buffer@src/engine/storage.rs",
+        "relationship": "covers_test",
+        "confidence": 1.0,
+        "tier": "confirmed_direct",
+        "severity": "low",
+        "evidence": "Integration test exercises target through direct caller 'sync_now'",
+        "classification": "test_coverage",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "test_intent": "direct_execution",
+          "execution_observed": null,
+          "binding_strength": "exact_ast_symbol",
+          "line_number": 9
+        }
+      }
+    ]
+  },
+  "holdout": {
+    "target": "dispatch_event@src/sinks/kafka.rs",
+    "direct_callers": [
+      "src/dispatch/batch.rs::BatchDispatcher::flush_kafka_batch",
+      "src/dispatch/order.rs::OrderDispatcher::send_order_event"
+    ],
+    "tests_affected": [
+      "tests/test_kafka_pipeline.rs::test_kafka_sink_direct_dispatch"
+    ],
+    "heuristic_candidates": [
+      "src/macros.rs::emit_sink_event (heuristic: macro_definition, confidence=0.45)"
+    ],
+    "edges": [
+      {
+        "source": "file:src/lib.rs",
+        "target": "symbol:KafkaSink@src/sinks/kafka.rs",
+        "relationship": "exposes_package",
+        "confidence": 1.0,
+        "tier": "confirmed_direct",
+        "severity": "medium",
+        "evidence": "src/lib.rs re-exports KafkaSink in public API",
+        "classification": "package_exposure",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "exposed_symbol": "KafkaSink",
+          "line_number": 11
+        }
+      },
+      {
+        "source": "file:src/sinks/mod.rs",
+        "target": "symbol:KafkaSink@src/sinks/kafka.rs",
+        "relationship": "exposes_package",
+        "confidence": 1.0,
+        "tier": "confirmed_direct",
+        "severity": "medium",
+        "evidence": "src/sinks/mod.rs re-exports KafkaSink in public API",
+        "classification": "package_exposure",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "exposed_symbol": "KafkaSink",
+          "line_number": 4
+        }
+      },
+      {
+        "source": "symbol:BatchDispatcher::flush_kafka_batch@src/dispatch/batch.rs",
+        "target": "symbol:dispatch_event@src/sinks/kafka.rs",
+        "relationship": "calls",
+        "confidence": 1.0,
+        "tier": "confirmed_direct",
+        "severity": "high",
+        "evidence": "Fully qualified direct invocation <KafkaSink as MessageSink>::dispatch_event",
+        "classification": "direct_call",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "binding_strength": "exact_ast_symbol",
+          "line_number": 17
+        }
+      },
+      {
+        "source": "symbol:OrderDispatcher::send_order_event@src/dispatch/order.rs",
+        "target": "symbol:dispatch_event@src/sinks/kafka.rs",
+        "relationship": "calls",
+        "confidence": 1.0,
+        "tier": "confirmed_direct",
+        "severity": "high",
+        "evidence": "Direct method invocation on KafkaSink instance",
+        "classification": "direct_call",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "binding_strength": "exact_ast_symbol",
+          "line_number": 17
+        }
+      },
+      {
+        "source": "symbol:RouterService::route_event@src/router.rs",
+        "target": "symbol:dispatch_event@src/sinks/kafka.rs",
+        "relationship": "dispatches_indirect",
+        "confidence": 0.9,
+        "tier": "confirmed_transitive",
+        "severity": "high",
+        "evidence": "Polymorphic dispatch via &dyn / Box<dyn MessageSink>",
+        "classification": "indirect_dispatch",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "binding_strength": "receiver_type_resolved",
+          "container_class": "MessageSink",
+          "line_number": 15
+        }
+      },
+      {
+        "source": "symbol:emit_sink_event@src/macros.rs",
+        "target": "symbol:dispatch_event@src/sinks/kafka.rs",
+        "relationship": "connects_to",
+        "confidence": 0.45,
+        "tier": "inferred_contract",
+        "severity": "low",
+        "evidence": "Macro definition 'emit_sink_event!' expands to target symbol",
+        "classification": "macro_definition_candidate",
+        "hop_distance": 1,
+        "resolution_evidence": "HEURISTIC_TEXTUAL",
+        "attributes": {
+          "line_number": 4
+        }
+      },
+      {
+        "source": "symbol:test_kafka_sink_direct_dispatch@tests/test_kafka_pipeline.rs",
+        "target": "symbol:dispatch_event@src/sinks/kafka.rs",
+        "relationship": "covers_test",
+        "confidence": 1.0,
+        "tier": "confirmed_direct",
+        "severity": "low",
+        "evidence": "Integration test directly exercises KafkaSink::dispatch_event",
+        "classification": "test_coverage",
+        "hop_distance": 1,
+        "resolution_evidence": "STATIC_RESOLVED",
+        "attributes": {
+          "test_intent": "direct_execution",
+          "execution_observed": null,
+          "binding_strength": "exact_ast_symbol",
+          "line_number": 7
+        }
+      }
+    ]
+  }
+}

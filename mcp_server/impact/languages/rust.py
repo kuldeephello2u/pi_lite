@@ -1094,6 +1094,243 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                         tokens_before_dot = []
                         continue
 
+                    # Fully qualified call: <Type as Trait>::method(...)
+                    if tok.kind == "SYM" and tok.val == "<":
+                        k = i + 1
+                        as_pos = None
+                        close_pos = None
+                        while k < n and k < i + 30:
+                            if body[k].kind == "IDENT" and body[k].val == "as":
+                                as_pos = k
+                            elif body[k].kind == "SYM" and body[k].val == ">":
+                                close_pos = k
+                                break
+                            elif body[k].kind == "SYM" and body[k].val in (";", "{", "}"):
+                                break
+                            k += 1
+
+                        if (
+                            as_pos is not None
+                            and close_pos is not None
+                            and close_pos + 3 < n
+                            and body[close_pos + 1].kind == "SYM"
+                            and body[close_pos + 1].val == "::"
+                            and body[close_pos + 2].kind == "IDENT"
+                            and body[close_pos + 3].kind == "SYM"
+                            and body[close_pos + 3].val == "("
+                        ):
+                            q_type_raw = "".join(t.val for t in body[i + 1 : as_pos])
+                            q_trait_raw = "".join(t.val for t in body[as_pos + 1 : close_pos])
+                            clean_type, _ = clean_rust_type(q_type_raw)
+                            clean_trait, _ = clean_rust_type(q_trait_raw)
+                            method_tok = body[close_pos + 2]
+                            method_name = method_tok.val
+
+                            if method_name in target_set:
+                                is_target_type = clean_type in target_types or any(clean_type.endswith(f"::{tt}") for tt in target_types)
+                                # A. Direct concrete invocation via qualified syntax
+                                if is_target_type:
+                                    if caller_id not in seen_caller_ids:
+                                        seen_caller_ids.add(caller_id)
+                                        if is_test:
+                                            result.tests_affected.append(f"{cf_rel}::{caller_label}")
+                                            result.edges.append(
+                                                UnifiedImpactEdge.create_test_coverage(
+                                                    source=caller_id,
+                                                    target=f"symbol:{method_name}@{target_rel_file}",
+                                                    test_intent=TestIntent.DIRECT_EXECUTION.value,
+                                                    confidence=1.0,
+                                                    evidence=f"Test invokes <{clean_type} as {clean_trait}>::{method_name}",
+                                                    line_number=method_tok.line,
+                                                )
+                                            )
+                                        else:
+                                            result.direct_callers.append(f"{cf_rel}::{caller_label}")
+                                            result.edges.append(
+                                                UnifiedImpactEdge.create_direct_call(
+                                                    source=caller_id,
+                                                    target=f"symbol:{method_name}@{target_rel_file}",
+                                                    binding=BindingStrength.EXACT_AST_SYMBOL.value,
+                                                    confidence=1.0,
+                                                    evidence=f"Fully qualified direct invocation <{clean_type} as {clean_trait}>::{method_name}",
+                                                    line_number=method_tok.line,
+                                                )
+                                            )
+                                        result.entities.append(
+                                            ImpactedEntity(
+                                                id=caller_id,
+                                                entity_type="symbol",
+                                                name=caller_label,
+                                                path=cf_rel,
+                                                confidence=1.0,
+                                                tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                                severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
+                                                reason=f"Direct invocation via qualified syntax <{clean_type} as {clean_trait}>::{method_name}",
+                                                evidence=f"Exact AST symbol binding for {clean_type}",
+                                                classification="unit_test" if is_test else "caller_function",
+                                                direct_or_transitive="direct",
+                                                hop_distance=1,
+                                                resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                                metadata={"target_symbol": method_name, "receiver_type": clean_type, "trait": clean_trait, "line": method_tok.line},
+                                            )
+                                        )
+
+                                # B. Generic bounded qualified call
+                                elif clean_type in generics and (
+                                    clean_trait in target_types
+                                    or (clean_trait in trait_impls and any(tt in trait_impls[clean_trait] for tt in target_types))
+                                ):
+                                    if caller_id not in seen_caller_ids:
+                                        seen_caller_ids.add(caller_id)
+                                        result.entities.append(
+                                            ImpactedEntity(
+                                                id=caller_id,
+                                                entity_type="symbol",
+                                                name=caller_label,
+                                                path=cf_rel,
+                                                confidence=0.85,
+                                                tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                                severity=ImpactSeverity.MEDIUM.value,
+                                                reason=f"Generic qualified dispatch <{clean_type} as {clean_trait}>::{method_name}",
+                                                evidence=f"Generic parameter {clean_type}: {clean_trait}",
+                                                classification="indirect_dispatch",
+                                                direct_or_transitive="direct",
+                                                hop_distance=1,
+                                                resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                                metadata={"target_symbol": method_name, "generic_bound": clean_trait, "line": method_tok.line},
+                                            )
+                                        )
+                                        result.edges.append(
+                                            UnifiedImpactEdge.create_indirect_dispatch(
+                                                source=caller_id,
+                                                target=f"symbol:{method_name}@{target_rel_file}",
+                                                confidence=0.85,
+                                                evidence=f"Polymorphic generic dispatch via <{clean_type} as {clean_trait}>::{method_name}",
+                                                container_class=clean_trait,
+                                                line_number=method_tok.line,
+                                                binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                                            )
+                                        )
+
+                                # C. Unrelated type negative control
+                                elif clean_type in known_types or clean_type in struct_fields:
+                                    logger.debug(
+                                        f"Rejected qualified negative-control call {caller_label} on unrelated type '{clean_type}'"
+                                    )
+
+                            tokens_before_dot = []
+                            i = close_pos + 4
+                            continue
+
+                    # Static or associated call: Type::method(...)
+                    if (
+                        tok.kind == "IDENT"
+                        and i + 3 < n
+                        and body[i + 1].kind == "SYM"
+                        and body[i + 1].val == "::"
+                        and body[i + 2].kind == "IDENT"
+                        and body[i + 3].kind == "SYM"
+                        and body[i + 3].val == "("
+                    ):
+                        type_name = tok.val
+                        method_tok = body[i + 2]
+                        method_name = method_tok.val
+
+                        if method_name in target_set:
+                            clean_type, _ = clean_rust_type(type_name)
+                            is_target_type = clean_type in target_types or any(clean_type.endswith(f"::{tt}") for tt in target_types)
+
+                            # Direct call if type_name is target struct
+                            if is_target_type:
+                                if caller_id not in seen_caller_ids:
+                                    seen_caller_ids.add(caller_id)
+                                    if is_test:
+                                        result.tests_affected.append(f"{cf_rel}::{caller_label}")
+                                        result.edges.append(
+                                            UnifiedImpactEdge.create_test_coverage(
+                                                source=caller_id,
+                                                target=f"symbol:{method_name}@{target_rel_file}",
+                                                test_intent=TestIntent.DIRECT_EXECUTION.value,
+                                                confidence=1.0,
+                                                evidence=f"Test invokes associated function {clean_type}::{method_name}",
+                                                line_number=method_tok.line,
+                                            )
+                                        )
+                                    else:
+                                        result.direct_callers.append(f"{cf_rel}::{caller_label}")
+                                        result.edges.append(
+                                            UnifiedImpactEdge.create_direct_call(
+                                                source=caller_id,
+                                                target=f"symbol:{method_name}@{target_rel_file}",
+                                                binding=BindingStrength.EXACT_AST_SYMBOL.value,
+                                                confidence=1.0,
+                                                evidence=f"Direct associated call {clean_type}::{method_name}",
+                                                line_number=method_tok.line,
+                                            )
+                                        )
+                                    result.entities.append(
+                                        ImpactedEntity(
+                                            id=caller_id,
+                                            entity_type="symbol",
+                                            name=caller_label,
+                                            path=cf_rel,
+                                            confidence=1.0,
+                                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                            severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
+                                            reason=f"Direct associated call to {clean_type}::{method_name}",
+                                            evidence=f"Receiver resolved to {clean_type}",
+                                            classification="unit_test" if is_test else "caller_function",
+                                            direct_or_transitive="direct",
+                                            hop_distance=1,
+                                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                            metadata={"target_symbol": method_name, "receiver_type": clean_type, "line": method_tok.line},
+                                        )
+                                    )
+
+                            # Indirect dispatch if type_name is trait implemented by target
+                            elif clean_type in trait_impls and any(tt in trait_impls[clean_type] for tt in target_types):
+                                if caller_id not in seen_caller_ids:
+                                    seen_caller_ids.add(caller_id)
+                                    result.entities.append(
+                                        ImpactedEntity(
+                                            id=caller_id,
+                                            entity_type="symbol",
+                                            name=caller_label,
+                                            path=cf_rel,
+                                            confidence=0.85,
+                                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                            severity=ImpactSeverity.MEDIUM.value,
+                                            reason=f"Trait static dispatch via {clean_type}::{method_name}",
+                                            evidence=f"Trait '{clean_type}' implemented by target",
+                                            classification="indirect_dispatch",
+                                            direct_or_transitive="direct",
+                                            hop_distance=1,
+                                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                            metadata={"target_symbol": method_name, "trait": clean_type, "line": method_tok.line},
+                                        )
+                                    )
+                                    result.edges.append(
+                                        UnifiedImpactEdge.create_indirect_dispatch(
+                                            source=caller_id,
+                                            target=f"symbol:{method_name}@{target_rel_file}",
+                                            confidence=0.85,
+                                            evidence=f"Polymorphic static dispatch via trait {clean_type}::{method_name}",
+                                            container_class=clean_type,
+                                            line_number=method_tok.line,
+                                            binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                                        )
+                                    )
+
+                            # Negative control if type_name is an unrelated known struct
+                            elif clean_type in known_types or clean_type in struct_fields:
+                                logger.debug(
+                                    f"Rejected associated negative-control call {caller_label} on unrelated type '{clean_type}'"
+                                )
+
+                            tokens_before_dot = []
+                            i += 4
+                            continue
+
                     # Method call: '.' followed by ident and '('
                     if (
                         tok.kind == "SYM"
@@ -1112,9 +1349,10 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
 
                         if method_name in target_set:
                             clean_type, is_trait_object = clean_rust_type(r_type or "")
+                            is_target_type = clean_type in target_types or any(clean_type.endswith(f"::{tt}") for tt in target_types)
 
                             # 1. Inherent Direct Call
-                            if clean_type in target_types and not is_trait_object:
+                            if is_target_type and not is_trait_object:
                                 if caller_id not in seen_caller_ids:
                                     seen_caller_ids.add(caller_id)
                                     if is_test:
@@ -1240,7 +1478,7 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                     )
 
                             # 4. Same-Name Unrelated Method (Negative Control Rejection)
-                            elif clean_type and clean_type not in target_types and not is_trait_object:
+                            elif clean_type and not is_target_type and not is_trait_object:
                                 # Rejection: caller uses an unrelated type; zero edge or caller emitted
                                 logger.debug(
                                     f"Rejected negative-control call {caller_label} on unrelated type '{clean_type}'"

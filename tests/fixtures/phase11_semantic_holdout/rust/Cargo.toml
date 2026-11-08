@@ -1,7 +1,6 @@
 [package]
-name = "phase11-semantic-holdout-rust"
+name = "event_broker_holdout"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-

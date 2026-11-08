@@ -1,9 +1,8 @@
-//! Macro definitions for storage operations.
+//! Event emitting macro definitions.
 
 #[macro_export]
-macro_rules! flush_storage {
-    ($engine:expr) => {
-        $engine.flush_buffer()
+macro_rules! emit_sink_event {
+    ($sink:expr, $payload:expr) => {
+        $sink.dispatch_event($payload)
     };
 }
-
