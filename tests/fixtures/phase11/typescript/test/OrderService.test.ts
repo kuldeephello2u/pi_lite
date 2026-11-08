@@ -1,5 +1,9 @@
 import { OrderService } from "@services/OrderService";
 
+declare function describe(name: string, fn: () => void): void;
+declare function it(name: string, fn: () => void): void;
+declare function expect(actual: any): { toBe(expected: any): void };
+
 describe("OrderService TypeScript Test", () => {
   it("processes order directly", () => {
     const service = new OrderService("test_service");

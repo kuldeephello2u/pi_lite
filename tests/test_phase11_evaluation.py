@@ -9,7 +9,9 @@ from pathlib import Path
 
 PI_LITE_ROOT = Path(__file__).resolve().parent.parent
 MANIFEST_DIR = PI_LITE_ROOT / "docs" / "architecture" / "phase11" / "manifests"
+HOLDOUT_MANIFEST_DIR = PI_LITE_ROOT / "docs" / "architecture" / "phase11" / "manifests_holdout"
 FIXTURE_DIR = PI_LITE_ROOT / "tests" / "fixtures" / "phase11"
+HOLDOUT_FIXTURE_DIR = PI_LITE_ROOT / "tests" / "fixtures" / "phase11_holdout"
 
 EXPECTED_LANGUAGES = [
     "python",
@@ -27,21 +29,22 @@ EXPECTED_LANGUAGES = [
 
 
 def test_all_11_language_manifests_exist() -> None:
-    """Verify that manifests exist for all 11 required languages."""
-    manifest_files = list(MANIFEST_DIR.glob("manifest_*.json"))
-    manifest_languages = []
-    for mf in manifest_files:
-        with open(mf, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            manifest_languages.append(data.get("language"))
+    """Verify that manifests exist for all 11 required languages in both dev and holdout datasets."""
+    for m_dir, name in [(MANIFEST_DIR, "dev"), (HOLDOUT_MANIFEST_DIR, "holdout")]:
+        manifest_files = list(m_dir.glob("manifest_*.json"))
+        manifest_languages = []
+        for mf in manifest_files:
+            with open(mf, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                manifest_languages.append(data.get("language"))
 
-    assert len(manifest_languages) == 11, f"Expected 11 language manifests, found {len(manifest_languages)}"
-    for lang in EXPECTED_LANGUAGES:
-        assert lang in manifest_languages, f"Missing manifest for language: {lang}"
+        assert len(manifest_languages) == 11, f"Expected 11 language manifests in {name}, found {len(manifest_languages)}"
+        for lang in EXPECTED_LANGUAGES:
+            assert lang in manifest_languages, f"Missing {name} manifest for language: {lang}"
 
 
 def test_manifest_schema_and_integrity() -> None:
-    """Verify schema integrity, categories, and field completeness for every manifest."""
+    """Verify schema integrity, categories, and field completeness for every dev manifest."""
     manifest_files = list(MANIFEST_DIR.glob("manifest_*.json"))
     required_keys = ["language", "version", "fixture_root", "scenarios", "records", "metadata"]
 
@@ -88,25 +91,70 @@ def test_manifest_schema_and_integrity() -> None:
 
 
 @pytest.mark.asyncio
-async def test_phase11_evaluator_execution() -> None:
-    """Verify execution of the Phase 11 accuracy evaluator across manifests."""
+async def test_phase11_evaluator_metrics_qualification_dev() -> None:
+    """Verify that undefined precision is reported as None/null and negative rejection is qualified."""
     from scripts.evaluate_phase11_accuracy import run_evaluation
 
     manifest_files = [str(mf) for mf in sorted(MANIFEST_DIR.glob("manifest_*.json"))]
-    ledger = await run_evaluation(manifest_files, output_path=None)
+    ledger = await run_evaluation(manifest_files, output_path=None, dataset_name="dev")
 
     assert ledger["total_languages"] == 11
     lang_map = {l["language"]: l for l in ledger["languages"]}
 
-    # Python should be actively resolved
-    py_metrics = lang_map["python"]["metrics"]
-    assert py_metrics["direct_invocation_recall"] == 1.0
-    assert py_metrics["direct_caller_precision"] == 1.0
-    assert py_metrics["negative_control_rejection_rate"] == 1.0
+    # Python: actively resolved, precision must be a float (1.0), and discriminating rejection
+    py = lang_map["python"]
+    assert py["metrics"]["direct_invocation_recall"] == 1.0
+    assert py["metrics"]["direct_caller_precision"] == 1.0
+    assert py["metrics"]["is_negative_rejection_vacuous"] is False
+    assert py["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
 
-    # All languages must satisfy the Zero Hallucination Gate (100% negative rejection)
-    for lang, data in lang_map.items():
-        assert data["metrics"]["negative_control_rejection_rate"] == 1.0, (
-            f"Language {lang} had negative control hallucinations: {data['negative_control_violations']}"
+    # Non-Python baseline languages: must have precision=None (undefined N/A) and vacuous negative rejection
+    for lang in ["rust", "go", "javascript", "typescript", "java", "cpp"]:
+        data = lang_map[lang]
+        preds = data["prediction_counts"]["total_predictions"]
+        assert preds == 0, f"Expected 0 predictions on baseline for {lang}, got {preds}"
+        assert data["metrics"]["direct_caller_precision"] is None, (
+            f"Expected undefined precision (None) for {lang} when TP+FP=0, got {data['metrics']['direct_caller_precision']}"
         )
+        assert data["metrics"]["is_negative_rejection_vacuous"] is True, (
+            f"Expected is_negative_rejection_vacuous=True for {lang}"
+        )
+        assert data["metrics"]["negative_control_status"] == "VACUOUS_PASS (0 predictions)"
 
+
+@pytest.mark.asyncio
+async def test_phase11_evaluator_holdout_dataset_execution() -> None:
+    """Verify holdout dataset execution across all 11 holdout manifests."""
+    from scripts.evaluate_phase11_accuracy import run_evaluation
+
+    manifest_files = [str(mf) for mf in sorted(HOLDOUT_MANIFEST_DIR.glob("manifest_*.json"))]
+    ledger = await run_evaluation(manifest_files, output_path=None, dataset_name="holdout")
+
+    assert ledger["total_languages"] == 11
+    lang_map = {l["language"]: l for l in ledger["languages"]}
+
+    py = lang_map["python"]
+    assert py["metrics"]["direct_invocation_recall"] == 1.0
+    assert py["metrics"]["direct_caller_precision"] == 1.0
+    assert py["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
+
+
+def test_fixture_toolchain_validations() -> None:
+    """Verify that fixture validation script executes and no available toolchains fail."""
+    from scripts.validate_phase11_fixtures import run_all_validations
+
+    report = run_all_validations()
+    assert report["summary"]["total_fixtures"] == 11
+    assert report["summary"]["validation_failed"] == 0, f"Found fixture validation failures: {report}"
+    passed_langs = [
+        lang for lang, res in report["fixtures"].items()
+        if res.get("status") == "VALIDATED_PASSED"
+    ]
+    assert "python" in passed_langs
+    assert "rust" in passed_langs
+    assert "go" in passed_langs
+    assert "javascript" in passed_langs
+    assert "typescript" in passed_langs
+    assert "java" in passed_langs
+    assert "dart_flutter" in passed_langs
+    assert "cpp" in passed_langs

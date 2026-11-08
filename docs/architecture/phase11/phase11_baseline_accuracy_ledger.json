@@ -1,18 +1,27 @@
 {
-  "milestone": "Phase 11A \u2014 Multi-Language Ground Truth Baseline",
-  "timestamp": "2026-11-08T06:09:03Z",
+  "milestone": "Phase 11A.1 \u2014 Multi-Language Ground Truth Baseline (dev)",
+  "dataset": "dev",
+  "timestamp": "2026-11-08T06:34:01Z",
   "total_languages": 11,
   "languages": [
     {
       "language": "cpp",
       "total_records": 7,
+      "prediction_counts": {
+        "predicted_callers": 0,
+        "predicted_tests": 0,
+        "predicted_graph_edges": 0,
+        "total_predictions": 0
+      },
       "metrics": {
         "direct_invocation_recall": 0.0,
-        "direct_caller_precision": 1.0,
+        "direct_caller_precision": null,
         "indirect_dispatch_recall": 0.0,
         "verified_broad_impact_recall": 0.0,
         "candidate_inclusive_broad_coverage": 0.0,
         "negative_control_rejection_rate": 1.0,
+        "negative_control_status": "VACUOUS_PASS (0 predictions)",
+        "is_negative_rejection_vacuous": true,
         "heuristic_segregation_rate": 0.0
       },
       "counts": {
@@ -36,13 +45,21 @@
     {
       "language": "csharp",
       "total_records": 7,
+      "prediction_counts": {
+        "predicted_callers": 0,
+        "predicted_tests": 0,
+        "predicted_graph_edges": 0,
+        "total_predictions": 0
+      },
       "metrics": {
         "direct_invocation_recall": 0.0,
-        "direct_caller_precision": 1.0,
+        "direct_caller_precision": null,
         "indirect_dispatch_recall": 0.0,
         "verified_broad_impact_recall": 0.0,
         "candidate_inclusive_broad_coverage": 0.0,
         "negative_control_rejection_rate": 1.0,
+        "negative_control_status": "VACUOUS_PASS (0 predictions)",
+        "is_negative_rejection_vacuous": true,
         "heuristic_segregation_rate": 0.0
       },
       "counts": {
@@ -66,13 +83,21 @@
     {
       "language": "dart",
       "total_records": 7,
+      "prediction_counts": {
+        "predicted_callers": 0,
+        "predicted_tests": 0,
+        "predicted_graph_edges": 0,
+        "total_predictions": 0
+      },
       "metrics": {
         "direct_invocation_recall": 0.0,
-        "direct_caller_precision": 1.0,
+        "direct_caller_precision": null,
         "indirect_dispatch_recall": 0.0,
         "verified_broad_impact_recall": 0.0,
         "candidate_inclusive_broad_coverage": 0.0,
         "negative_control_rejection_rate": 1.0,
+        "negative_control_status": "VACUOUS_PASS (0 predictions)",
+        "is_negative_rejection_vacuous": true,
         "heuristic_segregation_rate": 0.0
       },
       "counts": {
@@ -96,13 +121,21 @@
     {
       "language": "go",
       "total_records": 7,
+      "prediction_counts": {
+        "predicted_callers": 0,
+        "predicted_tests": 0,
+        "predicted_graph_edges": 0,
+        "total_predictions": 0
+      },
       "metrics": {
         "direct_invocation_recall": 0.0,
-        "direct_caller_precision": 1.0,
+        "direct_caller_precision": null,
         "indirect_dispatch_recall": 0.0,
         "verified_broad_impact_recall": 0.0,
         "candidate_inclusive_broad_coverage": 0.0,
         "negative_control_rejection_rate": 1.0,
+        "negative_control_status": "VACUOUS_PASS (0 predictions)",
+        "is_negative_rejection_vacuous": true,
         "heuristic_segregation_rate": 0.0
       },
       "counts": {
@@ -126,13 +159,21 @@
     {
       "language": "java",
       "total_records": 7,
+      "prediction_counts": {
+        "predicted_callers": 0,
+        "predicted_tests": 0,
+        "predicted_graph_edges": 0,
+        "total_predictions": 0
+      },
       "metrics": {
         "direct_invocation_recall": 0.0,
-        "direct_caller_precision": 1.0,
+        "direct_caller_precision": null,
         "indirect_dispatch_recall": 0.0,
         "verified_broad_impact_recall": 0.0,
         "candidate_inclusive_broad_coverage": 0.0,
         "negative_control_rejection_rate": 1.0,
+        "negative_control_status": "VACUOUS_PASS (0 predictions)",
+        "is_negative_rejection_vacuous": true,
         "heuristic_segregation_rate": 0.0
       },
       "counts": {
@@ -156,13 +197,21 @@
     {
       "language": "javascript",
       "total_records": 7,
+      "prediction_counts": {
+        "predicted_callers": 0,
+        "predicted_tests": 0,
+        "predicted_graph_edges": 0,
+        "total_predictions": 0
+      },
       "metrics": {
         "direct_invocation_recall": 0.0,
-        "direct_caller_precision": 1.0,
+        "direct_caller_precision": null,
         "indirect_dispatch_recall": 0.0,
         "verified_broad_impact_recall": 0.0,
         "candidate_inclusive_broad_coverage": 0.0,
         "negative_control_rejection_rate": 1.0,
+        "negative_control_status": "VACUOUS_PASS (0 predictions)",
+        "is_negative_rejection_vacuous": true,
         "heuristic_segregation_rate": 0.0
       },
       "counts": {
@@ -186,13 +235,21 @@
     {
       "language": "kotlin",
       "total_records": 7,
+      "prediction_counts": {
+        "predicted_callers": 0,
+        "predicted_tests": 0,
+        "predicted_graph_edges": 0,
+        "total_predictions": 0
+      },
       "metrics": {
         "direct_invocation_recall": 0.0,
-        "direct_caller_precision": 1.0,
+        "direct_caller_precision": null,
         "indirect_dispatch_recall": 0.0,
         "verified_broad_impact_recall": 0.0,
         "candidate_inclusive_broad_coverage": 0.0,
         "negative_control_rejection_rate": 1.0,
+        "negative_control_status": "VACUOUS_PASS (0 predictions)",
+        "is_negative_rejection_vacuous": true,
         "heuristic_segregation_rate": 0.0
       },
       "counts": {
@@ -216,13 +273,21 @@
     {
       "language": "php",
       "total_records": 7,
+      "prediction_counts": {
+        "predicted_callers": 0,
+        "predicted_tests": 0,
+        "predicted_graph_edges": 0,
+        "total_predictions": 0
+      },
       "metrics": {
         "direct_invocation_recall": 0.0,
-        "direct_caller_precision": 1.0,
+        "direct_caller_precision": null,
         "indirect_dispatch_recall": 0.0,
         "verified_broad_impact_recall": 0.0,
         "candidate_inclusive_broad_coverage": 0.0,
         "negative_control_rejection_rate": 1.0,
+        "negative_control_status": "VACUOUS_PASS (0 predictions)",
+        "is_negative_rejection_vacuous": true,
         "heuristic_segregation_rate": 0.0
       },
       "counts": {
@@ -246,6 +311,12 @@
     {
       "language": "python",
       "total_records": 7,
+      "prediction_counts": {
+        "predicted_callers": 2,
+        "predicted_tests": 1,
+        "predicted_graph_edges": 5,
+        "total_predictions": 8
+      },
       "metrics": {
         "direct_invocation_recall": 1.0,
         "direct_caller_precision": 1.0,
@@ -253,6 +324,8 @@
         "verified_broad_impact_recall": 1.0,
         "candidate_inclusive_broad_coverage": 0.8,
         "negative_control_rejection_rate": 1.0,
+        "negative_control_status": "VERIFIED_DISCRIMINATING",
+        "is_negative_rejection_vacuous": false,
         "heuristic_segregation_rate": 0.0
       },
       "counts": {
@@ -276,13 +349,21 @@
     {
       "language": "rust",
       "total_records": 7,
+      "prediction_counts": {
+        "predicted_callers": 0,
+        "predicted_tests": 0,
+        "predicted_graph_edges": 0,
+        "total_predictions": 0
+      },
       "metrics": {
         "direct_invocation_recall": 0.0,
-        "direct_caller_precision": 1.0,
+        "direct_caller_precision": null,
         "indirect_dispatch_recall": 0.0,
         "verified_broad_impact_recall": 0.0,
         "candidate_inclusive_broad_coverage": 0.0,
         "negative_control_rejection_rate": 1.0,
+        "negative_control_status": "VACUOUS_PASS (0 predictions)",
+        "is_negative_rejection_vacuous": true,
         "heuristic_segregation_rate": 0.0
       },
       "counts": {
@@ -306,13 +387,21 @@
     {
       "language": "typescript",
       "total_records": 7,
+      "prediction_counts": {
+        "predicted_callers": 0,
+        "predicted_tests": 0,
+        "predicted_graph_edges": 0,
+        "total_predictions": 0
+      },
       "metrics": {
         "direct_invocation_recall": 0.0,
-        "direct_caller_precision": 1.0,
+        "direct_caller_precision": null,
         "indirect_dispatch_recall": 0.0,
         "verified_broad_impact_recall": 0.0,
         "candidate_inclusive_broad_coverage": 0.0,
         "negative_control_rejection_rate": 1.0,
+        "negative_control_status": "VACUOUS_PASS (0 predictions)",
+        "is_negative_rejection_vacuous": true,
         "heuristic_segregation_rate": 0.0
       },
       "counts": {

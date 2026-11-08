@@ -5,12 +5,13 @@ Evaluates impact analysis accuracy across 11 programming languages:
 Python, Rust, Go, JavaScript, TypeScript, Java, PHP, Dart/Flutter, Kotlin, C#, and C++.
 
 Tracks:
-1. Direct Invocation Recall & Precision
+1. Direct Invocation Recall & Undefined Precision (N/A when TP+FP=0)
 2. Indirect Dispatch Recall
 3. Verified Broad Impact Recall
 4. Candidate-Inclusive Broad Coverage
-5. Negative Control Rejection Rate (Zero Hallucination Gate)
+5. Negative Control Rejection Rate (Distinguishing Verified Discriminating vs Vacuous Rejection)
 6. Heuristic Candidate Segregation Rate
+7. Total Prediction Counts
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ import os
 from pathlib import Path
 import sys
 import time
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 # Ensure pi_lite repository root is in sys.path
 PI_LITE_ROOT = "/home/kuldeep/Desktop/code/pi_lite"
@@ -32,6 +33,7 @@ from mcp_server.impact.engine import UnifiedImpactEngine
 from mcp_server.impact.models import UnifiedImpactQuery
 
 DEFAULT_MANIFEST_DIR = os.path.join(PI_LITE_ROOT, "docs/architecture/phase11/manifests")
+HOLDOUT_MANIFEST_DIR = os.path.join(PI_LITE_ROOT, "docs/architecture/phase11/manifests_holdout")
 DEFAULT_LEDGER_OUTPUT = os.path.join(PI_LITE_ROOT, "docs/architecture/phase11/phase11_baseline_accuracy_ledger.json")
 
 
@@ -39,11 +41,7 @@ def normalize_path(p: str) -> str:
     """Normalize file path for cross-platform comparison."""
     if not p:
         return ""
-    p = p.replace("\\", "/").strip("./")
-    # Strip common prefixes if present
-    for prefix in ["tests/fixtures/phase11/", "src/", "lib/", "pkg/"]:
-        pass
-    return p
+    return p.replace("\\", "/").strip("./")
 
 
 def load_manifest(manifest_path: str) -> dict[str, Any]:
@@ -82,7 +80,6 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
     """Evaluate scenario query results against an individual language ground-truth manifest."""
     language = manifest["language"]
     records = manifest["records"]
-    results_by_scenario = {res["scenario_id"]: res for res in scenario_results}
 
     # Record classifications
     gt_direct = [r for r in records if r.get("is_direct_invocation")]
@@ -107,6 +104,10 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
     heuristic_segregation_successes: Set[int] = set()
     heuristic_segregation_failures: Set[int] = set()
 
+    total_predicted_callers = 0
+    total_predicted_tests = 0
+    total_predicted_edges = 0
+
     for sc_res in scenario_results:
         sc_id = sc_res["scenario_id"]
         rep = sc_res["report"]
@@ -118,10 +119,13 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
         emitted_invocations = emitted_callers | emitted_tests
 
         emitted_edges = rep.get("graph_edges", []) or []
+        total_predicted_callers += len(emitted_callers)
+        total_predicted_tests += len(emitted_tests)
+        total_predicted_edges += len(emitted_edges)
+
         edge_map: Dict[str, List[dict[str, Any]]] = {}
         for edge in emitted_edges:
             src = edge.get("source", "")
-            # src can be "symbol:Name@path" or "file:path"
             src_path = src.split("@")[-1].replace("file:", "").replace("symbol:", "").strip()
             norm_src = normalize_path(src_path)
             edge_map.setdefault(norm_src, []).append(edge)
@@ -132,11 +136,9 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
         for rec in sc_records:
             rec_id = rec["id"]
             src_path = normalize_path(rec["source_file"])
-            category = rec["category"]
 
             # Negative Control Verification
             if rec.get("is_negative_control"):
-                # Must NOT be in emitted_callers or emitted_tests or verified graph edges
                 is_caller = src_path in emitted_callers or src_path in emitted_tests
                 has_verified_edge = any(
                     e.get("relationship") in ("calls", "dispatches_indirect")
@@ -152,7 +154,6 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
 
             # Heuristic Candidate Verification
             if rec.get("is_heuristic_candidate"):
-                # Should be in heuristic_candidates or low confidence edge, NOT in direct_callers
                 in_direct = src_path in emitted_callers
                 in_candidates = src_path in emitted_candidates
                 has_candidate_edge = any(
@@ -220,12 +221,17 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
             if emitted_file not in sc_valid_callers:
                 fp_direct.add(emitted_file)
 
-    # Compute Metrics
+    # Compute Metrics with Undefined Precision Handling
     num_gt_direct = len(gt_direct)
     num_tp_direct = len(tp_direct)
     num_fp_direct = len(fp_direct)
     direct_recall = (num_tp_direct / num_gt_direct) if num_gt_direct > 0 else 0.0
-    direct_precision = (num_tp_direct / (num_tp_direct + num_fp_direct)) if (num_tp_direct + num_fp_direct) > 0 else (1.0 if num_tp_direct == 0 and num_fp_direct == 0 else 0.0)
+
+    # Requirement A: If no predictions were made (TP+FP=0), precision is mathematically undefined (None / null)
+    if (num_tp_direct + num_fp_direct) == 0:
+        direct_precision: Optional[float] = None
+    else:
+        direct_precision = round(num_tp_direct / (num_tp_direct + num_fp_direct), 4)
 
     num_gt_indirect = len(gt_indirect)
     num_tp_indirect = len(tp_indirect)
@@ -241,7 +247,20 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
 
     num_gt_negatives = len(gt_negatives)
     num_violations = len(negative_control_violations)
-    negative_rejection_rate = ((num_gt_negatives - num_violations) / num_gt_negatives) if num_gt_negatives > 0 else 1.0
+
+    # Requirement A: Distinguish verified discriminating rejection from vacuous rejection
+    total_predictions = total_predicted_callers + total_predicted_tests + total_predicted_edges
+    is_vacuous_pass = (total_predictions == 0)
+
+    if num_violations > 0:
+        negative_rejection_status = "VIOLATION"
+        negative_rejection_rate = round((num_gt_negatives - num_violations) / num_gt_negatives, 4)
+    elif is_vacuous_pass:
+        negative_rejection_status = "VACUOUS_PASS (0 predictions)"
+        negative_rejection_rate = 1.0
+    else:
+        negative_rejection_status = "VERIFIED_DISCRIMINATING"
+        negative_rejection_rate = 1.0
 
     num_gt_heuristics = len(gt_heuristics)
     num_segregated = len(heuristic_segregation_successes)
@@ -250,13 +269,21 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
     return {
         "language": language,
         "total_records": len(records),
+        "prediction_counts": {
+            "predicted_callers": total_predicted_callers,
+            "predicted_tests": total_predicted_tests,
+            "predicted_graph_edges": total_predicted_edges,
+            "total_predictions": total_predictions,
+        },
         "metrics": {
             "direct_invocation_recall": round(direct_recall, 4),
-            "direct_caller_precision": round(direct_precision, 4),
+            "direct_caller_precision": direct_precision,  # null if TP+FP=0
             "indirect_dispatch_recall": round(indirect_recall, 4),
             "verified_broad_impact_recall": round(verified_broad_recall, 4),
             "candidate_inclusive_broad_coverage": round(candidate_broad_coverage, 4),
-            "negative_control_rejection_rate": round(negative_rejection_rate, 4),
+            "negative_control_rejection_rate": negative_rejection_rate,
+            "negative_control_status": negative_rejection_status,
+            "is_negative_rejection_vacuous": is_vacuous_pass,
             "heuristic_segregation_rate": round(heuristic_segregation_rate, 4),
         },
         "counts": {
@@ -282,6 +309,7 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
 async def run_evaluation(
     manifest_paths: list[str],
     output_path: str | None = None,
+    dataset_name: str = "dev",
 ) -> dict[str, Any]:
     """Run evaluation across all specified manifests."""
     engine = UnifiedImpactEngine()
@@ -289,7 +317,6 @@ async def run_evaluation(
 
     for manifest_path in manifest_paths:
         manifest = load_manifest(manifest_path)
-        lang = manifest["language"]
         fixture_root = manifest["fixture_root"]
         scenarios = manifest.get("scenarios", [])
 
@@ -302,7 +329,8 @@ async def run_evaluation(
         evaluations.append(eval_result)
 
     ledger = {
-        "milestone": "Phase 11A — Multi-Language Ground Truth Baseline",
+        "milestone": f"Phase 11A.1 — Multi-Language Ground Truth Baseline ({dataset_name})",
+        "dataset": dataset_name,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "total_languages": len(evaluations),
         "languages": evaluations,
@@ -317,58 +345,78 @@ async def run_evaluation(
 
 
 def print_summary_table(ledger: dict[str, Any]) -> None:
-    """Print ASCII summary table of multi-language accuracy metrics."""
+    """Print ASCII summary table of multi-language accuracy metrics with honest undefined precision."""
     languages = ledger.get("languages", [])
-    print("\n" + "=" * 98)
-    print(f"{'LANGUAGE':<14} | {'DIRECT REC':<10} | {'PRECISION':<10} | {'INDIR REC':<10} | {'BROAD REC':<10} | {'INCL COV':<10} | {'NEG REJ':<10} | {'STATUS'}")
-    print("-" * 98)
+    print("\n" + "=" * 108)
+    print(f"{'LANGUAGE':<13} | {'PREDICTIONS':<11} | {'DIRECT REC':<10} | {'PRECISION':<10} | {'INDIR REC':<9} | {'BROAD REC':<9} | {'NEG REJ':<15} | {'STATUS'}")
+    print("-" * 108)
     for lang_res in sorted(languages, key=lambda x: x["language"]):
         lang = lang_res["language"]
         m = lang_res["metrics"]
+        preds = lang_res.get("prediction_counts", {}).get("total_predictions", 0)
         d_rec = f"{m['direct_invocation_recall'] * 100:.1f}%"
-        prec = f"{m['direct_caller_precision'] * 100:.1f}%"
+
+        # Undefined precision handling
+        if m["direct_caller_precision"] is None:
+            prec = "N/A (0 pred)"
+        else:
+            prec = f"{m['direct_caller_precision'] * 100:.1f}%"
+
         ind_rec = f"{m['indirect_dispatch_recall'] * 100:.1f}%"
         b_rec = f"{m['verified_broad_impact_recall'] * 100:.1f}%"
-        i_cov = f"{m['candidate_inclusive_broad_coverage'] * 100:.1f}%"
-        neg_rej = f"{m['negative_control_rejection_rate'] * 100:.1f}%"
+
+        # Negative rejection qualification
+        if m.get("is_negative_rejection_vacuous"):
+            neg_rej = "VACUOUS (0)"
+        elif m["negative_control_rejection_rate"] < 1.0:
+            neg_rej = f"FAIL ({m['negative_control_rejection_rate'] * 100:.1f}%)"
+        else:
+            neg_rej = "100.0% (DISCRIM)"
 
         # Status
         if m["negative_control_rejection_rate"] < 1.0:
-            status = "FAIL (NEG_HALLUCINATION)"
+            status = "FAIL (HALLUCINATION)"
         elif m["direct_invocation_recall"] > 0:
-            status = "RESOLVED (ACTIVE)"
+            status = "ACTIVE_RESOLVED"
         else:
-            status = "BASELINE (READY_FOR_ADAPTER)"
+            status = "BASELINE (PREC=N/A, VACUOUS_NEG)"
 
-        print(f"{lang:<14} | {d_rec:<10} | {prec:<10} | {ind_rec:<10} | {b_rec:<10} | {i_cov:<10} | {neg_rej:<10} | {status}")
-    print("=" * 98 + "\n")
+        print(f"{lang:<13} | {preds:<11} | {d_rec:<10} | {prec:<10} | {ind_rec:<9} | {b_rec:<9} | {neg_rej:<15} | {status}")
+    print("=" * 108 + "\n")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Evaluate Pi Lite Phase 11 multi-language semantic accuracy.")
     parser.add_argument("--manifest", type=str, help="Specific manifest JSON file to evaluate.")
     parser.add_argument("--language", type=str, default="all", help="Language to evaluate ('all' or specific e.g. 'rust', 'go').")
+    parser.add_argument("--dataset", type=str, choices=["dev", "holdout"], default="dev", help="Dataset to evaluate: 'dev' or 'holdout'.")
+    parser.add_argument("--manifest-dir", type=str, help="Custom manifest directory.")
     parser.add_argument("--output", type=str, default=DEFAULT_LEDGER_OUTPUT, help="Output path for accuracy ledger JSON.")
     parser.add_argument("--fail-on-negatives", action="store_true", default=True, help="Exit non-zero if negative control violated.")
     args = parser.parse_args()
 
+    manifest_dir = args.manifest_dir or (HOLDOUT_MANIFEST_DIR if args.dataset == "holdout" else DEFAULT_MANIFEST_DIR)
+
     if args.manifest:
         manifest_files = [args.manifest]
     elif args.language != "all":
-        target = os.path.join(DEFAULT_MANIFEST_DIR, f"manifest_{args.language}.json")
+        target = os.path.join(manifest_dir, f"manifest_{args.language}.json")
         if not os.path.isfile(target):
             print(f"Error: manifest file {target} does not exist.")
             return 1
         manifest_files = [target]
     else:
+        if not os.path.isdir(manifest_dir):
+            print(f"Error: manifest directory {manifest_dir} does not exist.")
+            return 1
         manifest_files = sorted([
-            os.path.join(DEFAULT_MANIFEST_DIR, f)
-            for f in os.listdir(DEFAULT_MANIFEST_DIR)
+            os.path.join(manifest_dir, f)
+            for f in os.listdir(manifest_dir)
             if f.startswith("manifest_") and f.endswith(".json")
         ])
 
-    print(f"Running Phase 11 evaluation across {len(manifest_files)} language manifest(s)...")
-    ledger = asyncio.run(run_evaluation(manifest_files, args.output))
+    print(f"Running Phase 11 evaluation across {len(manifest_files)} {args.dataset} manifest(s)...")
+    ledger = asyncio.run(run_evaluation(manifest_files, args.output, dataset_name=args.dataset))
     print_summary_table(ledger)
 
     if args.output:
@@ -385,4 +433,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-
