@@ -30,6 +30,7 @@ from ..models import (
 from .base import ImpactProvider, ProviderResult, ProviderStatus
 from ..languages.rust import RustSemanticAdapter
 from ..languages.go import GoSemanticAdapter
+from ..languages.javascript import JavaScriptSemanticAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -964,6 +965,85 @@ class CodeImpactProvider(ImpactProvider):
 
                 # Stage 4: Semantic AST Analysis
                 adapter_res = go_adapter.analyze_candidates(
+                    candidate_files_to_scan,
+                    root,
+                    set(candidate_targets),
+                    target_types,
+                    target_stems,
+                    rel_target_str,
+                    class_to_methods,
+                )
+
+                entities.extend(adapter_res.entities)
+                edges.extend(adapter_res.edges)
+                warnings.extend(adapter_res.warnings)
+                direct_callers.extend(adapter_res.direct_callers)
+                tests_affected.extend(adapter_res.tests_affected)
+                heuristic_candidates.extend(adapter_res.heuristic_candidates)
+                invariant_tests_affected.extend(adapter_res.invariant_tests)
+                unresolved_callsites.extend(adapter_res.unresolved_callsites)
+
+                return ProviderResult(
+                    status=status,
+                    entities=entities,
+                    edges=edges,
+                    warnings=warnings,
+                    metadata={
+                        "symbols_analyzed": sorted(list(set(symbols_analyzed))),
+                        "direct_callers": sorted(list(set(direct_callers))),
+                        "tests_affected": sorted(list(set(tests_affected))),
+                        "heuristic_candidates": sorted(list(set(heuristic_candidates))),
+                        "invariant_tests": sorted(list(set(invariant_tests_affected))),
+                        "unresolved_callsites": unresolved_callsites,
+                        "files_scanned": scanned_files_count,
+                        "candidates_evaluated": len(candidate_files_to_scan),
+                        "cbm_index_used": False,
+                        "search_budget_exhausted": search_budget_exhausted,
+                        "ast_cache_stats": _AST_CACHE.stats,
+                    },
+                )
+
+            # Multi-language dispatch: JavaScript
+            is_js = any(f.endswith((".js", ".mjs", ".cjs", ".jsx")) for f in query.files)
+            if is_js:
+                js_adapter = JavaScriptSemanticAdapter()
+                target_types: set[str] = set()
+                rel_target_str = query.files[0].replace("\\", "/") if query.files else ""
+
+                for file_path in query.files:
+                    abs_path = root / file_path if not os.path.isabs(file_path) else Path(file_path)
+                    rel_path = file_path.replace("\\", "/")
+                    processed_target_files.add(abs_path)
+
+                    if abs_path.suffix in (".js", ".mjs", ".cjs", ".jsx") and abs_path.is_file():
+                        entities_def, targets_def, t_types, methods_map = js_adapter.extract_definitions(
+                            abs_path, rel_path, query.symbols
+                        )
+                        entities.extend(entities_def)
+                        for t in targets_def:
+                            if t not in candidate_targets:
+                                candidate_targets.append(t)
+                            if t not in symbols_analyzed:
+                                symbols_analyzed.append(t)
+                        target_types.update(t_types)
+                        class_to_methods.update(methods_map)
+
+                target_stems = {p.stem for p in processed_target_files if p.stem}
+
+                # Stage 0b: Public package / barrel exposure (index.js / main.js / package.json)
+                pkg_entities, pkg_edges = js_adapter.extract_package_exposures(
+                    root, list(processed_target_files), candidate_targets, target_types, target_stems
+                )
+                entities.extend(pkg_entities)
+                edges.extend(pkg_edges)
+
+                # Stage 1-3: Candidate Discovery
+                candidate_files_to_scan, scanned_files_count, search_budget_exhausted = js_adapter.discover_candidates(
+                    root, set(candidate_targets), target_stems, target_types, processed_target_files, max_scan_budget
+                )
+
+                # Stage 4: Semantic AST Analysis
+                adapter_res = js_adapter.analyze_candidates(
                     candidate_files_to_scan,
                     root,
                     set(candidate_targets),
