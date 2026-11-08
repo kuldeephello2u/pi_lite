@@ -228,13 +228,60 @@ class CallSiteVisitor(ast.NodeVisitor):
                         })
         self.generic_visit(node)
 
+    def _inspect_node_mock_assertions(self, node: ast.AST) -> tuple[dict[str, str], list[str]]:
+        """Inspects AST subtree for mock assertions (.assert_not_called, .assert_never_called).
+
+        Returns:
+            (direct_target_mocks: {target_sym: call_expr}, underlying_mocks: [call_expr])
+        """
+        direct_target_mocks: dict[str, str] = {}
+        underlying_mocks: list[str] = []
+
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
+                if sub.func.attr in ("assert_not_called", "assert_never_called"):
+                    receiver_text = ""
+                    val = sub.func.value
+                    if isinstance(val, ast.Name):
+                        receiver_text = val.id
+                    elif isinstance(val, ast.Attribute):
+                        parts = []
+                        curr: Any = val
+                        while isinstance(curr, ast.Attribute):
+                            parts.append(curr.attr)
+                            curr = curr.value
+                        if isinstance(curr, ast.Name):
+                            parts.append(curr.id)
+                        receiver_text = ".".join(reversed(parts))
+
+                    call_expr = f"{receiver_text}.{sub.func.attr}()" if receiver_text else f"{sub.func.attr}()"
+                    underlying_mocks.append(call_expr)
+
+                    for sym in self.target_symbols:
+                        if sym.lower() in receiver_text.lower():
+                            direct_target_mocks[sym] = call_expr
+
+        return direct_target_mocks, underlying_mocks
+
     def _check_test_invariants(self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
         if not self.is_test:
             return
-        doc = ast.get_docstring(node)
-        if not doc:
+
+        has_link = True
+        if self.target_module_stems:
+            has_link = (
+                any(stem in self.imported_modules for stem in self.target_module_stems)
+                or any(sym in self.imported_modules for sym in self.target_symbols)
+                or any(stem in self.file_rel for stem in self.target_module_stems)
+            )
+
+        if not has_link:
             return
-        doc_lower = doc.lower()
+
+        direct_target_mocks, underlying_mocks = self._inspect_node_mock_assertions(node)
+        doc = ast.get_docstring(node)
+        doc_lower = doc.lower() if doc else ""
+
         neg_phrases = (
             "must not",
             "never call",
@@ -245,33 +292,56 @@ class CallSiteVisitor(ast.NodeVisitor):
             "zero mutation",
             "read-only",
         )
-        if not any(phrase in doc_lower for phrase in neg_phrases):
-            return
-
-        has_link = True
-        if self.target_module_stems:
-            has_link = (
-                any(stem in self.imported_modules for stem in self.target_module_stems)
-                or any(stem in self.file_rel for stem in self.target_module_stems)
-            )
-
-        if not has_link:
-            return
+        has_doc_invariant_intent = bool(doc_lower and any(phrase in doc_lower for phrase in neg_phrases))
+        line_no = getattr(node, "lineno", 0)
 
         for sym in self.target_symbols:
-            if sym in doc:
-                line_no = getattr(node, "lineno", 0)
+            # Level 3: Direct mock of target asserted not called -> verified_negative_invariant_test (STATIC_RESOLVED, confidence 0.90)
+            if sym in direct_target_mocks:
+                call_expr = direct_target_mocks[sym]
                 self.invariant_tests.append({
                     "caller": node.name,
                     "symbol": sym,
                     "line": line_no,
-                    "evidence": f"Negative invariant test in {self.file_rel}:{line_no}: '{doc.strip()}'",
+                    "evidence": f"Direct negative invariant assertion in {self.file_rel}:{line_no}: {call_expr}",
+                    "docstring": doc.strip() if doc else "",
+                    "test_intent": TestIntent.NEGATIVE_ASSERTION.value,
+                    "confidence": 0.90,
+                    "tier": ConfidenceTier.CONFIRMED_DIRECT.value,
+                    "classification": "verified_negative_invariant_test",
+                    "res_evidence": ResolutionEvidence.STATIC_RESOLVED.value,
+                    "binding_strength": BindingStrength.EXACT_AST_SYMBOL.value,
+                })
+            # Level 2: Docstring invariant intent + underlying mock assertion -> candidate_invariant_test (HEURISTIC_TEXTUAL, confidence 0.70)
+            elif doc and (sym in doc) and has_doc_invariant_intent and underlying_mocks:
+                underlying_summary = ", ".join(underlying_mocks[:2])
+                self.invariant_tests.append({
+                    "caller": node.name,
+                    "symbol": sym,
+                    "line": line_no,
+                    "evidence": f"Candidate invariant test in {self.file_rel}:{line_no}: '{doc.strip()}' with assertions [{underlying_summary}]",
                     "docstring": doc.strip(),
                     "test_intent": TestIntent.NEGATIVE_ASSERTION.value,
-                    "confidence": 0.85,
-                    "tier": ConfidenceTier.CONFIRMED_DIRECT.value,
-                    "classification": "negative_invariant_test",
-                    "res_evidence": ResolutionEvidence.STATIC_RESOLVED.value,
+                    "confidence": 0.70,
+                    "tier": ConfidenceTier.INFERRED_CONTRACT.value,
+                    "classification": "candidate_invariant_test",
+                    "res_evidence": ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                    "binding_strength": BindingStrength.DOCSTRING_ASSERTION.value,
+                })
+            # Level 1: Method mentioned in docstring -> candidate_test_relationship (HEURISTIC_TEXTUAL, confidence 0.50)
+            elif doc and (sym in doc):
+                self.invariant_tests.append({
+                    "caller": node.name,
+                    "symbol": sym,
+                    "line": line_no,
+                    "evidence": f"Candidate test relationship in {self.file_rel}:{line_no}: '{doc.strip()}'",
+                    "docstring": doc.strip(),
+                    "test_intent": TestIntent.NEGATIVE_ASSERTION.value if has_doc_invariant_intent else TestIntent.DIRECT_EXECUTION.value,
+                    "confidence": 0.50,
+                    "tier": ConfidenceTier.INFERRED_CONTRACT.value,
+                    "classification": "candidate_test_relationship",
+                    "res_evidence": ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                    "binding_strength": BindingStrength.DOCSTRING_ASSERTION.value,
                 })
 
     def _check_decorators(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
@@ -1275,13 +1345,18 @@ class CodeImpactProvider(ImpactProvider):
                                     confidence=inv_test["confidence"],
                                     tier=inv_test["tier"],
                                     severity=ImpactSeverity.LOW.value,
-                                    reason=f"Negative invariant test verifying {c_sym} is not executed",
+                                    reason=f"Invariant test relationship for {c_sym} ({inv_test['classification']})",
                                     evidence=inv_test["evidence"],
                                     classification=inv_test["classification"],
                                     direct_or_transitive="transitive",
                                     hop_distance=1,
                                     resolution_evidence=inv_test["res_evidence"],
-                                    metadata={"target_symbol": c_sym, "line": inv_test["line"], "test_intent": inv_test["test_intent"]},
+                                    metadata={
+                                        "target_symbol": c_sym,
+                                        "line": inv_test["line"],
+                                        "test_intent": inv_test["test_intent"],
+                                        "binding_strength": inv_test.get("binding_strength", BindingStrength.DOCSTRING_ASSERTION.value),
+                                    },
                                 )
                             )
                             edges.append(
@@ -1290,6 +1365,10 @@ class CodeImpactProvider(ImpactProvider):
                                     target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
                                     test_intent=inv_test["test_intent"],
                                     confidence=inv_test["confidence"],
+                                    tier=inv_test["tier"],
+                                    resolution_evidence=inv_test["res_evidence"],
+                                    classification=inv_test["classification"],
+                                    binding=inv_test.get("binding_strength", BindingStrength.DOCSTRING_ASSERTION.value),
                                     evidence=inv_test["evidence"],
                                     line_number=inv_test["line"],
                                 )

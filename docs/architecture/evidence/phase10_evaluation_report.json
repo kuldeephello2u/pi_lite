@@ -18,19 +18,19 @@
   },
   "per_scenario": {
     "Q1": {
-      "duration_ms": 273.83,
+      "duration_ms": 260.28,
       "direct_invocations": "9/9",
       "broad_external_impact": "10/10",
       "inclusive_impact": "11/11"
     },
     "Q2": {
-      "duration_ms": 239.96,
+      "duration_ms": 264.93,
       "direct_invocations": "3/3",
       "broad_external_impact": "3/3",
       "inclusive_impact": "4/4"
     },
     "Q3": {
-      "duration_ms": 1399.89,
+      "duration_ms": 1779.36,
       "direct_invocations": "5/5",
       "broad_external_impact": "7/7",
       "inclusive_impact": "8/8"

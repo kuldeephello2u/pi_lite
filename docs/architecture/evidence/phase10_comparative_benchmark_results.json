@@ -1,0 +1,329 @@
+{
+  "workspace": "/home/kuldeep/Desktop/code/listing_engine_main",
+  "baseline": {
+    "repo_label": "Baseline main (554668a)",
+    "repo_path": "/tmp/pi_lite_main_baseline",
+    "scenarios": {
+      "Q1": {
+        "scenario_id": "Q1",
+        "target_symbol": "execute_live_submission",
+        "target_file": "catalog/amazon/submission.py",
+        "cold_ms": 253.92,
+        "warm_ms_runs": [
+          195.67,
+          226.71,
+          236.06,
+          234.03,
+          228.63
+        ],
+        "warm_p50_ms": 228.63,
+        "warm_p95_ms": 236.06,
+        "warm_min_ms": 195.67,
+        "warm_max_ms": 236.06,
+        "warm_mean_ms": 224.22,
+        "cold_cache_stats": {
+          "hits": 0,
+          "misses": 16,
+          "evictions": 0,
+          "oversized_rejections": 0,
+          "size": 16,
+          "maxsize": 1024,
+          "bytes_used": 18490560,
+          "max_bytes": 268435456,
+          "max_entry_bytes": 8388608,
+          "multiplier": 48,
+          "peak_rss_mb": 37.08
+        },
+        "final_cache_stats": {
+          "hits": 80,
+          "misses": 16,
+          "evictions": 0,
+          "oversized_rejections": 0,
+          "size": 16,
+          "maxsize": 1024,
+          "bytes_used": 18490560,
+          "max_bytes": 268435456,
+          "max_entry_bytes": 8388608,
+          "multiplier": 48,
+          "peak_rss_mb": 38.07
+        },
+        "direct_callers_count": 4,
+        "tests_affected_count": 27,
+        "heuristic_candidates_count": 0,
+        "invariant_tests_count": 0
+      },
+      "Q2": {
+        "scenario_id": "Q2",
+        "target_symbol": "record_atomic_submission_sync",
+        "target_file": "catalog/storage/submission_sync.py",
+        "cold_ms": 269.98,
+        "warm_ms_runs": [
+          223.44,
+          194.27,
+          192.01,
+          199.47,
+          221.62
+        ],
+        "warm_p50_ms": 199.47,
+        "warm_p95_ms": 223.44,
+        "warm_min_ms": 192.01,
+        "warm_max_ms": 223.44,
+        "warm_mean_ms": 206.16,
+        "cold_cache_stats": {
+          "hits": 0,
+          "misses": 5,
+          "evictions": 0,
+          "oversized_rejections": 0,
+          "size": 5,
+          "maxsize": 1024,
+          "bytes_used": 10390224,
+          "max_bytes": 268435456,
+          "max_entry_bytes": 8388608,
+          "multiplier": 48,
+          "peak_rss_mb": 38.6
+        },
+        "final_cache_stats": {
+          "hits": 25,
+          "misses": 5,
+          "evictions": 0,
+          "oversized_rejections": 0,
+          "size": 5,
+          "maxsize": 1024,
+          "bytes_used": 10390224,
+          "max_bytes": 268435456,
+          "max_entry_bytes": 8388608,
+          "multiplier": 48,
+          "peak_rss_mb": 38.6
+        },
+        "direct_callers_count": 2,
+        "tests_affected_count": 7,
+        "heuristic_candidates_count": 0,
+        "invariant_tests_count": 0
+      },
+      "Q3": {
+        "scenario_id": "Q3",
+        "target_symbol": "reconcile",
+        "target_file": "catalog/reconciliation/reconciler.py",
+        "cold_ms": 1576.87,
+        "warm_ms_runs": [
+          695.14,
+          713.3,
+          595.91,
+          691.94,
+          648.25
+        ],
+        "warm_p50_ms": 691.94,
+        "warm_p95_ms": 713.3,
+        "warm_min_ms": 595.91,
+        "warm_max_ms": 713.3,
+        "warm_mean_ms": 668.91,
+        "cold_cache_stats": {
+          "hits": 0,
+          "misses": 90,
+          "evictions": 0,
+          "oversized_rejections": 0,
+          "size": 90,
+          "maxsize": 1024,
+          "bytes_used": 155045664,
+          "max_bytes": 268435456,
+          "max_entry_bytes": 8388608,
+          "multiplier": 48,
+          "peak_rss_mb": 124.64
+        },
+        "final_cache_stats": {
+          "hits": 450,
+          "misses": 90,
+          "evictions": 0,
+          "oversized_rejections": 0,
+          "size": 90,
+          "maxsize": 1024,
+          "bytes_used": 155045664,
+          "max_bytes": 268435456,
+          "max_entry_bytes": 8388608,
+          "multiplier": 48,
+          "peak_rss_mb": 125.63
+        },
+        "direct_callers_count": 14,
+        "tests_affected_count": 48,
+        "heuristic_candidates_count": 0,
+        "invariant_tests_count": 0
+      }
+    }
+  },
+  "feature": {
+    "repo_label": "Feature branch (Phase 10D)",
+    "repo_path": "/home/kuldeep/Desktop/code/pi_lite",
+    "scenarios": {
+      "Q1": {
+        "scenario_id": "Q1",
+        "target_symbol": "execute_live_submission",
+        "target_file": "catalog/amazon/submission.py",
+        "cold_ms": 317.87,
+        "warm_ms_runs": [
+          233.32,
+          235.39,
+          221.15,
+          197.14,
+          209.26
+        ],
+        "warm_p50_ms": 221.15,
+        "warm_p95_ms": 235.39,
+        "warm_min_ms": 197.14,
+        "warm_max_ms": 235.39,
+        "warm_mean_ms": 219.25,
+        "cold_cache_stats": {
+          "hits": 0,
+          "misses": 17,
+          "evictions": 0,
+          "oversized_rejections": 0,
+          "size": 17,
+          "maxsize": 1024,
+          "bytes_used": 18739200,
+          "max_bytes": 268435456,
+          "max_entry_bytes": 8388608,
+          "multiplier": 48,
+          "peak_rss_mb": 38.16
+        },
+        "final_cache_stats": {
+          "hits": 85,
+          "misses": 17,
+          "evictions": 0,
+          "oversized_rejections": 0,
+          "size": 17,
+          "maxsize": 1024,
+          "bytes_used": 18739200,
+          "max_bytes": 268435456,
+          "max_entry_bytes": 8388608,
+          "multiplier": 48,
+          "peak_rss_mb": 38.68
+        },
+        "direct_callers_count": 3,
+        "tests_affected_count": 27,
+        "heuristic_candidates_count": 2,
+        "invariant_tests_count": 1
+      },
+      "Q2": {
+        "scenario_id": "Q2",
+        "target_symbol": "record_atomic_submission_sync",
+        "target_file": "catalog/storage/submission_sync.py",
+        "cold_ms": 262.46,
+        "warm_ms_runs": [
+          221.14,
+          206.75,
+          186.34,
+          192.0,
+          189.23
+        ],
+        "warm_p50_ms": 192.0,
+        "warm_p95_ms": 221.14,
+        "warm_min_ms": 186.34,
+        "warm_max_ms": 221.14,
+        "warm_mean_ms": 199.09,
+        "cold_cache_stats": {
+          "hits": 0,
+          "misses": 6,
+          "evictions": 0,
+          "oversized_rejections": 0,
+          "size": 6,
+          "maxsize": 1024,
+          "bytes_used": 10391248,
+          "max_bytes": 268435456,
+          "max_entry_bytes": 8388608,
+          "multiplier": 48,
+          "peak_rss_mb": 38.81
+        },
+        "final_cache_stats": {
+          "hits": 30,
+          "misses": 6,
+          "evictions": 0,
+          "oversized_rejections": 0,
+          "size": 6,
+          "maxsize": 1024,
+          "bytes_used": 10391248,
+          "max_bytes": 268435456,
+          "max_entry_bytes": 8388608,
+          "multiplier": 48,
+          "peak_rss_mb": 38.81
+        },
+        "direct_callers_count": 2,
+        "tests_affected_count": 8,
+        "heuristic_candidates_count": 0,
+        "invariant_tests_count": 0
+      },
+      "Q3": {
+        "scenario_id": "Q3",
+        "target_symbol": "reconcile",
+        "target_file": "catalog/reconciliation/reconciler.py",
+        "cold_ms": 1749.84,
+        "warm_ms_runs": [
+          646.54,
+          662.8,
+          717.12,
+          678.25,
+          691.44
+        ],
+        "warm_p50_ms": 678.25,
+        "warm_p95_ms": 717.12,
+        "warm_min_ms": 646.54,
+        "warm_max_ms": 717.12,
+        "warm_mean_ms": 679.23,
+        "cold_cache_stats": {
+          "hits": 1,
+          "misses": 90,
+          "evictions": 0,
+          "oversized_rejections": 0,
+          "size": 90,
+          "maxsize": 1024,
+          "bytes_used": 155045664,
+          "max_bytes": 268435456,
+          "max_entry_bytes": 8388608,
+          "multiplier": 48,
+          "peak_rss_mb": 125.29
+        },
+        "final_cache_stats": {
+          "hits": 456,
+          "misses": 90,
+          "evictions": 0,
+          "oversized_rejections": 0,
+          "size": 90,
+          "maxsize": 1024,
+          "bytes_used": 155045664,
+          "max_bytes": 268435456,
+          "max_entry_bytes": 8388608,
+          "multiplier": 48,
+          "peak_rss_mb": 125.79
+        },
+        "direct_callers_count": 3,
+        "tests_affected_count": 19,
+        "heuristic_candidates_count": 25,
+        "invariant_tests_count": 2
+      }
+    }
+  },
+  "comparison_summary": {
+    "Q1": {
+      "cold_delta_ms": 63.95,
+      "warm_p50_delta_ms": -7.48,
+      "warm_p95_delta_ms": -0.67,
+      "baseline_p50_ms": 228.63,
+      "feature_p50_ms": 221.15,
+      "p50_speedup_ratio": 1.03
+    },
+    "Q2": {
+      "cold_delta_ms": -7.52,
+      "warm_p50_delta_ms": -7.47,
+      "warm_p95_delta_ms": -2.3,
+      "baseline_p50_ms": 199.47,
+      "feature_p50_ms": 192.0,
+      "p50_speedup_ratio": 1.04
+    },
+    "Q3": {
+      "cold_delta_ms": 172.97,
+      "warm_p50_delta_ms": -13.69,
+      "warm_p95_delta_ms": 3.82,
+      "baseline_p50_ms": 691.94,
+      "feature_p50_ms": 678.25,
+      "p50_speedup_ratio": 1.02
+    }
+  }
+}

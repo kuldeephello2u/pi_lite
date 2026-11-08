@@ -244,9 +244,13 @@ class UnifiedImpactEdge:
         confidence: float = 0.90,
         evidence: str = "",
         line_number: int | None = None,
+        tier: str = ConfidenceTier.CONFIRMED_DIRECT.value,
+        resolution_evidence: str = ResolutionEvidence.STATIC_RESOLVED.value,
+        classification: str = "test_coverage",
+        binding: str = BindingStrength.EXACT_AST_SYMBOL.value,
         attributes: dict[str, Any] | None = None,
     ) -> UnifiedImpactEdge:
-        """Factory for verified test coverage.
+        """Factory for verified test coverage or candidate test relationship.
 
         execution_observed is None by default (static analysis does not establish runtime execution).
         Set to True only when verified by test-runner execution telemetry.
@@ -254,6 +258,7 @@ class UnifiedImpactEdge:
         attrs = dict(attributes or {})
         attrs["test_intent"] = test_intent
         attrs["execution_observed"] = execution_observed
+        attrs["binding_strength"] = binding
         if line_number is not None:
             attrs["line_number"] = line_number
         return cls(
@@ -261,11 +266,11 @@ class UnifiedImpactEdge:
             target=target,
             relationship=EdgeRelationship.COVERS_TEST.value,
             confidence=confidence,
-            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+            tier=tier,
             severity=ImpactSeverity.LOW.value,
             evidence=evidence,
-            classification="test_coverage",
-            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+            classification=classification,
+            resolution_evidence=resolution_evidence,
             attributes=attrs,
         )
 

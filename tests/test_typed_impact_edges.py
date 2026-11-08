@@ -273,3 +273,93 @@ async def test_code_impact_provider_presentation_invariants_and_typed_edges(tmp_
     ind_edges = [e for e in res.edges if e.relationship == "dispatches_indirect"]
     assert len(ind_edges) == 1
     assert "adapter.py" in ind_edges[0].source
+
+
+@pytest.mark.asyncio
+async def test_invariant_test_evidence_taxonomy_levels(tmp_path):
+    """Verifies the three-tier evidence qualification taxonomy for test invariants:
+    1. Method mentioned in docstring -> candidate_test_relationship (HEURISTIC_TEXTUAL, confidence 0.50).
+    2. Docstring invariant intent + underlying mock assertion -> candidate_invariant_test (HEURISTIC_TEXTUAL, confidence 0.70).
+    3. Direct mock of target asserted not called -> verified_negative_invariant_test (STATIC_RESOLVED, confidence 0.90).
+    """
+    pkg_dir = tmp_path / "pkg"
+    pkg_dir.mkdir()
+    target_file = pkg_dir / "service.py"
+    target_file.write_text(
+        "class OrderService:\n"
+        "    def cancel_order(self, order_id):\n"
+        "        pass\n"
+    )
+
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+
+    # Level 1: Mentioned in docstring only
+    l1_file = tests_dir / "test_docstring_only.py"
+    l1_file.write_text(
+        "from pkg.service import OrderService\n"
+        "class TestDocumentation:\n"
+        "    '''cancel_order is tested for boundary conditions.'''\n"
+        "    def test_doc(self):\n"
+        "        assert True\n"
+    )
+
+    # Level 2: Invariant intent + underlying mock assertion
+    l2_file = tests_dir / "test_invariant_underlying.py"
+    l2_file.write_text(
+        "from pkg.service import OrderService\n"
+        "class TestPreflightInvariant:\n"
+        "    '''cancel_order must not be called during dry run.'''\n"
+        "    def test_dry_run(self):\n"
+        "        mock_api_client.delete_endpoint.assert_not_called()\n"
+    )
+
+    # Level 3: Direct mock assertion of target
+    l3_file = tests_dir / "test_invariant_direct.py"
+    l3_file.write_text(
+        "from pkg.service import OrderService\n"
+        "def test_direct_cancel_guard():\n"
+        "    mock_cancel_order.assert_not_called()\n"
+    )
+
+    from mcp_server.impact.providers.code import CodeImpactProvider
+    from mcp_server.impact.models import UnifiedImpactQuery
+
+    provider = CodeImpactProvider()
+    query = UnifiedImpactQuery(
+        files=["pkg/service.py"],
+        symbols=["cancel_order"],
+        workspace_root=str(tmp_path),
+        include_db=False,
+        include_topology=False,
+        include_docs=False,
+    )
+    res = await provider.analyze(query, {})
+
+    # Check edges
+    covers_edges = [e for e in res.edges if e.relationship == "covers_test"]
+    assert len(covers_edges) == 3
+
+    # Check Level 1 edge
+    e1 = next(e for e in covers_edges if "test_docstring_only.py" in e.source)
+    assert e1.classification == "candidate_test_relationship"
+    assert e1.resolution_evidence == "HEURISTIC_TEXTUAL"
+    assert e1.confidence == 0.50
+    assert e1.tier == "inferred_contract"
+
+    # Check Level 2 edge
+    e2 = next(e for e in covers_edges if "test_invariant_underlying.py" in e.source)
+    assert e2.classification == "candidate_invariant_test"
+    assert e2.resolution_evidence == "HEURISTIC_TEXTUAL"
+    assert e2.confidence == 0.70
+    assert e2.tier == "inferred_contract"
+    assert e2.attributes["test_intent"] == "negative_assertion"
+
+    # Check Level 3 edge
+    e3 = next(e for e in covers_edges if "test_invariant_direct.py" in e.source)
+    assert e3.classification == "verified_negative_invariant_test"
+    assert e3.resolution_evidence == "STATIC_RESOLVED"
+    assert e3.confidence == 0.90
+    assert e3.tier == "confirmed_direct"
+    assert e3.attributes["test_intent"] == "negative_assertion"
+
