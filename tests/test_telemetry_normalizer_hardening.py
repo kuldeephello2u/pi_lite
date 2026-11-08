@@ -161,6 +161,28 @@ async def test_read_only_tools_reject_unknown_arguments():
 
 
 @pytest.mark.asyncio
+async def test_unrelated_mcp_tool_strictly_rejects_arbitrary_kwargs():
+    """Regression test: verifies unrelated non-telemetry MCP tools (query_graph, scan_topology)
+    strictly reject unexpected or arbitrary kwargs at the middleware boundary.
+    """
+    for tool_name, valid_args in [
+        ("query_graph", {"query": "MATCH (n) RETURN n"}),
+        ("scan_topology", {"root_path": "/tmp", "mode": "cached"}),
+    ]:
+        payload = dict(valid_args)
+        payload["unexpected_injected_argument"] = "arbitrary_value_123"
+        payload["silent_bypass_attempt"] = True
+
+        with pytest.raises(ToolError) as exc_info:
+            await mcp.call_tool(tool_name, payload)
+
+        err_msg = str(exc_info.value)
+        assert f"Tool '{tool_name}' strictly rejects unknown arguments" in err_msg
+        assert "unexpected_injected_argument" in err_msg
+        assert "silent_bypass_attempt" in err_msg
+
+
+@pytest.mark.asyncio
 async def test_state_changing_tools_reject_unknown_arguments():
     """Verify state-changing execution tools (e.g. manage_adr) strictly reject unknown arguments."""
     with pytest.raises(ToolError) as exc_info:

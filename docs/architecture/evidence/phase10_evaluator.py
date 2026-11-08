@@ -73,7 +73,8 @@ def evaluate_relationship_aware(manifest: dict[str, Any], query_results: list[di
     indirect_dispatch_tp = set()
     indirect_dispatch_fn = set()
 
-    broad_impact_discovered = set()
+    verified_broad_impact_discovered = set()
+    candidate_broad_impact_discovered = set()
     inclusive_impact_discovered = set()
     definition_discovered = set()
 
@@ -89,7 +90,8 @@ def evaluate_relationship_aware(manifest: dict[str, Any], query_results: list[di
 
         sc_gt_direct = {normalize_path(r["file_path"]) for r in sc_records if r["is_direct_invocation"]}
         sc_gt_indirect = {normalize_path(r["file_path"]) for r in sc_records if r["is_indirect_dispatch"]}
-        sc_gt_broad = {normalize_path(r["file_path"]) for r in sc_records if r["is_external_broad_impact"]}
+        sc_gt_verified_broad = {normalize_path(r["file_path"]) for r in sc_records if r.get("is_verified_broad_impact")}
+        sc_gt_candidate_broad = {normalize_path(r["file_path"]) for r in sc_records if r.get("is_candidate_broad_impact", r.get("is_external_broad_impact"))}
         sc_gt_inclusive = {normalize_path(r["file_path"]) for r in sc_records if r["is_inclusive_impact"]}
         sc_gt_defs = {normalize_path(r["file_path"]) for r in sc_records if r["category"] == "DEFINES_SYMBOL"}
         sc_gt_spurious = {normalize_path(r["file_path"]) for r in sc_records if r["is_spurious_excluded"]}
@@ -133,10 +135,27 @@ def evaluate_relationship_aware(manifest: dict[str, Any], query_results: list[di
             else:
                 indirect_dispatch_fn.add((sc_id, f))
 
-        # Check broad external impact
-        for f in sc_gt_broad:
-            if f in emitted_invocations or any(f in normalize_path(e.get("path", "")) for e in emitted_entities) or any(f in normalize_path(edge.get("source", "")) for edge in emitted_edges):
-                broad_impact_discovered.add((sc_id, f))
+        # Check verified broad external impact (must meet strict verification standard: STATIC_RESOLVED edge or invocation)
+        for f in sc_gt_verified_broad:
+            is_verified = (
+                f in emitted_invocations
+                or any(
+                    f in normalize_path(edge.get("source", ""))
+                    for edge in emitted_edges
+                    if edge.get("resolution_evidence") == "STATIC_RESOLVED"
+                )
+            )
+            if is_verified:
+                verified_broad_impact_discovered.add((sc_id, f))
+
+        # Check candidate-inclusive broad external impact (includes heuristic candidates)
+        for f in sc_gt_candidate_broad:
+            if (
+                f in emitted_invocations
+                or any(f in normalize_path(e.get("path", "")) for e in emitted_entities)
+                or any(f in normalize_path(edge.get("source", "")) for edge in emitted_edges)
+            ):
+                candidate_broad_impact_discovered.add((sc_id, f))
 
         # Check inclusive impact
         for f in sc_gt_inclusive:
@@ -165,7 +184,8 @@ def evaluate_relationship_aware(manifest: dict[str, Any], query_results: list[di
         per_scenario_metrics[sc_id] = {
             "duration_ms": round(res["duration_ms"], 2),
             "direct_invocations": f"{len(direct_invocations_tp & {(sc_id, x) for x in sc_gt_direct})}/{len(sc_gt_direct)}",
-            "broad_external_impact": f"{len(broad_impact_discovered & {(sc_id, x) for x in sc_gt_broad})}/{len(sc_gt_broad)}",
+            "verified_broad_impact": f"{len(verified_broad_impact_discovered & {(sc_id, x) for x in sc_gt_verified_broad})}/{len(sc_gt_verified_broad)}",
+            "candidate_broad_impact": f"{len(candidate_broad_impact_discovered & {(sc_id, x) for x in sc_gt_candidate_broad})}/{len(sc_gt_candidate_broad)}",
             "inclusive_impact": f"{len(inclusive_impact_discovered & {(sc_id, x) for x in sc_gt_inclusive})}/{len(sc_gt_inclusive)}",
         }
 
@@ -174,7 +194,8 @@ def evaluate_relationship_aware(manifest: dict[str, Any], query_results: list[di
     gt_indirect_total = 1
     gt_combined_invocations_total = 18
     gt_definitions_total = 3
-    gt_broad_external_total = 20
+    gt_verified_broad_total = 19
+    gt_candidate_broad_total = 20
     gt_inclusive_total = 23
 
     direct_recall = len(direct_invocations_tp) / gt_direct_total
@@ -187,7 +208,8 @@ def evaluate_relationship_aware(manifest: dict[str, Any], query_results: list[di
     indirect_recall = len(indirect_dispatch_tp) / gt_indirect_total
     combined_invocation_recall = (len(direct_invocations_tp) + len(indirect_dispatch_tp)) / gt_combined_invocations_total
 
-    broad_external_recall = len(broad_impact_discovered) / gt_broad_external_total
+    verified_broad_recall = len(verified_broad_impact_discovered) / gt_verified_broad_total
+    candidate_broad_coverage = len(candidate_broad_impact_discovered) / gt_candidate_broad_total
     inclusive_recall = len(inclusive_impact_discovered) / gt_inclusive_total
     definition_coverage = len(definition_discovered) / gt_definitions_total
 
@@ -202,8 +224,10 @@ def evaluate_relationship_aware(manifest: dict[str, Any], query_results: list[di
             "combined_invocation_counts": f"{len(direct_invocations_tp) + len(indirect_dispatch_tp)}/{gt_combined_invocations_total}",
             "definition_coverage": round(definition_coverage * 100.0, 2),
             "definition_counts": f"{len(definition_discovered)}/{gt_definitions_total}",
-            "broad_external_impact_recall": round(broad_external_recall * 100.0, 2),
-            "broad_external_impact_counts": f"{len(broad_impact_discovered)}/{gt_broad_external_total}",
+            "verified_broad_impact_recall": round(verified_broad_recall * 100.0, 2),
+            "verified_broad_impact_counts": f"{len(verified_broad_impact_discovered)}/{gt_verified_broad_total}",
+            "candidate_inclusive_broad_impact_coverage": round(candidate_broad_coverage * 100.0, 2),
+            "candidate_inclusive_broad_impact_counts": f"{len(candidate_broad_impact_discovered)}/{gt_candidate_broad_total}",
             "inclusive_impact_recall": round(inclusive_recall * 100.0, 2),
             "inclusive_impact_counts": f"{len(inclusive_impact_discovered)}/{gt_inclusive_total}",
             "false_authoritative_claims_count": len(false_authoritative_claims),
@@ -264,7 +288,8 @@ async def main():
     print(f"Indirect Dispatch Recall:    {m['indirect_dispatch_recall']}% ({m['indirect_dispatch_counts']})")
     print(f"Combined Invocation Recall:  {m['combined_invocation_recall']}% ({m['combined_invocation_counts']})")
     print(f"Definition Coverage:         {m['definition_coverage']}% ({m['definition_counts']})")
-    print(f"Broad External Impact Recall:{m['broad_external_impact_recall']}% ({m['broad_external_impact_counts']})")
+    print(f"Verified Broad Impact Recall:        {m['verified_broad_impact_recall']}% ({m['verified_broad_impact_counts']})")
+    print(f"Candidate-Inclusive Broad Coverage:  {m['candidate_inclusive_broad_impact_coverage']}% ({m['candidate_inclusive_broad_impact_counts']})")
     print(f"Inclusive Impact Recall:     {m['inclusive_impact_recall']}% ({m['inclusive_impact_counts']})")
     print(f"False Authoritative Claims:  {m['false_authoritative_claims_count']}")
     print(f"Spurious Claim Violations:   {m['spurious_claim_violations_count']}")

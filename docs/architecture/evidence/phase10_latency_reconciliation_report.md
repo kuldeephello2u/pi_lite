@@ -101,8 +101,8 @@ In `tests/legacy_phase11c/test_phase11c3_qualification.py`:
 
 ### Precision Framing
 The metric is formally declared as:
-> **"100% direct-caller precision on the adjudicated Phase 10 benchmark"**  
-> (17 verified direct invocations / 17 emitted direct caller candidates; 22 heuristic candidates isolated into `heuristic_candidates` and 4 unrelated candidates excluded).
+> **"All 17 reported direct-caller relationships passed the Phase 10 automated evidence verifier."**  
+> Evaluated on the adjudicated Phase 10 benchmark: 17 verified direct invocations / 17 emitted direct caller candidates; 22 heuristic candidates isolated into `heuristic_candidates` and 4 unrelated candidates excluded without polluting direct callers.
 
 ### Independent Edge Verifier Audit
 The automated verifier [`docs/architecture/evidence/phase10_edge_verifier.py`](file:///home/kuldeep/Desktop/code/pi_lite/docs/architecture/evidence/phase10_edge_verifier.py) executed 6 checks against every direct caller relationship:
@@ -144,24 +144,64 @@ Direct Invocation Precision: 100.0%
 Indirect Dispatch Recall:    100.0% (1/1)
 Combined Invocation Recall:  100.0% (18/18)
 Definition Coverage:         100.0% (3/3)
-Broad External Impact Recall:100.0% (20/20)
+Verified Broad Impact Recall:        100.0% (19/19)
+Candidate-Inclusive Broad Coverage:  100.0% (20/20)
 Inclusive Impact Recall:     100.0% (23/23)
 False Authoritative Claims:  0
 Spurious Claim Violations:   0
 ================================================================================
 ```
 
+### Verified vs. Candidate Metric Separation (Release Blocker 2 Resolution)
+1. **Verified Broad-Impact Recall (19/19, 100.0%)**:
+   Strictly bounded to ground-truth relationships meeting the established verification standard (`ResolutionEvidence.STATIC_RESOLVED`): 17 direct syntactic invocations, 1 indirect receiver dispatch (`refresh_adapter.py`), and 1 package export exposure (`catalog/reconciliation/__init__.py`).
+2. **Candidate-Inclusive Broad-Impact Coverage (20/20, 100.0%)**:
+   Includes relevant heuristic relationships, clearly designated as `candidate_invariant_test` (`ResolutionEvidence.HEURISTIC_TEXTUAL`, confidence 0.70) for `test_phase11c3_qualification.py`. This ensures high diagnostic visibility without diluting the verified evidence standard.
+
 ---
 
-## 6. Multi-Archetype Differential & Public MCP Regression
+## 6. Telemetry Schema Scope & Strict Argument Rejection (Release Blocker 1 Resolution)
 
-1. **Topology Multi-Archetype Accuracy** (`scripts/evaluate_graph_accuracy.py --all --validate-schema`):
-   - `monolith`: 100.0% Service F1, 100.0% Route F1, 100.0% DB Macro F1
-   - `microservices`: 100.0% Service F1, 100.0% Route F1, 100.0% DB Macro F1, 100.0% Event Fanout F1
-   - `modular_monorepo`: 100.0% Service F1, 100.0% Route F1, 100.0% DB Macro F1, 100.0% Event Fanout F1
-   - `polyglot_platform`: 100.0% Service F1, 100.0% Route F1, 100.0% DB Macro F1, 100.0% Event Fanout F1
-2. **Public MCP Contracts**:
-   - `tests/test_server.py`: 36 / 36 passed.
-   - `tests/test_mcp_registry.py`: 5 / 5 passed.
-   - Full Pi Lite regression test suite: 424 passed, 2 skipped, 0 failed.
+Pi Lite enforces strict, categorical separation between telemetry ingestion elasticity and general tool validation:
+
+1. **Schema Scope Isolation**:
+   Only the **seven designated telemetry tools** (`task_started`, `edit_completed`, `record_outcome`, `tests_run`, `commit_created`, `preflight_batch`, `postflight_batch`) carry `additionalProperties: True` in client-side IDE schema files (`~/.gemini/antigravity/mcp/pi_lite/<tool>.json`). All other tools strictly retain `additionalProperties: False`.
+2. **Middleware-Enforced Rejection**:
+   [`TelemetryNormalizationMiddleware`](file:///home/kuldeep/Desktop/code/pi_lite/mcp_server/telemetry_normalizer.py) intercepts every tool invocation before function execution. Any non-telemetry tool called with unrecognized arguments is immediately rejected with a fail-closed `ToolError` (e.g. `Tool '<name>' strictly rejects unknown arguments: [...]`).
+3. **Bounded Ingestion**:
+   Extra fields on telemetry tools are strictly packed into `extra_telemetry`, bounded by a maximum of 50 keys and 64 KB, and cannot alter tool execution paths.
+4. **Focused Regression Coverage**:
+   - `tests/test_telemetry_normalizer_hardening.py::test_read_only_tools_reject_unknown_arguments` (passed)
+   - `tests/test_telemetry_normalizer_hardening.py::test_state_changing_tools_reject_unknown_arguments` (passed)
+   - `tests/test_telemetry_normalizer_hardening.py::test_unrelated_mcp_tool_strictly_rejects_arbitrary_kwargs` (passed)
+   - `tests/test_telemetry_ergonomics.py::test_schema_properties_telemetry_vs_non_telemetry` (passed)
+
+---
+
+## 7. Six-Fixture Canonical Cross-Language Differential (Concern 6 Resolution)
+
+The automated differential harness [`scripts/verify_six_fixture_canonical_differential.py`](file:///home/kuldeep/Desktop/code/pi_lite/scripts/verify_six_fixture_canonical_differential.py) and regression suite [`tests/test_six_fixture_differential.py`](file:///home/kuldeep/Desktop/code/pi_lite/tests/test_six_fixture_differential.py) verified actual canonical graph contents across all six cross-language fixtures:
+
+| Fixture Name | Language / Ecosystem | Discovered / Expected Canonical Entities | F1 Score | FP | FN | Status |
+|---|---|:---:|:---:|:---:|:---:|:---:|
+| **Rust Axum & Actix** | `rust` (`rust_service.rs`) | 5 / 5 HTTP routes (`GET /custom`, `GET /health`, `GET /users`, `POST /orders`, `POST /submit`) | **1.00** | 0 | 0 | **PASS** |
+| **Go net/http & Gin** | `go` (`go_service.go`) | 4 / 4 HTTP routes (`ANY /health`, `ANY /metrics`, `GET /api/ping`, `POST /api/submit`) | **1.00** | 0 | 0 | **PASS** |
+| **Node.js Express** | `javascript` (`express_app.js`) | 4 / 4 HTTP routes (`GET /api/v1/health`, `POST /api/v1/users`, `PUT /api/v1/orders/:param`, `DELETE /api/v1/items/:param`) | **1.00** | 0 | 0 | **PASS** |
+| **Polyglot Platform** | Polyglot (`archetype_d_polyglot_platform`) | 3 services, 4 routes, 4 DB mappings, 2 event topics (Express + FastAPI + Rust Axum + RabbitMQ + Postgres) | **1.00** | 0 | 0 | **PASS** |
+| **JS/TS Monorepo** | Node.js / TS (`archetype_c_monorepo`) | 2 services, 4 routes, 4 DB mappings, 1 event topic (Express API server + frontend web app + packages) | **1.00** | 0 | 0 | **PASS** |
+| **Mixed Microservices** | Docker Compose (`archetype_b_microservices`) | 3 services, 4 routes, 6 DB connections, 3 event topics (Auth, Order, Inventory microservices) | **1.00** | 0 | 0 | **PASS** |
+
+**Canonical Differential Status**: **ALL 6 FIXTURES PASSED CANONICAL DIFFERENTIAL (100% F1, 0 FP, 0 FN)**.
+
+---
+
+## 8. Final Release Readiness Checklist
+
+- [x] **Full Regression Suite**: 424 passed, 2 skipped, 0 failed in 98.75s.
+- [x] **Controlled Q1–Q3 Warm Benchmark**: Zero warm p50 regression (-7.48 ms Q1, -7.47 ms Q2, -13.69 ms Q3).
+- [x] **17 Direct-Caller Edge Verification**: All 17 direct caller relationships passed automated evidence verification.
+- [x] **Telemetry Schema Strictness (Blocker 1)**: Verified `additionalProperties: False` on non-telemetry tools; middleware strict rejection verified by unit tests.
+- [x] **Verified vs. Candidate Broad-Impact Metrics (Blocker 2)**: Separate denominators reported (Verified: 19/19, Candidate-Inclusive: 20/20).
+- [x] **Six-Fixture Canonical Differential**: All 6 cross-language canonical fixtures verified with zero false positives or false negatives.
+
 

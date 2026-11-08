@@ -9,8 +9,10 @@
     "combined_invocation_counts": "18/18",
     "definition_coverage": 100.0,
     "definition_counts": "3/3",
-    "broad_external_impact_recall": 100.0,
-    "broad_external_impact_counts": "20/20",
+    "verified_broad_impact_recall": 100.0,
+    "verified_broad_impact_counts": "19/19",
+    "candidate_inclusive_broad_impact_coverage": 100.0,
+    "candidate_inclusive_broad_impact_counts": "20/20",
     "inclusive_impact_recall": 100.0,
     "inclusive_impact_counts": "23/23",
     "false_authoritative_claims_count": 0,
@@ -18,21 +20,24 @@
   },
   "per_scenario": {
     "Q1": {
-      "duration_ms": 260.28,
+      "duration_ms": 273.01,
       "direct_invocations": "9/9",
-      "broad_external_impact": "10/10",
+      "verified_broad_impact": "9/9",
+      "candidate_broad_impact": "10/10",
       "inclusive_impact": "11/11"
     },
     "Q2": {
-      "duration_ms": 264.93,
+      "duration_ms": 233.04,
       "direct_invocations": "3/3",
-      "broad_external_impact": "3/3",
+      "verified_broad_impact": "3/3",
+      "candidate_broad_impact": "3/3",
       "inclusive_impact": "4/4"
     },
     "Q3": {
-      "duration_ms": 1779.36,
+      "duration_ms": 1368.46,
       "direct_invocations": "5/5",
-      "broad_external_impact": "7/7",
+      "verified_broad_impact": "7/7",
+      "candidate_broad_impact": "7/7",
       "inclusive_impact": "8/8"
     }
   },
