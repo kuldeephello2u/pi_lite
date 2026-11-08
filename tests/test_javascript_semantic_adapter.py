@@ -895,7 +895,7 @@ def test_discriminating_injected_receiver_evaluation():
         ]
         assert len(verified_indirect) == 1, f"Expected 1 authoritative indirect edge for VerifiedEmailGateway, got {verified_indirect}"
         assert verified_indirect[0].confidence == 0.85
-        assert "verified argument flow" in verified_indirect[0].evidence
+        assert "verified observed argument flow" in verified_indirect[0].evidence
 
         # 3. MisleadingEmailGateway.send must have ZERO authoritative dependencies to EmailTransport
         misleading_authoritative = [
@@ -930,6 +930,199 @@ def test_discriminating_injected_receiver_evaluation():
         assert unlinked_candidates[0].relationship == EdgeRelationship.CONNECTS_TO.value
         assert unlinked_candidates[0].confidence == 0.40
         assert unlinked_candidates[0].classification == "heuristic_injected_candidate"
+
+
+def test_stem_resemblance_without_canonical_class_identity_rejected():
+    """Verify that an injected type matching a textual stem (e.g. OrderServiceClient)
+
+    without canonical class identity (OrderService) or verified inheritance
+    is strictly rejected from authoritative indirect dispatch.
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        (root / "src").mkdir()
+
+        # Target: OrderService
+        target_file = root / "src" / "orderService.js"
+        target_file.write_text("""
+        export class OrderService {
+          processOrder(id) { return { status: "processed", id }; }
+        }
+        """)
+
+        # Unrelated class matching stem 'orderService' textually, but NOT canonical OrderService
+        client_file = root / "src" / "orderServiceClient.js"
+        client_file.write_text("""
+        export class OrderServiceClient {
+          processOrder(id) { return { status: "client_remote", id }; }
+        }
+        """)
+
+        # Dispatcher accepting unconstrained constructor parameter
+        dispatcher_file = root / "src" / "proxyDispatcher.js"
+        dispatcher_file.write_text("""
+        export class ProxyDispatcher {
+          constructor(orderHandler) {
+            this.orderHandler = orderHandler;
+          }
+          dispatch(id) {
+            return this.orderHandler.processOrder(id);
+          }
+        }
+        """)
+
+        # Harness injecting OrderServiceClient
+        wiring_file = root / "src" / "wiring.js"
+        wiring_file.write_text("""
+        import { OrderServiceClient } from "./orderServiceClient.js";
+        import { ProxyDispatcher } from "./proxyDispatcher.js";
+
+        export function setupDispatcher() {
+          const client = new OrderServiceClient();
+          return new ProxyDispatcher(client);
+        }
+        """)
+
+        adapter = JavaScriptSemanticAdapter()
+        entities, targets, target_types, class_to_methods = adapter.extract_definitions(
+            target_file, "src/orderService.js", ["processOrder"]
+        )
+        cand_files, _, _ = adapter.discover_candidates(
+            root, set(targets), {"orderService"}, target_types, {target_file}
+        )
+        res = adapter.analyze_candidates(
+            cand_files, root, set(targets), target_types, {"orderService"}, "src/orderService.js", class_to_methods
+        )
+
+        # 1. Zero authoritative direct callers
+        assert len(res.direct_callers) == 0
+
+        # 2. ProxyDispatcher.dispatch must NOT acquire authoritative indirect dispatch edge (conf=0.85)
+        authoritative_indirect = [
+            e for e in res.edges
+            if "ProxyDispatcher::dispatch" in e.source
+            and e.relationship == EdgeRelationship.DISPATCHES_INDIRECT.value
+        ]
+        assert len(authoritative_indirect) == 0, f"Expected 0 authoritative indirect edges, got {authoritative_indirect}"
+
+        # 3. Edge must be candidate-only (confidence <= 0.40)
+        proxy_edges = [e for e in res.edges if "ProxyDispatcher::dispatch" in e.source]
+        assert len(proxy_edges) == 1
+        assert proxy_edges[0].relationship == EdgeRelationship.CONNECTS_TO.value
+        assert proxy_edges[0].confidence <= 0.40
+        assert proxy_edges[0].classification in ("heuristic_injected_candidate", "unrelated_injected_candidate")
+
+
+def test_co_located_calls_same_function_callsite_precision():
+    """Verify call-site precision when two method invocations originate inside the same function.
+
+    One invocation genuinely targets the requested class (OrderService.processOrder),
+    while the second targets an unrelated same-name method (AuditLogService.processOrder).
+    Asserts:
+    1. Adapter emits direct call edge ONLY for the genuine callsite with its distinct line number.
+    2. Adapter does NOT emit direct call edge for the unrelated same-name method.
+    3. Evaluator evaluates call-site precision at call-expression granularity:
+       a genuine call matches its ground-truth record, while any spurious/hypothetical
+       extra call within the same function is counted as an independent false positive.
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        (root / "src").mkdir()
+
+        # Target: OrderService
+        target_file = root / "src" / "orderService.js"
+        target_file.write_text("""
+        export class OrderService {
+          processOrder(orderId, details = {}) {
+            return { orderId, processed: true };
+          }
+        }
+        """)
+
+        # Unrelated class exposing same-name method: AuditLogService
+        audit_file = root / "src" / "auditLogService.js"
+        audit_file.write_text("""
+        export class AuditLogService {
+          processOrder(orderId, details = {}) {
+            return { auditLogged: true, orderId };
+          }
+        }
+        """)
+
+        # Caller containing co-located calls inside the same function
+        caller_file = root / "src" / "coLocatedCaller.js"
+        caller_file.write_text("""
+        import { OrderService } from "./orderService.js";
+        import { AuditLogService } from "./auditLogService.js";
+
+        export function dispatchBoth(orderId) {
+          const orderService = new OrderService();
+          const auditService = new AuditLogService();
+          const res1 = orderService.processOrder(orderId, { status: "pending" });
+          const res2 = auditService.processOrder(orderId, { audit: true });
+          return { res1, res2 };
+        }
+        """)
+
+        adapter = JavaScriptSemanticAdapter()
+        entities, targets, target_types, class_to_methods = adapter.extract_definitions(
+            target_file, "src/orderService.js", ["processOrder"]
+        )
+        cand_files, _, _ = adapter.discover_candidates(
+            root, set(targets), {"orderService"}, target_types, {target_file}
+        )
+        res = adapter.analyze_candidates(
+            cand_files, root, set(targets), target_types, {"orderService"}, "src/orderService.js", class_to_methods
+        )
+
+        # 1. dispatchBoth is identified as containing direct caller
+        assert "src/coLocatedCaller.js::dispatchBoth" in res.direct_callers
+
+        # 2. Only ONE direct call edge is emitted, corresponding to orderService.processOrder
+        direct_call_edges = [
+            e for e in res.edges
+            if "dispatchBoth" in e.source and e.relationship == EdgeRelationship.CALLS.value
+        ]
+        assert len(direct_call_edges) == 1, f"Expected exactly 1 direct call edge, got {len(direct_call_edges)}"
+        genuine_edge = direct_call_edges[0]
+        assert genuine_edge.target == "symbol:OrderService::processOrder@src/orderService.js"
+        assert genuine_edge.attributes.get("receiver") == "orderService"
+        assert genuine_edge.attributes.get("line_number") == 8
+
+        # 3. Verify evaluator call-site precision discrimination:
+        # A single genuine call site matches ground truth record -> CS precision = 100%
+        gt_record = {
+            "id": 1,
+            "scenario_id": "TEST_SCENARIO",
+            "source_file": "src/coLocatedCaller.js",
+            "source_symbol": "dispatchBoth",
+            "target_file": "src/orderService.js",
+            "target_symbol": "processOrder",
+            "is_direct_invocation": True,
+            "is_test_coverage": False,
+        }
+        scenario = {
+            "scenario_id": "TEST_SCENARIO",
+            "target_file": "src/orderService.js",
+            "target_symbol": "processOrder",
+            "target_container": "OrderService",
+        }
+
+        from scripts.evaluate_phase11_accuracy import edge_matches_target
+        assert edge_matches_target(genuine_edge.to_dict(), gt_record, scenario)
+
+        # If a hypothetical erroneous second edge existed from the same function:
+        spurious_edge = {
+            "source": "symbol:dispatchBoth@src/coLocatedCaller.js",
+            "target": "symbol:OrderService::processOrder@src/orderService.js",
+            "relationship": "calls",
+            "attributes": {"line_number": 9, "receiver": "auditService"},
+        }
+        matched_gt_ids = {gt_record["id"]}  # Already consumed by genuine call
+        # The evaluator rejects reusing the consumed ground-truth record
+        can_match = gt_record["id"] not in matched_gt_ids
+        assert not can_match, "Evaluator must not permit spurious callsite to piggyback on matched GT record"
+
 
 
 

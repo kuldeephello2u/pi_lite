@@ -1860,6 +1860,7 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
         """Perform semantic AST analysis across candidate files to resolve direct calls, dispatches, and tests."""
         result = AdapterAnalysisResult()
         seen_caller_ids: Set[str] = set()
+        seen_callsites: Set[Tuple[str, int, str, str]] = set()
 
         # Step 1: Pre-parse candidate files to build workspace symbol index
         file_trees: Dict[Path, Dict[str, Any]] = {}
@@ -2142,10 +2143,12 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
 
                     # Sub-case C1a: Verified Concrete Direct Call / Test Coverage
                     if is_direct_target and not is_conditional_target:
-                        if caller_id not in seen_caller_ids:
-                            seen_caller_ids.add(caller_id)
+                        callsite_key = (caller_id, cs_line or 0, receiver, method_name)
+                        if callsite_key not in seen_callsites:
+                            seen_callsites.add(callsite_key)
                             if cs_is_test:
-                                result.tests_affected.append(f"{cf_rel}::{caller_label}")
+                                if f"{cf_rel}::{caller_label}" not in result.tests_affected:
+                                    result.tests_affected.append(f"{cf_rel}::{caller_label}")
                                 result.edges.append(
                                     UnifiedImpactEdge.create_test_coverage(
                                         source=caller_id,
@@ -2154,11 +2157,12 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
                                         confidence=1.0,
                                         evidence=f"JavaScript unit test directly invokes {primary_target_type}.{method_name}",
                                         line_number=cs_line,
-                                        attributes={"container_class": primary_target_type},
+                                        attributes={"container_class": primary_target_type, "receiver": receiver, "line_number": cs_line, "is_test": True},
                                     )
                                 )
                             else:
-                                result.direct_callers.append(f"{cf_rel}::{caller_label}")
+                                if f"{cf_rel}::{caller_label}" not in result.direct_callers:
+                                    result.direct_callers.append(f"{cf_rel}::{caller_label}")
                                 result.edges.append(
                                     UnifiedImpactEdge.create_direct_call(
                                         source=caller_id,
@@ -2166,27 +2170,29 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
                                         confidence=1.0,
                                         evidence=f"Direct JavaScript method call on receiver {receiver} bound to {primary_target_type}",
                                         line_number=cs_line,
-                                        attributes={"container_class": primary_target_type},
+                                        attributes={"container_class": primary_target_type, "receiver": receiver, "line_number": cs_line},
                                     )
                                 )
-                            result.entities.append(
-                                ImpactedEntity(
-                                    id=caller_id,
-                                    entity_type="symbol",
-                                    name=caller_label,
-                                    path=cf_rel,
-                                    confidence=1.0,
-                                    tier=ConfidenceTier.CONFIRMED_DIRECT.value,
-                                    severity=ImpactSeverity.MEDIUM.value if cs_is_test else ImpactSeverity.HIGH.value,
-                                    reason=f"Direct call to JavaScript method {primary_target_type}.{method_name}",
-                                    evidence=f"Receiver {receiver} statically bound to {primary_target_type}",
-                                    classification="unit_test" if cs_is_test else "caller_function",
-                                    direct_or_transitive="transitive" if cs_is_test else "direct",
-                                    hop_distance=1,
-                                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                                    metadata={"target_symbol": method_name, "receiver": receiver, "line": cs_line},
+                            if caller_id not in seen_caller_ids:
+                                seen_caller_ids.add(caller_id)
+                                result.entities.append(
+                                    ImpactedEntity(
+                                        id=caller_id,
+                                        entity_type="symbol",
+                                        name=caller_label,
+                                        path=cf_rel,
+                                        confidence=1.0,
+                                        tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                        severity=ImpactSeverity.MEDIUM.value if cs_is_test else ImpactSeverity.HIGH.value,
+                                        reason=f"Direct call to JavaScript method {primary_target_type}.{method_name}",
+                                        evidence=f"Receiver {receiver} statically bound to {primary_target_type}",
+                                        classification="unit_test" if cs_is_test else "caller_function",
+                                        direct_or_transitive="transitive" if cs_is_test else "direct",
+                                        hop_distance=1,
+                                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                        metadata={"target_symbol": method_name, "receiver": receiver, "line": cs_line},
+                                    )
                                 )
-                            )
 
                     # Sub-case C1b: Conditional Target Candidate (Defaults, Fallbacks, Reassignments)
                     elif is_direct_target and is_conditional_target:
@@ -2246,6 +2252,7 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
                         has_verified_argument_flow = False
                         has_unrelated_injection = False
                         has_ambiguous_injection = False
+                        has_stem_only_injection = False
                         injected_types_for_param: Set[str] = set()
 
                         if enclosing_container and enclosing_container in tree["classes"]:
@@ -2258,10 +2265,16 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
                                 injected_types_for_param = class_injected_param_types.get(enclosing_container, {}).get(param_idx, set())
                                 target_matches = {
                                     t for t in injected_types_for_param
-                                    if (t in target_types) or (t in target_stems) or is_target_subtype(t)
+                                    if (t in target_types) or is_target_subtype(t)
+                                }
+                                stem_only_matches = {
+                                    t for t in injected_types_for_param
+                                    if (t in target_stems) and not ((t in target_types) or is_target_subtype(t))
                                 }
                                 if injected_types_for_param and len(target_matches) == len(injected_types_for_param):
                                     has_verified_argument_flow = True
+                                elif stem_only_matches:
+                                    has_stem_only_injection = True
                                 elif injected_types_for_param and not target_matches:
                                     has_unrelated_injection = True
                                 elif injected_types_for_param:
@@ -2270,18 +2283,23 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
                         if caller_id not in seen_caller_ids:
                             seen_caller_ids.add(caller_id)
                             if has_verified_argument_flow:
-                                # Authoritative polymorphic indirect dispatch strictly requires verified concrete argument flow
+                                # Authoritative polymorphic indirect dispatch strictly requires verified observed argument flow with canonical class identity
                                 flow_types_str = ", ".join(sorted(injected_types_for_param))
                                 result.edges.append(
                                     UnifiedImpactEdge.create_indirect_dispatch(
                                         source=caller_id,
                                         target=target_endpoint,
                                         confidence=0.85,
-                                        evidence=f"Polymorphic indirect dispatch via injected handler property '{receiver}.{method_name}' with verified argument flow ({flow_types_str})",
+                                        evidence=f"Polymorphic indirect dispatch via injected handler property '{receiver}.{method_name}' with verified observed argument flow ({flow_types_str})",
                                         container_class=primary_target_type,
                                         line_number=cs_line,
                                         binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
-                                        attributes={"container_class": primary_target_type, "receiver": receiver, "injected_types": list(sorted(injected_types_for_param))},
+                                        attributes={
+                                            "container_class": primary_target_type,
+                                            "receiver": receiver,
+                                            "injected_types": list(sorted(injected_types_for_param)),
+                                            "observed_argument_flow": list(sorted(injected_types_for_param)),
+                                        },
                                     )
                                 )
                                 result.entities.append(
@@ -2294,12 +2312,30 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
                                         tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
                                         severity=ImpactSeverity.MEDIUM.value,
                                         reason=f"Polymorphic indirect dispatch to {primary_target_type}.{method_name}",
-                                        evidence=f"Injected handler receiver {receiver} with verified argument flow ({flow_types_str})",
+                                        evidence=f"Injected handler receiver {receiver} with verified observed argument flow ({flow_types_str})",
                                         classification="polymorphic_dispatcher",
                                         direct_or_transitive="transitive",
                                         hop_distance=2,
                                         resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
                                         metadata={"target_symbol": method_name, "receiver": receiver, "line": cs_line},
+                                    )
+                                )
+                            elif has_stem_only_injection:
+                                # Injected type matches textual stem but lacks canonical class identity: candidate ONLY
+                                stem_types_str = ", ".join(sorted(stem_only_matches))
+                                result.edges.append(
+                                    UnifiedImpactEdge(
+                                        source=caller_id,
+                                        target=target_endpoint,
+                                        relationship=EdgeRelationship.CONNECTS_TO.value,
+                                        confidence=0.40,
+                                        tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                        severity=ImpactSeverity.LOW.value,
+                                        evidence=f"Constructor-injected receiver '{receiver}' has stem resemblance ({stem_types_str}) but lacks canonical target class identity or verified inheritance",
+                                        classification="heuristic_injected_candidate",
+                                        hop_distance=2,
+                                        resolution_evidence=ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                                        attributes={"container_class": primary_target_type, "receiver": receiver, "line_number": cs_line},
                                     )
                                 )
                             elif has_unrelated_injection:

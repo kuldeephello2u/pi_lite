@@ -1,7 +1,7 @@
 {
   "milestone": "Phase 11A.1 \u2014 Multi-Language Ground Truth Baseline (dev)",
   "dataset": "dev",
-  "timestamp": "2026-11-08T15:43:05Z",
+  "timestamp": "2026-11-08T15:58:58Z",
   "total_languages": 1,
   "languages": [
     {
@@ -15,6 +15,7 @@
       },
       "metrics": {
         "call_site_direct_precision": 1.0,
+        "source_symbol_direct_precision": 1.0,
         "caller_file_direct_precision": 1.0,
         "production_direct_call_recall": 1.0,
         "caller_file_direct_recall": 1.0,
@@ -33,6 +34,8 @@
       "counts": {
         "tp_direct_call_sites": 3,
         "fp_direct_call_sites": 0,
+        "tp_source_symbols": 3,
+        "fp_source_symbols": 0,
         "tp_caller_files": 2,
         "fp_caller_files": 0,
         "gt_caller_files": 2,

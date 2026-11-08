@@ -149,6 +149,8 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
     fp_call_sites: Set[str] = set()
     tp_caller_files: Set[str] = set()
     fp_caller_files: Set[str] = set()
+    tp_source_symbols: Set[str] = set()
+    fp_source_symbols: Set[str] = set()
     fn_direct: Set[int] = set()
     fn_prod_direct: Set[int] = set()
     fn_test_coverage: Set[int] = set()
@@ -296,13 +298,75 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
                     discovered_verified_broad.add(rec_id)
                     discovered_candidate_broad.add(rec_id)
 
-        # Check call-site granularity precision:
-        # Each emitted production caller must match an adjudicated gt_prod_direct record
+        # Distinct Call-Site / Call-Expression Precision:
+        # Evaluates individual emitted call edges: (source_file, source_symbol, line_number, target_symbol)
+        # Each unique ground truth record can match at most ONE emitted callsite expression
         emitted_prod_calls = code_info.get("direct_callers", [])
         sc_gt_prod_records = [r for r in gt_prod_direct if r.get("scenario_id") == sc_id]
 
-        for emitted_caller in emitted_prod_calls:
-            parts = emitted_caller.split("::")
+        emitted_call_edges = [
+            e for e in emitted_edges
+            if e.get("relationship") == "calls"
+            and not e.get("attributes", {}).get("is_test")
+            and "test" not in normalize_path(e.get("source", "").split("@")[-1]).lower()
+        ]
+
+        matched_gt_rec_ids: Set[int] = set()
+
+        if emitted_call_edges:
+            for c_edge in emitted_call_edges:
+                e_src = c_edge.get("source", "")
+                e_file = normalize_path(e_src.split("@")[-1].replace("file:", "").replace("symbol:", "").strip())
+                e_sym = e_src.split("@")[0].replace("symbol:", "").strip()
+                e_line = c_edge.get("attributes", {}).get("line_number") or c_edge.get("line_number") or 1
+                e_target = c_edge.get("target", "")
+                callsite_id = f"{e_file}::{e_sym}:{e_line} -> {e_target}"
+
+                # Match against an available, unmatched ground-truth direct record
+                matched_rec = None
+                for rec in sc_gt_prod_records:
+                    if rec["id"] in matched_gt_rec_ids:
+                        continue
+                    r_file = normalize_path(rec["source_file"])
+                    r_sym = rec.get("source_symbol")
+                    if r_file == e_file:
+                        if not r_sym or r_sym == e_sym or r_sym in e_sym:
+                            if edge_matches_target(c_edge, rec, scenario):
+                                matched_rec = rec
+                                break
+
+                if matched_rec is not None:
+                    matched_gt_rec_ids.add(matched_rec["id"])
+                    tp_call_sites.add(callsite_id)
+                else:
+                    fp_call_sites.add(callsite_id)
+        else:
+            for emitted_caller in emitted_prod_calls:
+                parts = emitted_caller.split("::")
+                e_file = normalize_path(parts[0])
+                e_sym = parts[-1]
+                e_cls = parts[1] if len(parts) >= 3 else None
+                matched = False
+                for rec in sc_gt_prod_records:
+                    if rec["id"] in matched_gt_rec_ids:
+                        continue
+                    r_file = normalize_path(rec["source_file"])
+                    r_sym = rec.get("source_symbol")
+                    if r_file == e_file:
+                        if not r_sym or r_sym == e_sym or r_sym in e_sym or (e_cls and r_sym in e_cls):
+                            matched = True
+                            matched_gt_rec_ids.add(rec["id"])
+                            break
+                if matched:
+                    tp_call_sites.add(emitted_caller)
+                else:
+                    fp_call_sites.add(emitted_caller)
+
+        # Source-Symbol Level Precision:
+        # Evaluates unique containing source functions / methods (source_file, source_symbol)
+        emitted_source_symbols = set(emitted_prod_calls)
+        for e_sym_id in emitted_source_symbols:
+            parts = e_sym_id.split("::")
             e_file = normalize_path(parts[0])
             e_sym = parts[-1]
             e_cls = parts[1] if len(parts) >= 3 else None
@@ -315,9 +379,9 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
                         matched = True
                         break
             if matched:
-                tp_call_sites.add(emitted_caller)
+                tp_source_symbols.add(e_sym_id)
             else:
-                fp_call_sites.add(emitted_caller)
+                fp_source_symbols.add(e_sym_id)
 
         # Check caller-file granularity precision:
         # Unique files containing production direct callers
@@ -355,6 +419,14 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
         call_site_direct_precision: Optional[float] = None
     else:
         call_site_direct_precision = round(num_tp_cs / (num_tp_cs + num_fp_cs), 4)
+
+    # Source-symbol direct precision (TP = matched caller symbols, FP = spurious caller symbols)
+    num_tp_sym = len(tp_source_symbols)
+    num_fp_sym = len(fp_source_symbols)
+    if (num_tp_sym + num_fp_sym) == 0:
+        source_symbol_direct_precision: Optional[float] = None
+    else:
+        source_symbol_direct_precision = round(num_tp_sym / (num_tp_sym + num_fp_sym), 4)
 
     # Caller-file direct precision (TP = matched caller files, FP = spurious caller files)
     num_tp_cf = len(tp_caller_files)
@@ -417,13 +489,14 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
         },
         "metrics": {
             "call_site_direct_precision": call_site_direct_precision,
+            "source_symbol_direct_precision": source_symbol_direct_precision,
             "caller_file_direct_precision": caller_file_direct_precision,
             "production_direct_call_recall": round(prod_direct_recall, 4),
             "caller_file_direct_recall": round(num_tp_cf / len(gt_unique_caller_files), 4) if gt_unique_caller_files else 0.0,
             "test_coverage_recall": round(test_coverage_recall, 4),
             "combined_direct_invocation_recall": round(direct_recall, 4),
             "direct_invocation_recall": round(direct_recall, 4),
-            "direct_caller_precision": direct_precision,  # call-site precision as canonical direct precision
+            "direct_caller_precision": direct_precision,  # baseline direct precision (preserved for established contract)
             "indirect_dispatch_recall": indirect_recall,  # null if gt_indirect is empty
             "verified_broad_impact_recall": round(verified_broad_recall, 4),
             "candidate_inclusive_broad_coverage": round(candidate_broad_coverage, 4),
@@ -435,6 +508,8 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
         "counts": {
             "tp_direct_call_sites": num_tp_cs,
             "fp_direct_call_sites": num_fp_cs,
+            "tp_source_symbols": num_tp_sym,
+            "fp_source_symbols": num_fp_sym,
             "tp_caller_files": num_tp_cf,
             "fp_caller_files": num_fp_cf,
             "gt_caller_files": len(gt_unique_caller_files),
@@ -505,15 +580,16 @@ async def run_evaluation(
 def print_summary_table(ledger: dict[str, Any]) -> None:
     """Print ASCII summary table of multi-language accuracy metrics with honest call-site vs file precision."""
     languages = ledger.get("languages", [])
-    print("\n" + "=" * 126)
-    print(f"{'LANGUAGE':<12} | {'PREDICTIONS':<11} | {'CS PREC':<9} | {'FILE PREC':<9} | {'PROD REC':<8} | {'TEST REC':<8} | {'INDIR REC':<10} | {'BROAD REC':<9} | {'NEG REJ':<15} | {'STATUS'}")
-    print("-" * 126)
+    print("\n" + "=" * 138)
+    print(f"{'LANGUAGE':<12} | {'PREDICTIONS':<11} | {'CS PREC':<9} | {'SYM PREC':<9} | {'FILE PREC':<9} | {'PROD REC':<8} | {'TEST REC':<8} | {'INDIR REC':<10} | {'BROAD REC':<9} | {'NEG REJ':<15} | {'STATUS'}")
+    print("-" * 138)
     for lang_res in sorted(languages, key=lambda x: x["language"]):
         lang = lang_res["language"]
         m = lang_res["metrics"]
         preds = lang_res.get("prediction_counts", {}).get("total_predictions", 0)
 
         cs_prec = f"{m['call_site_direct_precision'] * 100:.1f}%" if m.get("call_site_direct_precision") is not None else "N/A"
+        sym_prec = f"{m['source_symbol_direct_precision'] * 100:.1f}%" if m.get("source_symbol_direct_precision") is not None else "N/A"
         f_prec = f"{m['caller_file_direct_precision'] * 100:.1f}%" if m.get("caller_file_direct_precision") is not None else "N/A"
         prod_rec = f"{m['production_direct_call_recall'] * 100:.1f}%"
         test_rec = f"{m['test_coverage_recall'] * 100:.1f}%"
@@ -542,8 +618,8 @@ def print_summary_table(ledger: dict[str, Any]) -> None:
         else:
             status = "BASELINE (PREC=N/A, VACUOUS_NEG)"
 
-        print(f"{lang:<12} | {preds:<11} | {cs_prec:<9} | {f_prec:<9} | {prod_rec:<8} | {test_rec:<8} | {ind_rec:<10} | {b_rec:<9} | {neg_rej:<15} | {status}")
-    print("=" * 126 + "\n")
+        print(f"{lang:<12} | {preds:<11} | {cs_prec:<9} | {sym_prec:<9} | {f_prec:<9} | {prod_rec:<8} | {test_rec:<8} | {ind_rec:<10} | {b_rec:<9} | {neg_rej:<15} | {status}")
+    print("=" * 138 + "\n")
 
 
 def main() -> int:
