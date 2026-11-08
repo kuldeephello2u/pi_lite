@@ -1,0 +1,10 @@
+{
+  "name": "notification_hub",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Event streaming and notification transport hub for Phase 11 semantic holdout",
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}
