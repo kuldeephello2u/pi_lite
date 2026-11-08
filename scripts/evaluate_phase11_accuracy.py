@@ -78,10 +78,57 @@ async def execute_scenario(
     }
 
 
+def edge_matches_target(edge: dict[str, Any], rec: dict[str, Any], scenario: dict[str, Any]) -> bool:
+    """Verify full target identity (container + symbol + file) matching."""
+    expected_container = rec.get("target_container") or scenario.get("target_container")
+    expected_symbol = rec.get("target_symbol") or scenario.get("target_symbol")
+    expected_file = normalize_path(rec.get("target_file") or scenario.get("target_file", ""))
+
+    target_str = edge.get("target", "")
+    attrs = edge.get("attributes", {}) or {}
+
+    # Extract target file if present
+    target_file = ""
+    target_sym_full = target_str
+    if "@" in target_str:
+        target_sym_full, target_file = target_str.split("@", 1)
+        target_sym_full = target_sym_full.replace("symbol:", "").replace("file:", "").strip()
+        target_file = normalize_path(target_file)
+
+    # Check file match if expected_file and target_file are both present
+    if expected_file and target_file:
+        if target_file != expected_file and not expected_file.endswith(target_file) and not target_file.endswith(expected_file):
+            return False
+
+    # Extract container and symbol
+    edge_container = attrs.get("container_class")
+    edge_symbol = target_sym_full
+    if "::" in target_sym_full:
+        edge_container, edge_symbol = target_sym_full.split("::", 1)
+
+    # Check symbol match
+    if expected_symbol:
+        if edge_symbol != expected_symbol and expected_symbol not in edge_symbol:
+            return False
+
+    # Check container match
+    # 1. If record explicitly demands a target_container, edge must supply and match it
+    if rec.get("target_container"):
+        if edge_container != rec.get("target_container"):
+            return False
+    # 2. If scenario specifies container and edge provides a container, they must match
+    elif expected_container and edge_container:
+        if edge_container != expected_container:
+            return False
+
+    return True
+
+
 def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str, Any]]) -> dict[str, Any]:
     """Evaluate scenario query results against an individual language ground-truth manifest."""
     language = manifest["language"]
     records = manifest["records"]
+    scenario_map = {sc["scenario_id"]: sc for sc in manifest.get("scenarios", [])}
 
     # Record classifications
     gt_direct = [r for r in records if r.get("is_direct_invocation")]
@@ -118,6 +165,7 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
 
     for sc_res in scenario_results:
         sc_id = sc_res["scenario_id"]
+        scenario = scenario_map.get(sc_id, {})
         rep = sc_res["report"]
         code_info = rep.get("impacted_code", {}) or {}
 
@@ -178,14 +226,19 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
             # Direct Invocation Verification
             if rec.get("is_direct_invocation"):
                 matched = False
-                if src_path in emitted_invocations:
-                    matched = True
-                elif any(
-                    e.get("relationship") in ("calls", "covers_test")
+                matching_edges = [
+                    e for e in edge_map.get(src_path, [])
+                    if e.get("relationship") in ("calls", "covers_test")
                     and e.get("confidence", 0.0) >= 0.70
-                    for e in edge_map.get(src_path, [])
-                ):
+                    and edge_matches_target(e, rec, scenario)
+                ]
+                if matching_edges:
                     matched = True
+                elif src_path in emitted_invocations:
+                    if edge_map.get(src_path):
+                        matched = any(edge_matches_target(e, rec, scenario) for e in edge_map.get(src_path, []))
+                    else:
+                        matched = True
 
                 if matched:
                     tp_direct.add(rec_id)
@@ -204,6 +257,7 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
             if rec.get("is_indirect_dispatch"):
                 matched = any(
                     e.get("relationship") == "dispatches_indirect"
+                    and edge_matches_target(e, rec, scenario)
                     for e in edge_map.get(src_path, [])
                 )
                 if matched:
@@ -214,14 +268,25 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
             # Broad Impact Verification
             if rec.get("is_verified_broad_impact"):
                 matched_broad = False
-                if src_path in emitted_invocations:
-                    matched_broad = True
-                elif any(
-                    e.get("relationship") in ("calls", "dispatches_indirect", "covers_test", "exposes_package")
+                matching_broad = [
+                    e for e in edge_map.get(src_path, [])
+                    if e.get("relationship") in ("calls", "dispatches_indirect", "covers_test", "exposes_package")
                     and e.get("confidence", 0.0) >= 0.70
-                    for e in edge_map.get(src_path, [])
-                ):
+                    and (
+                        edge_matches_target(e, rec, scenario)
+                        or (rec.get("is_package_exposure") and (
+                            (rec.get("target_container") or scenario.get("target_container", "")) in e.get("target", "")
+                            or e.get("attributes", {}).get("exposed_symbol") == (rec.get("target_container") or scenario.get("target_container"))
+                        ))
+                    )
+                ]
+                if matching_broad:
                     matched_broad = True
+                elif src_path in emitted_invocations:
+                    if edge_map.get(src_path):
+                        matched_broad = any(edge_matches_target(e, rec, scenario) for e in edge_map.get(src_path, []))
+                    else:
+                        matched_broad = True
 
                 if matched_broad:
                     discovered_verified_broad.add(rec_id)

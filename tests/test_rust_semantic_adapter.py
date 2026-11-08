@@ -244,3 +244,76 @@ def test_rust_method_level_generics_ast_parser() -> None:
     assert method["generics"] == {"S": "DataSink"}
     assert method["params"]["sink"] == "&mut S"
 
+
+@pytest.mark.asyncio
+async def test_trait_vs_concrete_target_binding() -> None:
+    """Verify semantic distinction between concrete calls, trait dispatch, and typed implementation relationships."""
+    engine = UnifiedImpactEngine()
+    query = UnifiedImpactQuery(
+        files=["src/sinks/kafka.rs"],
+        symbols=["dispatch_event"],
+        workspace_root=str(HOLDOUT_FIXTURE_ROOT),
+    )
+    report = await engine.analyze(query)
+    edges = report.graph_edges
+
+    # Item 1: Generic trait bound dispatch -> target is MessageSink::dispatch_event (trait method)
+    broadcast_edges = [
+        e for e in edges
+        if "broadcast.rs" in e["source"] and e["relationship"] == EdgeRelationship.DISPATCHES_INDIRECT.value
+    ]
+    assert len(broadcast_edges) == 1
+    assert "symbol:MessageSink::dispatch_event" in broadcast_edges[0]["target"]
+    assert "KafkaSink::dispatch_event" not in broadcast_edges[0]["target"]
+    assert broadcast_edges[0]["attributes"].get("container_class") == "MessageSink"
+
+    # Item 2: Dynamic trait object dispatch -> target is MessageSink::dispatch_event (trait method)
+    router_edges = [
+        e for e in edges
+        if "router.rs" in e["source"] and e["relationship"] == EdgeRelationship.DISPATCHES_INDIRECT.value
+    ]
+    assert len(router_edges) == 1
+    assert "symbol:MessageSink::dispatch_event" in router_edges[0]["target"]
+    assert "KafkaSink::dispatch_event" not in router_edges[0]["target"]
+    assert router_edges[0]["attributes"].get("container_class") == "MessageSink"
+
+    # Item 3: Inherent concrete receiver call -> resolves to KafkaSink::dispatch_event
+    order_edges = [
+        e for e in edges
+        if "order.rs" in e["source"] and e["relationship"] == EdgeRelationship.CALLS.value
+    ]
+    assert len(order_edges) == 1
+    assert "symbol:KafkaSink::dispatch_event" in order_edges[0]["target"]
+    assert order_edges[0]["attributes"].get("container_class") == "KafkaSink"
+
+    # Item 4: Fully qualified call <KafkaSink as MessageSink>::dispatch_event -> resolves to KafkaSink::dispatch_event
+    batch_edges = [
+        e for e in edges
+        if "batch.rs" in e["source"] and e["relationship"] == EdgeRelationship.CALLS.value
+    ]
+    assert len(batch_edges) == 1
+    assert "symbol:KafkaSink::dispatch_event" in batch_edges[0]["target"]
+    assert batch_edges[0]["attributes"].get("container_class") == "KafkaSink"
+
+    # Item 5: Typed implementation relationships distinguish KafkaSink and FileSink
+    impl_edges = [
+        e for e in edges
+        if e.get("classification") == "trait_implementation"
+        and e["relationship"] == EdgeRelationship.CONNECTS_TO.value
+    ]
+    assert len(impl_edges) >= 2
+    # KafkaSink impl edge
+    kafka_impl = next(e for e in impl_edges if "KafkaSink" in e["source"])
+    assert "symbol:KafkaSink::dispatch_event@src/sinks/kafka.rs" in kafka_impl["source"]
+    assert "symbol:MessageSink::dispatch_event@src/sinks/kafka.rs" in kafka_impl["target"]
+    assert kafka_impl["attributes"]["implementing_struct"] == "KafkaSink"
+    assert kafka_impl["attributes"]["implemented_trait"] == "MessageSink"
+
+    # FileSink impl edge
+    file_impl = next(e for e in impl_edges if "FileSink" in e["source"])
+    assert "symbol:FileSink::dispatch_event@src/sinks/file.rs" in file_impl["source"]
+    assert "symbol:MessageSink::dispatch_event@src/sinks/kafka.rs" in file_impl["target"]
+    assert file_impl["attributes"]["implementing_struct"] == "FileSink"
+    assert file_impl["attributes"]["implemented_trait"] == "MessageSink"
+
+

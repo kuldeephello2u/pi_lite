@@ -842,6 +842,49 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                         resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
                     )
                 )
+                # Qualified target definitions for concrete structs
+                for s_name in target_types:
+                    if sym in class_to_methods.get(s_name, set()):
+                        entities.append(
+                            ImpactedEntity(
+                                id=f"symbol:{s_name}::{sym}@{rel_path}",
+                                entity_type="symbol",
+                                name=f"{s_name}::{sym}",
+                                path=rel_path,
+                                confidence=1.0,
+                                tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                severity=ImpactSeverity.LOW.value,
+                                reason=f"Target symbol defined in struct {s_name} in {rel_path}",
+                                evidence=f"Definition in {rel_path}",
+                                classification="target_definition",
+                                direct_or_transitive="direct",
+                                hop_distance=0,
+                                resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                metadata={"container": s_name, "symbol": sym},
+                            )
+                        )
+                # Qualified target definitions for traits
+                for t_name, t_info in tree.get("traits", {}).items():
+                    t_methods = {m["name"] for m in t_info.get("methods", [])}
+                    if sym in t_methods:
+                        entities.append(
+                            ImpactedEntity(
+                                id=f"symbol:{t_name}::{sym}@{rel_path}",
+                                entity_type="symbol",
+                                name=f"{t_name}::{sym}",
+                                path=rel_path,
+                                confidence=1.0,
+                                tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                severity=ImpactSeverity.LOW.value,
+                                reason=f"Target symbol defined in trait {t_name} in {rel_path}",
+                                evidence=f"Trait method definition in {rel_path}",
+                                classification="target_definition",
+                                direct_or_transitive="direct",
+                                hop_distance=0,
+                                resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                metadata={"container": t_name, "symbol": sym},
+                            )
+                        )
         except Exception as e:
             logger.debug(f"Failed extracting Rust definitions from {rel_path}: {e}")
 
@@ -984,6 +1027,8 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
         file_trees: dict[Path, dict[str, Any]] = {}
         struct_fields: dict[str, dict[str, str]] = {}
         trait_impls: dict[str, set[str]] = {}  # trait_name -> set(struct_names)
+        trait_defs: dict[str, dict[str, Any]] = {}  # trait_name -> {"file": str, "line": int, "methods": set[str]}
+        struct_defs: dict[str, dict[str, Any]] = {}  # struct_name -> {"file": str, "line": int}
         known_types: set[str] = set(target_types)
 
         files_to_preindex = set(candidate_files)
@@ -994,6 +1039,7 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
 
         for cf in sorted(files_to_preindex):
             try:
+                cf_rel = cf.relative_to(root).as_posix()
                 text = cf.read_text(encoding="utf-8", errors="ignore")
                 tokens = tokenize_rust(text)
                 tree = RustASTParser(tokens).parse_file()
@@ -1002,9 +1048,15 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                 for s_name, s_info in tree["structs"].items():
                     struct_fields[s_name] = s_info["fields"]
                     known_types.add(s_name)
+                    struct_defs[s_name] = {"file": cf_rel, "line": s_info.get("line", 1)}
 
-                for t_name in tree["traits"].keys():
+                for t_name, t_info in tree["traits"].items():
                     known_types.add(t_name)
+                    trait_defs[t_name] = {
+                        "file": cf_rel,
+                        "line": t_info.get("line", 1),
+                        "methods": {m["name"] for m in t_info.get("methods", [])},
+                    }
 
                 for imp in tree["impls"]:
                     s_name = imp["struct_name"]
@@ -1014,6 +1066,62 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                     known_types.add(s_name)
             except Exception as e:
                 logger.debug(f"Failed pre-indexing Rust candidate {cf}: {e}")
+
+        # Requirement 5: Emit typed implementation edges connecting concrete struct impls to trait methods
+        for cf in sorted(files_to_preindex):
+            tree = file_trees.get(cf)
+            if not tree:
+                continue
+            cf_rel = cf.relative_to(root).as_posix()
+            for imp in tree["impls"]:
+                s_name = imp["struct_name"]
+                t_name = imp["trait_name"]
+                if not t_name:
+                    continue
+                for m in imp["methods"]:
+                    m_name = m["name"]
+                    if not target_set or m_name in target_set:
+                        trait_file = trait_defs.get(t_name, {}).get("file", target_rel_file)
+                        impl_src = f"symbol:{s_name}::{m_name}@{cf_rel}"
+                        trait_tgt = f"symbol:{t_name}::{m_name}@{trait_file}"
+                        result.edges.append(
+                            UnifiedImpactEdge(
+                                source=impl_src,
+                                target=trait_tgt,
+                                relationship=EdgeRelationship.CONNECTS_TO.value,
+                                confidence=1.0,
+                                tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                severity=ImpactSeverity.LOW.value,
+                                evidence=f"Concrete type '{s_name}' implements trait method <{s_name} as {t_name}>::{m_name}",
+                                classification="trait_implementation",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                attributes={
+                                    "implementing_struct": s_name,
+                                    "implemented_trait": t_name,
+                                    "method_name": m_name,
+                                    "line_number": m.get("line") or imp.get("line"),
+                                },
+                            )
+                        )
+                        result.entities.append(
+                            ImpactedEntity(
+                                id=impl_src,
+                                entity_type="symbol",
+                                name=f"{s_name}::{m_name}",
+                                path=cf_rel,
+                                confidence=1.0,
+                                tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                severity=ImpactSeverity.LOW.value,
+                                reason=f"Trait implementation <{s_name} as {t_name}>::{m_name}",
+                                evidence=f"Implemented in {cf_rel}",
+                                classification="trait_implementation_target",
+                                direct_or_transitive="direct",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                metadata={"implementing_struct": s_name, "trait": t_name, "line": m.get("line")},
+                            )
+                        )
 
         # Step 2: Semantic call-site analysis per candidate file
         for cf in sorted(candidate_files):
@@ -1142,12 +1250,13 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                 if is_target_type:
                                     if caller_id not in seen_caller_ids:
                                         seen_caller_ids.add(caller_id)
+                                        concrete_target = f"symbol:{clean_type.split('::')[-1]}::{method_name}@{target_rel_file}"
                                         if is_test:
                                             result.tests_affected.append(f"{cf_rel}::{caller_label}")
                                             result.edges.append(
                                                 UnifiedImpactEdge.create_test_coverage(
                                                     source=caller_id,
-                                                    target=f"symbol:{method_name}@{target_rel_file}",
+                                                    target=concrete_target,
                                                     test_intent=TestIntent.DIRECT_EXECUTION.value,
                                                     confidence=1.0,
                                                     evidence=f"Test invokes <{clean_type} as {clean_trait}>::{method_name}",
@@ -1159,11 +1268,12 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                             result.edges.append(
                                                 UnifiedImpactEdge.create_direct_call(
                                                     source=caller_id,
-                                                    target=f"symbol:{method_name}@{target_rel_file}",
+                                                    target=concrete_target,
                                                     binding=BindingStrength.EXACT_AST_SYMBOL.value,
                                                     confidence=1.0,
                                                     evidence=f"Fully qualified direct invocation <{clean_type} as {clean_trait}>::{method_name}",
                                                     line_number=method_tok.line,
+                                                    attributes={"container_class": clean_type.split("::")[-1]},
                                                 )
                                             )
                                         result.entities.append(
@@ -1192,6 +1302,8 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                 ):
                                     if caller_id not in seen_caller_ids:
                                         seen_caller_ids.add(caller_id)
+                                        trait_container = clean_trait.split("::")[-1]
+                                        trait_file = trait_defs.get(trait_container, {}).get("file", target_rel_file)
                                         result.entities.append(
                                             ImpactedEntity(
                                                 id=caller_id,
@@ -1213,10 +1325,10 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                         result.edges.append(
                                             UnifiedImpactEdge.create_indirect_dispatch(
                                                 source=caller_id,
-                                                target=f"symbol:{method_name}@{target_rel_file}",
+                                                target=f"symbol:{trait_container}::{method_name}@{trait_file}",
                                                 confidence=0.85,
                                                 evidence=f"Polymorphic generic dispatch via <{clean_type} as {clean_trait}>::{method_name}",
-                                                container_class=clean_trait,
+                                                container_class=trait_container,
                                                 line_number=method_tok.line,
                                                 binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
                                             )
@@ -1254,12 +1366,13 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                             if is_target_type:
                                 if caller_id not in seen_caller_ids:
                                     seen_caller_ids.add(caller_id)
+                                    concrete_target = f"symbol:{clean_type.split('::')[-1]}::{method_name}@{target_rel_file}"
                                     if is_test:
                                         result.tests_affected.append(f"{cf_rel}::{caller_label}")
                                         result.edges.append(
                                             UnifiedImpactEdge.create_test_coverage(
                                                 source=caller_id,
-                                                target=f"symbol:{method_name}@{target_rel_file}",
+                                                target=concrete_target,
                                                 test_intent=TestIntent.DIRECT_EXECUTION.value,
                                                 confidence=1.0,
                                                 evidence=f"Test invokes associated function {clean_type}::{method_name}",
@@ -1271,11 +1384,12 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                         result.edges.append(
                                             UnifiedImpactEdge.create_direct_call(
                                                 source=caller_id,
-                                                target=f"symbol:{method_name}@{target_rel_file}",
+                                                target=concrete_target,
                                                 binding=BindingStrength.EXACT_AST_SYMBOL.value,
                                                 confidence=1.0,
                                                 evidence=f"Direct associated call {clean_type}::{method_name}",
                                                 line_number=method_tok.line,
+                                                attributes={"container_class": clean_type.split("::")[-1]},
                                             )
                                         )
                                     result.entities.append(
@@ -1301,6 +1415,8 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                             elif clean_type in trait_impls and any(tt in trait_impls[clean_type] for tt in target_types):
                                 if caller_id not in seen_caller_ids:
                                     seen_caller_ids.add(caller_id)
+                                    trait_container = clean_type.split("::")[-1]
+                                    trait_file = trait_defs.get(trait_container, {}).get("file", target_rel_file)
                                     result.entities.append(
                                         ImpactedEntity(
                                             id=caller_id,
@@ -1322,10 +1438,10 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                     result.edges.append(
                                         UnifiedImpactEdge.create_indirect_dispatch(
                                             source=caller_id,
-                                            target=f"symbol:{method_name}@{target_rel_file}",
+                                            target=f"symbol:{trait_container}::{method_name}@{trait_file}",
                                             confidence=0.85,
                                             evidence=f"Polymorphic static dispatch via trait {clean_type}::{method_name}",
-                                            container_class=clean_type,
+                                            container_class=trait_container,
                                             line_number=method_tok.line,
                                             binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
                                         )
@@ -1365,6 +1481,7 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                             if is_target_type and not is_trait_object:
                                 if caller_id not in seen_caller_ids:
                                     seen_caller_ids.add(caller_id)
+                                    concrete_target = f"symbol:{clean_type.split('::')[-1]}::{method_name}@{target_rel_file}"
                                     if is_test:
                                         result.tests_affected.append(f"{cf_rel}::{caller_label}")
                                     else:
@@ -1392,7 +1509,7 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                         result.edges.append(
                                             UnifiedImpactEdge.create_test_coverage(
                                                 source=caller_id,
-                                                target=f"symbol:{method_name}@{target_rel_file}",
+                                                target=concrete_target,
                                                 test_intent=TestIntent.DIRECT_EXECUTION.value,
                                                 confidence=1.0,
                                                 evidence=f"Integration test directly exercises {clean_type}::{method_name}",
@@ -1403,11 +1520,12 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                         result.edges.append(
                                             UnifiedImpactEdge.create_direct_call(
                                                 source=caller_id,
-                                                target=f"symbol:{method_name}@{target_rel_file}",
+                                                target=concrete_target,
                                                 binding=BindingStrength.EXACT_AST_SYMBOL.value,
                                                 confidence=1.0,
                                                 evidence=f"Direct method invocation on {clean_type} instance",
                                                 line_number=method_tok.line,
+                                                attributes={"container_class": clean_type.split("::")[-1]},
                                             )
                                         )
 
@@ -1419,6 +1537,8 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                 trait_target = clean_type
                                 if caller_id not in seen_caller_ids:
                                     seen_caller_ids.add(caller_id)
+                                    trait_container = trait_target.split("::")[-1]
+                                    trait_file = trait_defs.get(trait_container, {}).get("file", target_rel_file)
                                     result.entities.append(
                                         ImpactedEntity(
                                             id=caller_id,
@@ -1440,10 +1560,10 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                     result.edges.append(
                                         UnifiedImpactEdge.create_indirect_dispatch(
                                             source=caller_id,
-                                            target=f"symbol:{method_name}@{target_rel_file}",
+                                            target=f"symbol:{trait_container}::{method_name}@{trait_file}",
                                             confidence=0.90,
                                             evidence=f"Polymorphic dispatch via &dyn / Box<dyn {trait_target}>",
-                                            container_class=trait_target,
+                                            container_class=trait_container,
                                             line_number=method_tok.line,
                                             binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
                                         )
@@ -1458,6 +1578,8 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                 bound_trait = generics[clean_type]
                                 if caller_id not in seen_caller_ids:
                                     seen_caller_ids.add(caller_id)
+                                    trait_container = bound_trait.split("::")[-1]
+                                    trait_file = trait_defs.get(trait_container, {}).get("file", target_rel_file)
                                     result.entities.append(
                                         ImpactedEntity(
                                             id=caller_id,
@@ -1479,10 +1601,10 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                     result.edges.append(
                                         UnifiedImpactEdge.create_indirect_dispatch(
                                             source=caller_id,
-                                            target=f"symbol:{method_name}@{target_rel_file}",
+                                            target=f"symbol:{trait_container}::{method_name}@{trait_file}",
                                             confidence=0.85,
                                             evidence=f"Polymorphic generic dispatch via <{clean_type}: {bound_trait}>",
-                                            container_class=bound_trait,
+                                            container_class=trait_container,
                                             line_number=method_tok.line,
                                             binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
                                         )
