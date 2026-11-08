@@ -1,10 +1,10 @@
 package dynamic
 
-// CandidateHelper invokes PublishEvent on an untyped target.
+// CandidateHelper invokes WriteBlock dynamically on an untyped target.
 type CandidateHelper struct{}
 
-// DynamicPublish performs an unlinked candidate invocation of PublishEvent.
-func (c *CandidateHelper) DynamicPublish(untyped any, topic string, data []byte) {
+// DynamicWrite performs an unlinked candidate invocation of WriteBlock.
+func (c *CandidateHelper) DynamicWrite(untyped any, id string, data []byte) {
 	// Unlinked candidate callsite
-	untyped.(interface{ PublishEvent(string, []byte) (int, error) }).PublishEvent(topic, data)
+	untyped.(interface{ WriteBlock(string, []byte) error }).WriteBlock(id, data)
 }

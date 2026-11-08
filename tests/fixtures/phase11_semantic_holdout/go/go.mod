@@ -1,4 +1,3 @@
-module stream_holdout
+module docstore
 
 go 1.21
-

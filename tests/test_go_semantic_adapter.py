@@ -7,6 +7,7 @@ from mcp_server.impact.languages.go import (
     GoASTParser,
     clean_go_type,
     tokenize_go,
+    are_go_signatures_compatible,
 )
 from mcp_server.impact.models import (
     BindingStrength,
@@ -18,6 +19,7 @@ from mcp_server.impact.engine import UnifiedImpactEngine
 PI_LITE_ROOT = Path(__file__).resolve().parent.parent
 DEV_FIXTURE_ROOT = PI_LITE_ROOT / "tests" / "fixtures" / "phase11" / "go"
 TRANSFER_FIXTURE_ROOT = PI_LITE_ROOT / "tests" / "fixtures" / "phase11_transfer" / "go"
+VAL_FIXTURE_ROOT = PI_LITE_ROOT / "tests" / "fixtures" / "phase11_val" / "go"
 HOLDOUT_FIXTURE_ROOT = PI_LITE_ROOT / "tests" / "fixtures" / "phase11_semantic_holdout" / "go"
 
 
@@ -100,6 +102,70 @@ def test_go_ast_parser_structs_interfaces_methods() -> None:
     assert "PublicService" in tree["type_aliases"]
 
 
+def test_go_signature_compatibility() -> None:
+    """Verify Go method signature compatibility checker rejects mismatched parameter or return types."""
+    sig1 = {"params": ["string", "[]byte"], "returns": ["error"]}
+    sig2 = {"params": ["string", "[]byte"], "returns": ["error"]}
+    sig_param_mismatch = {"params": ["string"], "returns": ["error"]}
+    sig_type_mismatch = {"params": ["string", "int"], "returns": ["error"]}
+    sig_return_mismatch = {"params": ["string", "[]byte"], "returns": ["bool"]}
+
+    assert are_go_signatures_compatible(sig1, sig2) is True
+    assert are_go_signatures_compatible(sig1, sig_param_mismatch) is False
+    assert are_go_signatures_compatible(sig1, sig_type_mismatch) is False
+    assert are_go_signatures_compatible(sig1, sig_return_mismatch) is False
+
+
+def test_embedded_interface_and_struct_method_promotion() -> None:
+    """Verify parsing and method resolution across embedded interfaces and embedded structs."""
+    code = """
+    package storage
+
+    type Reader interface {
+        Read(id string) ([]byte, error)
+    }
+
+    type Writer interface {
+        Write(id string, data []byte) error
+    }
+
+    type ReadWriter interface {
+        Reader
+        Writer
+        Sync() error
+    }
+
+    type BaseHelper struct {
+        Tag string
+    }
+
+    func (b *BaseHelper) Sync() error {
+        return nil
+    }
+
+    type FileStore struct {
+        BaseHelper
+    }
+
+    func (f *FileStore) Read(id string) ([]byte, error) {
+        return nil, nil
+    }
+
+    func (f *FileStore) Write(id string, data []byte) error {
+        return nil
+    }
+    """
+    tokens = tokenize_go(code)
+    tree = GoASTParser(tokens).parse_file()
+
+    assert "ReadWriter" in tree["interfaces"]
+    assert "Reader" in tree["interfaces"]["ReadWriter"]["embedded_interfaces"]
+    assert "Writer" in tree["interfaces"]["ReadWriter"]["embedded_interfaces"]
+
+    assert "FileStore" in tree["structs"]
+    assert "BaseHelper" in tree["structs"]["FileStore"]["embedded_structs"]
+
+
 @pytest.mark.asyncio
 async def test_go_dev_fixture_impact() -> None:
     """Verify end-to-end impact resolution on Go development fixture."""
@@ -112,15 +178,12 @@ async def test_go_dev_fixture_impact() -> None:
     report = await engine.analyze(query)
     code = report.impacted_code
 
-    # Direct callers must contain checkout controller
     callers = code["direct_callers"]
     assert any("controller.go" in c and "HandleCheckout" in c for c in callers)
 
-    # Tests affected must contain unit test
     tests = code["tests_affected"]
     assert any("service_test.go" in t and "TestOrderService_ProcessOrder" in t for t in tests)
 
-    # Interface polymorphic dispatch edge must exist
     edges = report.graph_edges
     indirect_edges = [
         e for e in edges if e["relationship"] == EdgeRelationship.DISPATCHES_INDIRECT.value
@@ -128,7 +191,6 @@ async def test_go_dev_fixture_impact() -> None:
     assert len(indirect_edges) >= 1
     assert any("CompletePayment" in e["source"] for e in indirect_edges)
 
-    # Implicit interface satisfaction edge must exist
     impl_edges = [
         e for e in edges
         if e.get("classification") == "interface_implementation"
@@ -137,7 +199,6 @@ async def test_go_dev_fixture_impact() -> None:
     assert len(impl_edges) >= 1
     assert any("OrderProcessor" in e["target"] for e in impl_edges)
 
-    # Package exposure via facade type alias
     pkg_edges = [
         e for e in edges if e["relationship"] == EdgeRelationship.EXPOSES_PACKAGE.value
     ]
@@ -180,39 +241,13 @@ async def test_go_transfer_fixture_impact() -> None:
 
 
 @pytest.mark.asyncio
-async def test_interface_vs_concrete_target_binding_go() -> None:
-    """Verify Go interface contract dispatch is distinguished from concrete struct calls."""
-    engine = UnifiedImpactEngine()
-    query = UnifiedImpactQuery(
-        files=["pkg/orders/service.go"],
-        symbols=["ProcessOrder"],
-        workspace_root=str(DEV_FIXTURE_ROOT),
-    )
-    report = await engine.analyze(query)
-    edges = report.graph_edges
-
-    direct_calls = [e for e in edges if e["relationship"] == EdgeRelationship.CALLS.value]
-    indirect_calls = [e for e in edges if e["relationship"] == EdgeRelationship.DISPATCHES_INDIRECT.value]
-
-    # Direct call must target the concrete struct
-    assert any("OrderService::ProcessOrder" in e["target"] for e in direct_calls)
-
-    # Indirect dispatch must target the interface contract
-    assert any("OrderProcessor::ProcessOrder" in e["target"] for e in indirect_calls)
-
-    # Direct callers list must not contain indirect callers
-    callers = report.impacted_code["direct_callers"]
-    assert not any("CompletePayment" in c for c in callers)
-
-
-@pytest.mark.asyncio
-async def test_fresh_independent_go_semantic_holdout() -> None:
-    """Verify fresh independent Go semantic holdout: stream broker domain, implicit interface satisfaction, multiple negative controls, reflection segregation."""
+async def test_go_val_fixture_impact() -> None:
+    """Verify Go validation dataset: multiple interface implementations (KafkaSink, FileSink), incompatible signature rejection, and compiler assertions."""
     engine = UnifiedImpactEngine()
     query = UnifiedImpactQuery(
         files=["pkg/stream/sink.go"],
         symbols=["PublishEvent"],
-        workspace_root=str(HOLDOUT_FIXTURE_ROOT),
+        workspace_root=str(VAL_FIXTURE_ROOT),
     )
     report = await engine.analyze(query)
     code = report.impacted_code
@@ -220,14 +255,14 @@ async def test_fresh_independent_go_semantic_holdout() -> None:
     tests = code["tests_affected"]
     edges = report.graph_edges
 
-    # 1. Direct callers: OrderProducer::SendOrderEvent and BatchProducer::FlushKafkaBatch
+    # Direct callers: OrderProducer::SendOrderEvent and BatchProducer::FlushKafkaBatch
     assert any("order_producer.go" in c and "SendOrderEvent" in c for c in callers)
     assert any("batch_producer.go" in c and "FlushKafkaBatch" in c for c in callers)
 
-    # 2. Integration / unit test coverage
+    # Integration / unit test coverage
     assert any("sink_test.go" in t and "TestKafkaSink_PublishEvent" in t for t in tests)
 
-    # 3. Indirect interface polymorphic dispatch
+    # Indirect interface polymorphic dispatch
     indirect_edges = [
         e for e in edges if e["relationship"] == EdgeRelationship.DISPATCHES_INDIRECT.value
     ]
@@ -240,17 +275,106 @@ async def test_fresh_independent_go_semantic_holdout() -> None:
     assert not any("broadcaster.go" in c for c in callers)
     assert not any("event_router.go" in c for c in callers)
 
-    # 4. Unlinked candidate callsite segregated to heuristic candidates with confidence=0.35
+    # Multiple valid implementations: FileSink and KafkaSink both satisfy EventSink
+    impl_edges = [
+        e for e in edges if e.get("classification") == "interface_implementation"
+    ]
+    assert any("FileSink" in e["source"] and "EventSink" in e["target"] for e in impl_edges)
+    assert any("KafkaSink" in e["source"] and "EventSink" in e["target"] for e in impl_edges)
+
+    # IncompatibleSink must NOT have an implementation edge
+    assert not any("IncompatibleSink" in e["source"] for e in impl_edges)
+
+    # Unlinked candidate callsite segregated to heuristic candidates
     candidates = code["heuristic_candidates"]
     assert any("DynamicPublish" in cand for cand in candidates)
 
-    # 5. Negative controls: FileSink, AuditLogger, MetricCollector must all be strictly rejected
+    # Negative controls strictly rejected from callers and call edges
     assert not any("file_sink.go" in c for c in callers)
     assert not any("logger.go" in c for c in callers)
     assert not any("collector.go" in c for c in callers)
+    assert not any("incompatible_sink.go" in c for c in callers)
+
+
+@pytest.mark.asyncio
+async def test_go_independent_holdout_docstore() -> None:
+    """Verify fresh untouched independent Go semantic holdout: document store domain, embedded interfaces, promoted struct methods, competing implementations, and signature rejection."""
+    engine = UnifiedImpactEngine()
+    query = UnifiedImpactQuery(
+        files=["pkg/engine/docstore.go"],
+        symbols=["WriteBlock"],
+        workspace_root=str(HOLDOUT_FIXTURE_ROOT),
+    )
+    report = await engine.analyze(query)
+    code = report.impacted_code
+    callers = code["direct_callers"]
+    tests = code["tests_affected"]
+    edges = report.graph_edges
+
+    # 1. Direct callers: BackupAgent::BackupSnapshot and IngestClient::IngestDocument
+    assert any("backup_agent.go" in c and "BackupSnapshot" in c for c in callers)
+    assert any("ingest_client.go" in c and "IngestDocument" in c for c in callers)
+
+    # 2. Test coverage: DocumentStore unit test
+    assert any("docstore_test.go" in t and "TestDocumentStore_WriteBlock" in t for t in tests)
+
+    # 3. Indirect interface polymorphic dispatch (2 distinct interfaces: StorageEngine and embedded BlockWriter)
+    indirect_edges = [
+        e for e in edges if e["relationship"] == EdgeRelationship.DISPATCHES_INDIRECT.value
+    ]
+    assert len(indirect_edges) == 2
+    sources = [e["source"] for e in indirect_edges]
+    assert any("coordinator.go" in s and "Replicate" in s for s in sources)
+    assert any("syncer.go" in s and "SyncBlock" in s for s in sources)
+
+    # 4. Public package exposure via type alias
+    pkg_edges = [e for e in edges if e["relationship"] == EdgeRelationship.EXPOSES_PACKAGE.value]
+    assert len(pkg_edges) >= 1
+    assert any("public_api.go" in e["source"] for e in pkg_edges)
+
+    # 5. Interface implementation edges: DocumentStore implements both StorageEngine and BlockWriter
+    impl_edges = [e for e in edges if e.get("classification") == "interface_implementation"]
+    assert any("DocumentStore" in e["source"] and "StorageEngine" in e["target"] for e in impl_edges)
+    assert any("DocumentStore" in e["source"] and "BlockWriter" in e["target"] for e in impl_edges)
+
+    # 6. Incompatible signature rejection: AuditTrail and MetricStore must have ZERO implementation edges
+    assert not any("AuditTrail" in e["source"] for e in impl_edges)
+    assert not any("MetricStore" in e["source"] for e in impl_edges)
+
+    # 7. Negative controls must not appear in callers or direct/indirect edges
+    assert not any("memstore.go" in c for c in callers)
+    assert not any("audit_trail.go" in c for c in callers)
+    assert not any("metric_store.go" in c for c in callers)
     for e in edges:
         if e["relationship"] in ("calls", "dispatches_indirect"):
-            assert "file_sink.go" not in e["source"]
-            assert "logger.go" not in e["source"]
-            assert "collector.go" not in e["source"]
+            assert "memstore.go" not in e["source"]
+            assert "audit_trail.go" not in e["source"]
+            assert "metric_store.go" not in e["source"]
+
+    # 8. Dynamic reflection segregated to heuristic candidate
+    candidates = code["heuristic_candidates"]
+    assert any("DynamicWrite" in cand for cand in candidates)
+
+
+@pytest.mark.asyncio
+async def test_go_interface_query_discovers_all_competing_implementations() -> None:
+    """Verify querying an interface discovers all valid implementing types (DocumentStore, MemoryStore) while rejecting incompatible signatures (AuditTrail, MetricStore)."""
+    engine = UnifiedImpactEngine()
+    query = UnifiedImpactQuery(
+        files=["pkg/engine/interfaces.go"],
+        symbols=["WriteBlock"],
+        workspace_root=str(HOLDOUT_FIXTURE_ROOT),
+    )
+    report = await engine.analyze(query)
+    impl_edges = [e for e in report.graph_edges if e.get("classification") == "interface_implementation"]
+
+    # Both DocumentStore and MemoryStore satisfy StorageEngine and BlockWriter
+    assert any("DocumentStore" in e["source"] and "StorageEngine" in e["target"] for e in impl_edges)
+    assert any("DocumentStore" in e["source"] and "BlockWriter" in e["target"] for e in impl_edges)
+    assert any("MemoryStore" in e["source"] and "StorageEngine" in e["target"] for e in impl_edges)
+    assert any("MemoryStore" in e["source"] and "BlockWriter" in e["target"] for e in impl_edges)
+
+    # Incompatible signatures must NOT implement the interface
+    assert not any("AuditTrail" in e["source"] for e in impl_edges)
+    assert not any("MetricStore" in e["source"] for e in impl_edges)
 

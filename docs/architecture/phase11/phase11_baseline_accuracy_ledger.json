@@ -1,7 +1,7 @@
 {
   "milestone": "Phase 11A.1 \u2014 Multi-Language Ground Truth Baseline (holdout)",
   "dataset": "holdout",
-  "timestamp": "2026-11-08T10:29:06Z",
+  "timestamp": "2026-11-08T10:52:14Z",
   "total_languages": 3,
   "languages": [
     {
@@ -10,8 +10,8 @@
       "prediction_counts": {
         "predicted_callers": 2,
         "predicted_tests": 1,
-        "predicted_graph_edges": 11,
-        "total_predictions": 14
+        "predicted_graph_edges": 9,
+        "total_predictions": 12
       },
       "metrics": {
         "production_direct_call_recall": 1.0,

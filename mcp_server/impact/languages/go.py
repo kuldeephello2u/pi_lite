@@ -222,6 +222,87 @@ def clean_go_type(raw_type: str) -> tuple[str, bool]:
     return t, is_pointer
 
 
+def parse_param_types(tokens: list[GoToken]) -> list[str]:
+    """Parse Go parameter list tokens into a list of normalized type strings."""
+    groups: list[list[GoToken]] = []
+    curr: list[GoToken] = []
+    depth = 0
+    for t in tokens:
+        if t.val in ("(", "[", "{"):
+            depth += 1
+            curr.append(t)
+        elif t.val in (")", "]", "}"):
+            depth -= 1
+            curr.append(t)
+        elif t.val == "," and depth == 0:
+            if curr:
+                groups.append(curr)
+                curr = []
+        else:
+            curr.append(t)
+    if curr:
+        groups.append(curr)
+
+    params: list[str] = []
+    for g in groups:
+        if not g:
+            continue
+        if len(g) >= 2 and g[0].kind == "IDENT":
+            type_tokens = g[1:]
+        else:
+            type_tokens = g
+
+        raw_type = "".join(t.val for t in type_tokens)
+        clean, is_ptr = clean_go_type(raw_type)
+        if raw_type.startswith("[]"):
+            params.append("[]" + clean)
+        elif is_ptr:
+            params.append("*" + clean)
+        else:
+            params.append(clean)
+    return params
+
+
+def parse_return_types(tokens: list[GoToken]) -> list[str]:
+    """Parse Go return type tokens into a list of normalized type strings."""
+    clean_toks = [t for t in tokens if t.val != "{"]
+    if not clean_toks:
+        return []
+    if clean_toks[0].val == "(" and clean_toks[-1].val == ")":
+        return parse_param_types(clean_toks[1:-1])
+    raw = "".join(t.val for t in clean_toks)
+    if not raw:
+        return []
+    clean, is_ptr = clean_go_type(raw)
+    if raw.startswith("[]"):
+        return ["[]" + clean]
+    elif is_ptr:
+        return ["*" + clean]
+    else:
+        return [clean]
+
+
+def are_go_signatures_compatible(sig1: dict[str, Any], sig2: dict[str, Any]) -> bool:
+    """Check if method signature matches interface method signature."""
+    p1 = sig1.get("params", [])
+    p2 = sig2.get("params", [])
+    if len(p1) != len(p2):
+        return False
+    for a, b in zip(p1, p2):
+        if a != b:
+            return False
+
+    r1 = sig1.get("returns", [])
+    r2 = sig2.get("returns", [])
+    if len(r1) != len(r2):
+        return False
+    for a, b in zip(r1, r2):
+        if a != b:
+            return False
+
+    return True
+
+
 class GoASTParser:
     """Lightweight recursive-descent parser for Go source files."""
 
@@ -353,6 +434,7 @@ class GoASTParser:
         if self.match("IDENT", "struct"):
             self.consume()
             fields: dict[str, str] = {}
+            embedded_structs: list[str] = []
             if self.match("SYM", "{"):
                 self.consume()
                 depth = 1
@@ -380,17 +462,24 @@ class GoASTParser:
                         if type_parts:
                             fields[f_name] = "".join(type_parts)
                         else:
-                            # Embedded field (anonymous)
+                            # Embedded struct / anonymous field
+                            clean_emb, _ = clean_go_type(f_name)
+                            embedded_structs.append(clean_emb)
                             fields[f_name] = f_name
                     else:
                         self.consume()
-            result["structs"][type_name] = {"fields": fields, "line": type_line}
+            result["structs"][type_name] = {
+                "fields": fields,
+                "embedded_structs": embedded_structs,
+                "line": type_line,
+            }
             return
 
         # Interface: type Name interface { ... }
         if self.match("IDENT", "interface"):
             self.consume()
-            methods: dict[str, str] = {}
+            methods: dict[str, Any] = {}
+            embedded_interfaces: list[str] = []
             if self.match("SYM", "{"):
                 self.consume()
                 depth = 1
@@ -404,18 +493,52 @@ class GoASTParser:
                     elif depth == 1 and self.match("IDENT"):
                         m_tok = self.consume()
                         m_name = m_tok.val
-                        # Parse signature: (params...) (returns...)
-                        sig_parts: list[str] = []
-                        while self.pos < self.n and not (
-                            self.match("SYM", "}")
-                            or self.match("SYM", ";")
-                            or (self.peek() and self.peek().line > m_tok.line)
-                        ):
-                            sig_parts.append(self.consume().val)
-                        methods[m_name] = "".join(sig_parts)
+                        m_line = m_tok.line
+                        # If followed by '(' -> method with signature
+                        if self.match("SYM", "("):
+                            sig_toks: list[GoToken] = []
+                            while self.pos < self.n and not (
+                                self.match("SYM", "}")
+                                or self.match("SYM", ";")
+                                or (self.peek() and self.peek().line > m_line)
+                            ):
+                                sig_toks.append(self.consume())
+                            depth_p = 0
+                            close_idx = -1
+                            for idx_s, st in enumerate(sig_toks):
+                                if st.val == "(":
+                                    depth_p += 1
+                                elif st.val == ")":
+                                    depth_p -= 1
+                                    if depth_p == 0:
+                                        close_idx = idx_s
+                                        break
+                            p_toks = sig_toks[1:close_idx] if close_idx != -1 else []
+                            r_toks = sig_toks[close_idx + 1 :] if close_idx != -1 else []
+                            methods[m_name] = {
+                                "params": parse_param_types(p_toks),
+                                "returns": parse_return_types(r_toks),
+                                "raw_sig": "".join(t.val for t in sig_toks),
+                                "line": m_line,
+                            }
+                        else:
+                            # Embedded interface: e.g. Reader or stream.Reader
+                            emb_parts = [m_name]
+                            while self.pos < self.n and not (
+                                self.match("SYM", "}")
+                                or self.match("SYM", ";")
+                                or (self.peek() and self.peek().line > m_line)
+                            ):
+                                emb_parts.append(self.consume().val)
+                            clean_emb, _ = clean_go_type("".join(emb_parts))
+                            embedded_interfaces.append(clean_emb)
                     else:
                         self.consume()
-            result["interfaces"][type_name] = {"methods": methods, "line": type_line}
+            result["interfaces"][type_name] = {
+                "methods": methods,
+                "embedded_interfaces": embedded_interfaces,
+                "line": type_line,
+            }
             return
 
     def _parse_func_declaration(self, result: dict[str, Any]) -> None:
@@ -451,12 +574,45 @@ class GoASTParser:
         func_name = func_name_tok.val
         func_line = func_name_tok.line
 
+        # Generic type parameters: func Name[T Constraint](...)
+        generics: dict[str, str] = {}
+        if self.match("SYM", "["):
+            self.consume()
+            depth = 1
+            gen_tokens: list[GoToken] = []
+            while self.pos < self.n and depth > 0:
+                if self.match("SYM", "["):
+                    depth += 1
+                elif self.match("SYM", "]"):
+                    depth -= 1
+                if depth > 0:
+                    gen_tokens.append(self.consume())
+                else:
+                    self.consume()
+            gen_groups: list[list[GoToken]] = []
+            g_curr: list[GoToken] = []
+            for t in gen_tokens:
+                if t.val == ",":
+                    if g_curr:
+                        gen_groups.append(g_curr)
+                        g_curr = []
+                else:
+                    g_curr.append(t)
+            if g_curr:
+                gen_groups.append(g_curr)
+            for gg in gen_groups:
+                if len(gg) >= 2 and gg[0].kind == "IDENT":
+                    t_param = gg[0].val
+                    t_const = "".join(t.val for t in gg[1:])
+                    clean_c, _ = clean_go_type(t_const)
+                    generics[t_param] = clean_c
+
         # Parameters
         params: dict[str, str] = {}
+        param_tokens: list[GoToken] = []
         if self.match("SYM", "("):
             self.consume()
             depth = 1
-            param_tokens: list[GoToken] = []
             while self.pos < self.n and depth > 0:
                 if self.match("SYM", "("):
                     depth += 1
@@ -466,7 +622,7 @@ class GoASTParser:
                     param_tokens.append(self.consume())
                 else:
                     self.consume()
-            # Extract basic params
+            # Extract basic params for local vars
             for idx, ptok in enumerate(param_tokens):
                 if ptok.kind == "IDENT" and idx + 1 < len(param_tokens):
                     next_tok = param_tokens[idx + 1]
@@ -474,8 +630,16 @@ class GoASTParser:
                         params[ptok.val] = next_tok.val
 
         # Return types (skip until {)
+        ret_tokens: list[GoToken] = []
         while self.pos < self.n and not self.match("SYM", "{"):
-            self.consume()
+            ret_tokens.append(self.consume())
+
+        method_params = parse_param_types(param_tokens)
+        method_returns = parse_return_types(ret_tokens)
+        sig = {
+            "params": method_params,
+            "returns": method_returns,
+        }
 
         # Body tokens
         body_tokens: list[GoToken] = []
@@ -496,6 +660,8 @@ class GoASTParser:
             "name": func_name,
             "line": func_line,
             "params": params,
+            "generics": generics,
+            "signature": sig,
             "receiver": receiver,
             "body_tokens": body_tokens,
             "is_test": func_name.startswith("Test"),
@@ -748,9 +914,10 @@ class GoSemanticAdapter(LanguageSemanticAdapter):
         # Step 1: Pre-index structs, interfaces, methods, and packages across candidate files and target file
         file_trees: dict[Path, dict[str, Any]] = {}
         struct_fields: dict[str, dict[str, str]] = {}
-        interface_methods: dict[str, dict[str, str]] = {}
-        interface_defs: dict[str, dict[str, Any]] = {}  # iface_name -> {"file": str, "line": int}
-        struct_defs: dict[str, dict[str, Any]] = {}  # struct_name -> {"file": str, "line": int}
+        interface_methods: dict[str, dict[str, Any]] = {}
+        interface_defs: dict[str, dict[str, Any]] = {}  # iface_name -> {"file": str, "line": int, "embedded_interfaces": list[str]}
+        struct_defs: dict[str, dict[str, Any]] = {}  # struct_name -> {"file": str, "line": int, "embedded_structs": list[str]}
+        struct_methods: dict[str, dict[str, dict[str, Any]]] = {}  # struct_name -> {method_name -> info}
         method_receivers: dict[str, dict[str, Any]] = {}  # method_name -> {"receiver_type": str, "is_pointer": bool}
         known_types: set[str] = set(target_types)
 
@@ -759,6 +926,8 @@ class GoSemanticAdapter(LanguageSemanticAdapter):
             tf = root / target_rel_file
             if tf.is_file():
                 files_to_preindex.add(tf)
+                # In Go, package scope is directory-level: include siblings in the same package
+                files_to_preindex.update(tf.parent.glob("*.go"))
 
         for cf in sorted(files_to_preindex):
             try:
@@ -771,44 +940,94 @@ class GoSemanticAdapter(LanguageSemanticAdapter):
                 for s_name, s_info in tree["structs"].items():
                     struct_fields[s_name] = s_info["fields"]
                     known_types.add(s_name)
-                    struct_defs[s_name] = {"file": cf_rel, "line": s_info.get("line", 1)}
+                    struct_defs[s_name] = {
+                        "file": cf_rel,
+                        "line": s_info.get("line", 1),
+                        "embedded_structs": s_info.get("embedded_structs", []),
+                    }
 
                 for i_name, i_info in tree["interfaces"].items():
                     known_types.add(i_name)
                     interface_methods[i_name] = i_info["methods"]
-                    interface_defs[i_name] = {"file": cf_rel, "line": i_info.get("line", 1)}
+                    interface_defs[i_name] = {
+                        "file": cf_rel,
+                        "line": i_info.get("line", 1),
+                        "embedded_interfaces": i_info.get("embedded_interfaces", []),
+                    }
 
                 for m in tree["methods"]:
                     m_name = m["name"]
                     rec = m["receiver"]
                     if rec:
                         method_receivers.setdefault(m_name, rec)
-                        known_types.add(rec["clean_type"])
+                        rec_clean = rec["clean_type"]
+                        known_types.add(rec_clean)
+                        struct_methods.setdefault(rec_clean, {})[m_name] = {
+                            "is_pointer": rec["is_pointer"],
+                            "file": cf_rel,
+                            "line": m.get("line"),
+                            "signature": m.get("signature", {}),
+                        }
             except Exception as e:
                 logger.debug(f"Failed pre-indexing Go candidate {cf}: {e}")
 
-        # Step 1b: Resolve implicit interface satisfaction
-        # In Go, type T or *T implements interface I if its method set contains all methods in I.
-        for cf in sorted(files_to_preindex):
-            tree = file_trees.get(cf)
-            if not tree:
-                continue
-            cf_rel = cf.relative_to(root).as_posix()
+        # Step 1a: Expand embedded interfaces (fixed-point expansion for nested embeddings)
+        changed = True
+        while changed:
+            changed = False
+            for i_name, i_info in interface_defs.items():
+                for emb in i_info.get("embedded_interfaces", []):
+                    clean_emb = emb.split(".")[-1]
+                    if clean_emb in interface_methods:
+                        for m_name, m_sig in interface_methods[clean_emb].items():
+                            if m_name not in interface_methods[i_name]:
+                                interface_methods[i_name][m_name] = m_sig
+                                changed = True
 
-            for m in tree["methods"]:
-                m_name = m["name"]
-                rec = m["receiver"]
-                if not rec:
+        # Step 1b: Expand embedded structs (fixed-point expansion for nested struct embeddings with shadowing)
+        changed = True
+        while changed:
+            changed = False
+            for s_name, s_info in struct_defs.items():
+                s_meths = struct_methods.setdefault(s_name, {})
+                for emb in s_info.get("embedded_structs", []):
+                    clean_emb = emb.split(".")[-1]
+                    if clean_emb in struct_methods:
+                        for m_name, m_info in struct_methods[clean_emb].items():
+                            if m_name not in s_meths:
+                                s_meths[m_name] = m_info
+                                changed = True
+
+        # Step 1c: Resolve implicit interface satisfaction
+        # In Go, a type implements an interface if its method set satisfies all interface methods
+        # with fully compatible signatures.
+        struct_implements: dict[str, set[str]] = {}
+        for s_name, s_meths in struct_methods.items():
+            for i_name, i_meths in interface_methods.items():
+                if not i_meths:
                     continue
-                s_name = rec["clean_type"]
-                is_pointer = rec["is_pointer"]
-                full_rec_label = f"*{s_name}" if is_pointer else s_name
+                all_satisfied = True
+                requires_pointer = False
+                for m_name, iface_meth in i_meths.items():
+                    if m_name not in s_meths:
+                        all_satisfied = False
+                        break
+                    m_info = s_meths[m_name]
+                    iface_sig = iface_meth if isinstance(iface_meth, dict) else {}
+                    if not are_go_signatures_compatible(m_info.get("signature", {}), iface_sig):
+                        all_satisfied = False
+                        break
+                    if m_info.get("is_pointer", False):
+                        requires_pointer = True
 
-                # Check if this method fulfills an interface method
-                for i_name, i_methods in interface_methods.items():
-                    if m_name in i_methods:
+                if all_satisfied:
+                    struct_implements.setdefault(s_name, set()).add(i_name)
+                    satisfies_label = f"*{s_name}" if requires_pointer else s_name
+                    for m_name in i_meths:
                         if not target_set or m_name in target_set:
                             if s_name in target_types or i_name in target_types:
+                                m_info = s_meths[m_name]
+                                cf_rel = m_info.get("file", target_rel_file)
                                 iface_file = interface_defs.get(i_name, {}).get("file", target_rel_file)
                                 impl_src = f"symbol:{s_name}::{m_name}@{cf_rel}"
                                 iface_tgt = f"symbol:{i_name}::{m_name}@{iface_file}"
@@ -820,16 +1039,16 @@ class GoSemanticAdapter(LanguageSemanticAdapter):
                                         confidence=1.0,
                                         tier=ConfidenceTier.CONFIRMED_DIRECT.value,
                                         severity=ImpactSeverity.LOW.value,
-                                        evidence=f"Go type '{full_rec_label}' implicitly satisfies interface method '{i_name}.{m_name}'",
+                                        evidence=f"Go type '{satisfies_label}' implicitly satisfies interface method '{i_name}.{m_name}'",
                                         classification="interface_implementation",
                                         hop_distance=1,
                                         resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
                                         attributes={
                                             "implementing_struct": s_name,
-                                            "is_pointer_receiver": is_pointer,
+                                            "is_pointer_receiver": requires_pointer,
                                             "implemented_interface": i_name,
                                             "method_name": m_name,
-                                            "line_number": m.get("line"),
+                                            "line_number": m_info.get("line"),
                                         },
                                     )
                                 )
@@ -842,13 +1061,13 @@ class GoSemanticAdapter(LanguageSemanticAdapter):
                                         confidence=1.0,
                                         tier=ConfidenceTier.CONFIRMED_DIRECT.value,
                                         severity=ImpactSeverity.LOW.value,
-                                        reason=f"Implicit interface satisfaction: {full_rec_label} implements {i_name}",
+                                        reason=f"Implicit interface satisfaction: {satisfies_label} implements {i_name}",
                                         evidence=f"Method defined in {cf_rel}",
                                         classification="interface_implementation_target",
                                         direct_or_transitive="direct",
                                         hop_distance=1,
                                         resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                                        metadata={"implementing_struct": s_name, "interface": i_name, "is_pointer": is_pointer},
+                                        metadata={"implementing_struct": s_name, "interface": i_name, "is_pointer": requires_pointer},
                                     )
                                 )
 
@@ -906,6 +1125,12 @@ class GoSemanticAdapter(LanguageSemanticAdapter):
 
                 body = fn_item.get("body_tokens", [])
                 local_vars: dict[str, str] = dict(fn_item.get("params", {}))
+                generics: dict[str, str] = fn_item.get("generics", {})
+                for g_var, g_bound in generics.items():
+                    for p_k, p_v in list(local_vars.items()):
+                        if p_v == g_var or p_v.endswith(g_var):
+                            local_vars[p_k] = g_bound
+
                 if fn_item.get("receiver"):
                     rec = fn_item["receiver"]
                     if rec.get("var_name"):
@@ -975,6 +1200,12 @@ class GoSemanticAdapter(LanguageSemanticAdapter):
                                 r_type_raw = struct_fields[container][r_name]
                             elif r_name in known_types:
                                 r_type_raw = r_name
+                            elif r_name in ("s", "c", "self", "this") and container in struct_methods:
+                                if method_name in struct_methods[container]:
+                                    r_type_raw = container
+                            elif container and container in struct_methods:
+                                if method_name in struct_methods[container]:
+                                    r_type_raw = container
 
                         if method_name in target_set:
                             clean_type, is_pointer = clean_go_type(r_type_raw or "")
@@ -1031,7 +1262,19 @@ class GoSemanticAdapter(LanguageSemanticAdapter):
 
                             # 2. Interface Contract Polymorphic Dispatch
                             elif clean_type in interface_methods and method_name in interface_methods[clean_type]:
-                                if caller_id not in seen_caller_ids:
+                                # Target container filtering: if target is a struct, verify it implements this interface
+                                target_structs = [t for t in target_types if t not in interface_methods]
+                                is_satisfied = (
+                                    not target_types
+                                    or not target_structs
+                                    or clean_type in target_types
+                                    or any(clean_type in struct_implements.get(ts, set()) for ts in target_structs)
+                                )
+                                if not is_satisfied:
+                                    logger.debug(
+                                        f"Rejected indirect dispatch {caller_label}: target {target_structs} does not satisfy interface '{clean_type}'"
+                                    )
+                                elif caller_id not in seen_caller_ids:
                                     seen_caller_ids.add(caller_id)
                                     iface_file = interface_defs.get(clean_type, {}).get("file", target_rel_file)
                                     iface_target = f"symbol:{clean_type}::{method_name}@{iface_file}"

@@ -29,3 +29,7 @@ func (k *KafkaSink) PublishEvent(topic string, payload []byte) (int, error) {
 	return len(payload), nil
 }
 
+// Compiler assertion: *KafkaSink satisfies EventSink with pointer receiver.
+var _ EventSink = (*KafkaSink)(nil)
+
+
