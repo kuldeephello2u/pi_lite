@@ -99,8 +99,8 @@ async def test_phase11_evaluator_metrics_qualification_dev() -> None:
     assert ledger["total_languages"] == 11
     lang_map = {l["language"]: l for l in ledger["languages"]}
 
-    # Actively resolved languages: Python, Rust (Phase 11C.1), Go (Phase 11C.2), JavaScript (Phase 11C.3)
-    for lang in ["python", "rust", "go", "javascript"]:
+    # Actively resolved languages: Python, Rust (Phase 11C.1), Go (Phase 11C.2), JavaScript (Phase 11C.3), TypeScript (Phase 11C.4)
+    for lang in ["python", "rust", "go", "javascript", "typescript"]:
         data = lang_map[lang]
         assert data["metrics"]["direct_invocation_recall"] == 1.0
         assert data["metrics"]["direct_caller_precision"] == 1.0
@@ -108,7 +108,7 @@ async def test_phase11_evaluator_metrics_qualification_dev() -> None:
         assert data["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
 
     # Baseline languages without adapters yet
-    for lang in ["typescript", "java", "cpp"]:
+    for lang in ["java", "cpp"]:
         data = lang_map[lang]
         preds = data["prediction_counts"]["total_predictions"]
         assert preds == 0, f"Expected 0 predictions on baseline for {lang}, got {preds}"

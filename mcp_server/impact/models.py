@@ -115,6 +115,7 @@ class EdgeRelationship(str, Enum):
     DOCUMENTS = "documents"
     RUNS = "runs"
     CONNECTS_TO = "connects_to"
+    REFERENCES_TYPE = "references_type"
 
 
 class TestIntent(str, Enum):
@@ -299,6 +300,33 @@ class UnifiedImpactEdge:
             severity=ImpactSeverity.MEDIUM.value,
             evidence=evidence,
             classification="package_exposure",
+            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+            attributes=attrs,
+        )
+
+    @classmethod
+    def create_references_type(
+        cls,
+        source: str,
+        target: str,
+        confidence: float = 0.60,
+        evidence: str = "",
+        line_number: int | None = None,
+        attributes: dict[str, Any] | None = None,
+    ) -> UnifiedImpactEdge:
+        """Factory for type-only reference (non-executable dependency)."""
+        attrs = dict(attributes or {})
+        if line_number is not None:
+            attrs["line_number"] = line_number
+        return cls(
+            source=source,
+            target=target,
+            relationship=EdgeRelationship.REFERENCES_TYPE.value,
+            confidence=confidence,
+            tier=ConfidenceTier.INFERRED_CONTRACT.value,
+            severity=ImpactSeverity.LOW.value,
+            evidence=evidence,
+            classification="type_reference",
             resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
             attributes=attrs,
         )
