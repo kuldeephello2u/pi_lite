@@ -778,3 +778,158 @@ def test_unconstrained_injected_parameter_not_authoritative_dependency():
             assert edge.classification == "unconstrained_injected_candidate"
 
 
+def test_discriminating_injected_receiver_evaluation():
+    """Verify discriminating resolution between genuinely linked vs misleadingly named injected receivers.
+
+    Requirements:
+    1. Genuinely evidence-linked injected receiver (VerifiedEmailGateway injected with new EmailTransport()):
+       Must acquire authoritative dispatches_indirect (conf=0.85) edge.
+    2. Misleadingly named injected receiver (MisleadingEmailGateway with parameter emailNotifier, but injected with SmsTransport):
+       Must acquire ZERO authoritative dependencies to EmailTransport (0 direct calls, 0 dispatches_indirect).
+       Emits connects_to candidate (conf=0.35, unrelated_injected_candidate).
+    3. Similarly named but unlinked receiver (UnlinkedEmailGateway with parameter emailNotifier, no argument flow):
+       Must acquire ZERO authoritative dependencies to EmailTransport.
+       Emits connects_to candidate (conf=0.40, heuristic_injected_candidate).
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        (root / "src").mkdir()
+
+        # Target: EmailTransport
+        email_file = root / "src" / "emailTransport.js"
+        email_file.write_text("""
+        export class EmailTransport {
+          dispatchNotification(id, payload = {}) {
+            return { sent: true, channel: "email", id };
+          }
+        }
+        """)
+
+        # Unrelated implementation: SmsTransport
+        sms_file = root / "src" / "smsTransport.js"
+        sms_file.write_text("""
+        export class SmsTransport {
+          dispatchNotification(id, payload = {}) {
+            return { sent: true, channel: "sms", id };
+          }
+        }
+        """)
+
+        # Genuinely linked gateway
+        v_gw_file = root / "src" / "verifiedEmailGateway.js"
+        v_gw_file.write_text("""
+        export class VerifiedEmailGateway {
+          constructor(emailNotifier) {
+            this.emailNotifier = emailNotifier;
+          }
+          send(id, payload = {}) {
+            return this.emailNotifier.dispatchNotification(id, payload);
+          }
+        }
+        """)
+
+        # Misleadingly named gateway (same parameter name, but injected with SmsTransport)
+        m_gw_file = root / "src" / "misleadingEmailGateway.js"
+        m_gw_file.write_text("""
+        export class MisleadingEmailGateway {
+          constructor(emailNotifier) {
+            this.emailNotifier = emailNotifier;
+          }
+          send(id, payload = {}) {
+            return this.emailNotifier.dispatchNotification(id, payload);
+          }
+        }
+        """)
+
+        # Unlinked gateway (domain name match, but zero wiring in workspace)
+        u_gw_file = root / "src" / "unlinkedEmailGateway.js"
+        u_gw_file.write_text("""
+        export class UnlinkedEmailGateway {
+          constructor(emailNotifier) {
+            this.emailNotifier = emailNotifier;
+          }
+          send(id, payload = {}) {
+            return this.emailNotifier.dispatchNotification(id, payload);
+          }
+        }
+        """)
+
+        # Wiring harness
+        wiring_file = root / "src" / "wiring.js"
+        wiring_file.write_text("""
+        import { EmailTransport } from "./emailTransport.js";
+        import { SmsTransport } from "./smsTransport.js";
+        import { VerifiedEmailGateway } from "./verifiedEmailGateway.js";
+        import { MisleadingEmailGateway } from "./misleadingEmailGateway.js";
+
+        export function initVerified() {
+          const transport = new EmailTransport();
+          return new VerifiedEmailGateway(transport);
+        }
+
+        export function initMisleading() {
+          const transport = new SmsTransport();
+          return new MisleadingEmailGateway(transport);
+        }
+        """)
+
+        adapter = JavaScriptSemanticAdapter()
+        entities, targets, target_types, class_to_methods = adapter.extract_definitions(
+            email_file, "src/emailTransport.js", ["dispatchNotification"]
+        )
+        cand_files, _, _ = adapter.discover_candidates(
+            root, set(targets), {"emailTransport"}, target_types, {email_file}
+        )
+        res = adapter.analyze_candidates(
+            cand_files, root, set(targets), target_types, {"emailTransport"}, "src/emailTransport.js", class_to_methods
+        )
+
+        # 1. Zero false positive direct callers
+        assert len(res.direct_callers) == 0, f"Expected 0 direct callers, got {res.direct_callers}"
+
+        # 2. VerifiedEmailGateway.send MUST acquire authoritative indirect dispatch edge
+        verified_indirect = [
+            e for e in res.edges
+            if "VerifiedEmailGateway::send" in e.source
+            and e.relationship == EdgeRelationship.DISPATCHES_INDIRECT.value
+        ]
+        assert len(verified_indirect) == 1, f"Expected 1 authoritative indirect edge for VerifiedEmailGateway, got {verified_indirect}"
+        assert verified_indirect[0].confidence == 0.85
+        assert "verified argument flow" in verified_indirect[0].evidence
+
+        # 3. MisleadingEmailGateway.send must have ZERO authoritative dependencies to EmailTransport
+        misleading_authoritative = [
+            e for e in res.edges
+            if "MisleadingEmailGateway::send" in e.source
+            and e.relationship in (EdgeRelationship.CALLS.value, EdgeRelationship.DISPATCHES_INDIRECT.value)
+        ]
+        assert len(misleading_authoritative) == 0, f"Expected 0 authoritative edges for MisleadingEmailGateway, got {misleading_authoritative}"
+
+        misleading_candidates = [
+            e for e in res.edges
+            if "MisleadingEmailGateway::send" in e.source
+        ]
+        assert len(misleading_candidates) == 1
+        assert misleading_candidates[0].relationship == EdgeRelationship.CONNECTS_TO.value
+        assert misleading_candidates[0].confidence == 0.35
+        assert misleading_candidates[0].classification == "unrelated_injected_candidate"
+
+        # 4. UnlinkedEmailGateway.send must have ZERO authoritative dependencies to EmailTransport
+        unlinked_authoritative = [
+            e for e in res.edges
+            if "UnlinkedEmailGateway::send" in e.source
+            and e.relationship in (EdgeRelationship.CALLS.value, EdgeRelationship.DISPATCHES_INDIRECT.value)
+        ]
+        assert len(unlinked_authoritative) == 0, f"Expected 0 authoritative edges for UnlinkedEmailGateway, got {unlinked_authoritative}"
+
+        unlinked_candidates = [
+            e for e in res.edges
+            if "UnlinkedEmailGateway::send" in e.source
+        ]
+        assert len(unlinked_candidates) == 1
+        assert unlinked_candidates[0].relationship == EdgeRelationship.CONNECTS_TO.value
+        assert unlinked_candidates[0].confidence == 0.40
+        assert unlinked_candidates[0].classification == "heuristic_injected_candidate"
+
+
+

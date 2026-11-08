@@ -303,6 +303,7 @@ class JavaScriptASTParser:
             "prototype_methods": [],
             "top_level_vars": {},
             "callsites": [],
+            "constructor_instantiations": [],
             "parse_warnings": [],
         }
 
@@ -777,6 +778,8 @@ class JavaScriptASTParser:
         # Step 1: If constructor is present, parse field assignments on `this`
         if "constructor" in class_info["methods"]:
             ctor = class_info["methods"]["constructor"]
+            class_info["constructor_params"] = list(ctor.get("params", []))
+            class_info["constructor_param_defaults"] = dict(ctor.get("param_defaults", {}))
             self._extract_constructor_assignments(
                 ctor["body_tokens"],
                 class_info["constructor_assignments"],
@@ -808,7 +811,7 @@ class JavaScriptASTParser:
                         c_assigns[reassigned_field]["has_mutating_reassignment"] = True
                         c_assigns[reassigned_field]["is_conditional"] = True
 
-        # Step 3: Scan all method bodies for callsites
+        # Step 3: Scan all method bodies for callsites and constructor argument flows
         for m_name, m_data in class_info["methods"].items():
             self._extract_callsites_from_tokens(
                 m_data["body_tokens"],
@@ -818,6 +821,8 @@ class JavaScriptASTParser:
                 constructor_fields=class_info["constructor_assignments"],
                 params=m_data["params"],
                 param_defaults=m_data.get("param_defaults"),
+                instantiations_out=result.get("constructor_instantiations"),
+                top_level_vars=result.get("top_level_vars"),
             )
 
         result["classes"][class_name] = class_info
@@ -945,6 +950,8 @@ class JavaScriptASTParser:
             enclosing_method=fn_name,
             params=params,
             param_defaults=param_defaults,
+            instantiations_out=result.get("constructor_instantiations"),
+            top_level_vars=result.get("top_level_vars"),
         )
 
     def _parse_var_declaration(self, result: Dict[str, Any], is_exported: bool = False) -> None:
@@ -1019,6 +1026,46 @@ class JavaScriptASTParser:
                         "instantiated_type": target_class,
                         "line": self.peek(-1).line if self.peek(-1) else 1,
                     }
+                    if self.match("SYM", "("):
+                        self.consume()  # '('
+                        depth = 1
+                        current_arg_toks: List[JSToken] = []
+                        args_toks: List[List[JSToken]] = []
+                        while self.pos < self.n and depth > 0:
+                            t = self.consume()
+                            if t.kind == "SYM" and t.val in ("(", "[", "{"):
+                                depth += 1
+                                current_arg_toks.append(t)
+                            elif t.kind == "SYM" and t.val in (")", "]", "}"):
+                                depth -= 1
+                                if depth == 0:
+                                    if current_arg_toks:
+                                        args_toks.append(current_arg_toks)
+                                    break
+                                current_arg_toks.append(t)
+                            elif depth == 1 and t.kind == "SYM" and t.val == ",":
+                                args_toks.append(current_arg_toks)
+                                current_arg_toks = []
+                            else:
+                                current_arg_toks.append(t)
+
+                        resolved_args: Dict[int, str] = {}
+                        for arg_idx, a_toks in enumerate(args_toks):
+                            if not a_toks:
+                                continue
+                            if len(a_toks) >= 2 and a_toks[0].kind == "KW" and a_toks[0].val == "new" and a_toks[1].kind == "IDENT":
+                                resolved_args[arg_idx] = a_toks[1].val
+                            elif len(a_toks) == 1 and a_toks[0].kind == "IDENT":
+                                v_ident = a_toks[0].val
+                                if v_ident in result["top_level_vars"]:
+                                    resolved_args[arg_idx] = result["top_level_vars"][v_ident]["instantiated_type"]
+
+                        if resolved_args:
+                            result.setdefault("constructor_instantiations", []).append({
+                                "class": target_class,
+                                "args": resolved_args,
+                                "line": self.peek(-1).line if self.peek(-1) else 1,
+                            })
 
     def _parse_prototype_assignment(self, result: Dict[str, Any]) -> None:
         """Parse ClassName.prototype.methodName = function(...) { ... }."""
@@ -1092,6 +1139,8 @@ class JavaScriptASTParser:
             enclosing_method=method_name,
             params=params,
             param_defaults=param_defaults,
+            instantiations_out=result.get("constructor_instantiations"),
+            top_level_vars=result.get("top_level_vars"),
         )
 
     def _parse_cjs_export(self, result: Dict[str, Any]) -> None:
@@ -1189,6 +1238,8 @@ class JavaScriptASTParser:
             enclosing_container=None,
             enclosing_method=test_desc,
             is_test=True,
+            instantiations_out=result.get("constructor_instantiations"),
+            top_level_vars=result.get("top_level_vars"),
         )
 
     def _extract_callsites_from_tokens(
@@ -1201,6 +1252,8 @@ class JavaScriptASTParser:
         params: Optional[List[str]] = None,
         param_defaults: Optional[Dict[str, str]] = None,
         is_test: bool = False,
+        instantiations_out: Optional[List[Dict[str, Any]]] = None,
+        top_level_vars: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Scan a sequence of tokens to extract method calls, bracket dispatches, and new instantiations."""
         m = len(tokens)
@@ -1228,8 +1281,60 @@ class JavaScriptASTParser:
                 var_name = tokens[i + 1].val
                 target_type = tokens[i + 4].val
                 local_var_types[var_name] = target_type
-                i += 5
-                continue
+
+            # Track new ClassName(...) instantiations and argument flows
+            if (
+                tok.kind == "KW"
+                and tok.val == "new"
+                and i + 1 < m
+                and tokens[i + 1].kind == "IDENT"
+            ):
+                callee_cls = tokens[i + 1].val
+                if i + 2 < m and tokens[i + 2].kind == "SYM" and tokens[i + 2].val == "(":
+                    depth = 1
+                    k = i + 3
+                    current_arg_toks: List[JSToken] = []
+                    args_toks: List[List[JSToken]] = []
+                    while k < m and depth > 0:
+                        t = tokens[k]
+                        if t.kind == "SYM" and t.val in ("(", "[", "{"):
+                            depth += 1
+                            current_arg_toks.append(t)
+                        elif t.kind == "SYM" and t.val in (")", "]", "}"):
+                            depth -= 1
+                            if depth == 0:
+                                if current_arg_toks:
+                                    args_toks.append(current_arg_toks)
+                                break
+                            current_arg_toks.append(t)
+                        elif depth == 1 and t.kind == "SYM" and t.val == ",":
+                            args_toks.append(current_arg_toks)
+                            current_arg_toks = []
+                        else:
+                            current_arg_toks.append(t)
+                        k += 1
+
+                    resolved_args: Dict[int, str] = {}
+                    for arg_idx, a_toks in enumerate(args_toks):
+                        if not a_toks:
+                            continue
+                        if len(a_toks) >= 2 and a_toks[0].kind == "KW" and a_toks[0].val == "new" and a_toks[1].kind == "IDENT":
+                            resolved_args[arg_idx] = a_toks[1].val
+                        elif len(a_toks) == 1 and a_toks[0].kind == "IDENT":
+                            v_name = a_toks[0].val
+                            if v_name in local_var_types:
+                                resolved_args[arg_idx] = local_var_types[v_name]
+                            elif top_level_vars and v_name in top_level_vars:
+                                resolved_args[arg_idx] = top_level_vars[v_name].get("instantiated_type", v_name)
+                            elif v_name and v_name[0].isupper():
+                                resolved_args[arg_idx] = v_name
+
+                    if resolved_args and instantiations_out is not None:
+                        instantiations_out.append({
+                            "class": callee_cls,
+                            "args": resolved_args,
+                            "line": tok.line,
+                        })
 
             # Direct member call: receiver.method(...) or this.field.method(...) or super.method(...)
             if (
@@ -1791,6 +1896,27 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
             for m_name in m_names:
                 method_implementing_classes.setdefault(m_name, set()).add(c_name)
 
+        # Collect constructor instantiations across candidate files: class_name -> {param_index: set_of_arg_types}
+        class_injected_param_types: Dict[str, Dict[int, Set[str]]] = {}
+        for cf, tree in file_trees.items():
+            file_imp_map: Dict[str, str] = {}
+            for imp in tree.get("imports", []):
+                for local_name, imp_name in imp.get("named_imports", {}).items():
+                    file_imp_map[local_name] = imp_name
+                if imp.get("default_import") and primary_target_type:
+                    file_imp_map[imp["default_import"]] = primary_target_type
+
+            for inst in tree.get("constructor_instantiations", []):
+                cls = inst.get("class")
+                if not cls:
+                    continue
+                canonical_cls = file_imp_map.get(cls, cls)
+                args = inst.get("args", {})
+                param_map = class_injected_param_types.setdefault(canonical_cls, {})
+                for idx, arg_raw in args.items():
+                    resolved_t = file_imp_map.get(arg_raw, arg_raw)
+                    param_map.setdefault(idx, set()).add(resolved_t)
+
         target_linkage_tokens: Set[str] = set()
         for t in (set(target_types) | set(target_stems) | set(target_set)):
             for w in _split_identifier_words(t):
@@ -2110,25 +2236,52 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
                     elif is_unconstrained_param:
                         field_name = clean_rec.split(".", 1)[1] if clean_rec.startswith("this.") else clean_rec
                         caller_scope_words = _split_identifier_words(field_name) | _split_identifier_words(enclosing_container or "")
-                        has_target_linkage = bool(
-                            imported_type_bindings
-                            or (caller_scope_words & target_linkage_tokens)
+                        has_domain_token_match = bool(
+                            (caller_scope_words & target_linkage_tokens)
                             or any(stem.lower() in field_name.lower() for stem in target_stems if len(stem) >= 3)
                             or any(t.lower() in field_name.lower() for t in target_types if len(t) >= 3)
                         )
+
+                        # Verify concrete argument flow into the constructor parameter
+                        has_verified_argument_flow = False
+                        has_unrelated_injection = False
+                        has_ambiguous_injection = False
+                        injected_types_for_param: Set[str] = set()
+
+                        if enclosing_container and enclosing_container in tree["classes"]:
+                            c_info = tree["classes"][enclosing_container]
+                            c_params = c_info.get("constructor_params", [])
+                            c_assigns = c_info.get("constructor_assignments", {})
+                            assigned_param = c_assigns.get(field_name, {}).get("assigned_param")
+                            if assigned_param and assigned_param in c_params:
+                                param_idx = c_params.index(assigned_param)
+                                injected_types_for_param = class_injected_param_types.get(enclosing_container, {}).get(param_idx, set())
+                                target_matches = {
+                                    t for t in injected_types_for_param
+                                    if (t in target_types) or (t in target_stems) or is_target_subtype(t)
+                                }
+                                if injected_types_for_param and len(target_matches) == len(injected_types_for_param):
+                                    has_verified_argument_flow = True
+                                elif injected_types_for_param and not target_matches:
+                                    has_unrelated_injection = True
+                                elif injected_types_for_param:
+                                    has_ambiguous_injection = True
+
                         if caller_id not in seen_caller_ids:
                             seen_caller_ids.add(caller_id)
-                            if has_target_linkage:
+                            if has_verified_argument_flow:
+                                # Authoritative polymorphic indirect dispatch strictly requires verified concrete argument flow
+                                flow_types_str = ", ".join(sorted(injected_types_for_param))
                                 result.edges.append(
                                     UnifiedImpactEdge.create_indirect_dispatch(
                                         source=caller_id,
                                         target=target_endpoint,
                                         confidence=0.85,
-                                        evidence=f"Polymorphic indirect dispatch via injected handler property '{receiver}.{method_name}' with verified target linkage",
+                                        evidence=f"Polymorphic indirect dispatch via injected handler property '{receiver}.{method_name}' with verified argument flow ({flow_types_str})",
                                         container_class=primary_target_type,
                                         line_number=cs_line,
                                         binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
-                                        attributes={"container_class": primary_target_type, "receiver": receiver},
+                                        attributes={"container_class": primary_target_type, "receiver": receiver, "injected_types": list(sorted(injected_types_for_param))},
                                     )
                                 )
                                 result.entities.append(
@@ -2141,7 +2294,7 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
                                         tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
                                         severity=ImpactSeverity.MEDIUM.value,
                                         reason=f"Polymorphic indirect dispatch to {primary_target_type}.{method_name}",
-                                        evidence=f"Injected handler receiver {receiver} with verified target linkage",
+                                        evidence=f"Injected handler receiver {receiver} with verified argument flow ({flow_types_str})",
                                         classification="polymorphic_dispatcher",
                                         direct_or_transitive="transitive",
                                         hop_distance=2,
@@ -2149,8 +2302,61 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
                                         metadata={"target_symbol": method_name, "receiver": receiver, "line": cs_line},
                                     )
                                 )
+                            elif has_unrelated_injection:
+                                # Parameter has unrelated concrete injection: candidate only, zero authoritative dependency
+                                un_types_str = ", ".join(sorted(injected_types_for_param))
+                                result.edges.append(
+                                    UnifiedImpactEdge(
+                                        source=caller_id,
+                                        target=target_endpoint,
+                                        relationship=EdgeRelationship.CONNECTS_TO.value,
+                                        confidence=0.35,
+                                        tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                        severity=ImpactSeverity.LOW.value,
+                                        evidence=f"Constructor-injected receiver '{receiver}' wired with unrelated implementation ({un_types_str})",
+                                        classification="unrelated_injected_candidate",
+                                        hop_distance=2,
+                                        resolution_evidence=ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                                        attributes={"container_class": primary_target_type, "receiver": receiver, "line_number": cs_line, "unrelated_types": list(sorted(injected_types_for_param))},
+                                    )
+                                )
+                            elif has_ambiguous_injection:
+                                # Parameter has multiple conflicting implementations injected: unconstrained candidate
+                                amb_types_str = ", ".join(sorted(injected_types_for_param))
+                                result.edges.append(
+                                    UnifiedImpactEdge(
+                                        source=caller_id,
+                                        target=target_endpoint,
+                                        relationship=EdgeRelationship.CONNECTS_TO.value,
+                                        confidence=0.40,
+                                        tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                        severity=ImpactSeverity.LOW.value,
+                                        evidence=f"Constructor-injected receiver '{receiver}' has ambiguous multi-tenant argument flows ({amb_types_str})",
+                                        classification="unconstrained_injected_candidate",
+                                        hop_distance=2,
+                                        resolution_evidence=ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                                        attributes={"container_class": primary_target_type, "receiver": receiver, "line_number": cs_line},
+                                    )
+                                )
+                            elif has_domain_token_match:
+                                # Domain tokens without argument flow: candidate ONLY, never authoritative indirect dispatch
+                                result.edges.append(
+                                    UnifiedImpactEdge(
+                                        source=caller_id,
+                                        target=target_endpoint,
+                                        relationship=EdgeRelationship.CONNECTS_TO.value,
+                                        confidence=0.40,
+                                        tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                        severity=ImpactSeverity.LOW.value,
+                                        evidence=f"Constructor-injected receiver '{receiver}' has domain name similarity but lacks verified concrete argument flow",
+                                        classification="heuristic_injected_candidate",
+                                        hop_distance=2,
+                                        resolution_evidence=ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                                        attributes={"container_class": primary_target_type, "receiver": receiver, "line_number": cs_line},
+                                    )
+                                )
                             else:
-                                # Unconstrained injected receiver without target-specific linkage: candidate only, NEVER authoritative indirect dispatch
+                                # Unconstrained injected receiver without target-specific linkage
                                 result.edges.append(
                                     UnifiedImpactEdge(
                                         source=caller_id,

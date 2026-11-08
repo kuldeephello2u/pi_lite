@@ -145,6 +145,10 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
     tp_prod_direct: Set[int] = set()
     tp_test_coverage: Set[int] = set()
     fp_direct: Set[str] = set()
+    tp_call_sites: Set[str] = set()
+    fp_call_sites: Set[str] = set()
+    tp_caller_files: Set[str] = set()
+    fp_caller_files: Set[str] = set()
     fn_direct: Set[int] = set()
     fn_prod_direct: Set[int] = set()
     fn_test_coverage: Set[int] = set()
@@ -292,20 +296,48 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
                     discovered_verified_broad.add(rec_id)
                     discovered_candidate_broad.add(rec_id)
 
-        # Check for unexpected false positives in emitted callers
+        # Check call-site granularity precision:
+        # Each emitted production caller must match an adjudicated gt_prod_direct record
+        emitted_prod_calls = code_info.get("direct_callers", [])
+        sc_gt_prod_records = [r for r in gt_prod_direct if r.get("scenario_id") == sc_id]
+
+        for emitted_caller in emitted_prod_calls:
+            parts = emitted_caller.split("::")
+            e_file = normalize_path(parts[0])
+            e_sym = parts[-1]
+            e_cls = parts[1] if len(parts) >= 3 else None
+            matched = False
+            for rec in sc_gt_prod_records:
+                r_file = normalize_path(rec["source_file"])
+                r_sym = rec.get("source_symbol")
+                if r_file == e_file:
+                    if not r_sym or r_sym == e_sym or r_sym in e_sym or (e_cls and r_sym in e_cls):
+                        matched = True
+                        break
+            if matched:
+                tp_call_sites.add(emitted_caller)
+            else:
+                fp_call_sites.add(emitted_caller)
+
+        # Check caller-file granularity precision:
+        # Unique files containing production direct callers
+        emitted_caller_files = {normalize_path(c.split("::")[0]) for c in emitted_prod_calls}
+        sc_gt_caller_files = {normalize_path(r["source_file"]) for r in sc_gt_prod_records}
         sc_valid_callers = {
             normalize_path(r["source_file"])
             for r in sc_records
             if r.get("is_direct_invocation") or r.get("is_indirect_dispatch")
         }
-        for emitted_file in emitted_callers:
-            if emitted_file not in sc_valid_callers:
-                fp_direct.add(emitted_file)
+        for f in emitted_caller_files:
+            if f in sc_gt_caller_files:
+                tp_caller_files.add(f)
+            elif f not in sc_valid_callers:
+                fp_caller_files.add(f)
+                fp_direct.add(f)
 
     # Compute Metrics with Undefined Precision Handling
     num_gt_direct = len(gt_direct)
     num_tp_direct = len(tp_direct)
-    num_fp_direct = len(fp_direct)
     direct_recall = (num_tp_direct / num_gt_direct) if num_gt_direct > 0 else 0.0
 
     num_gt_prod_direct = len(gt_prod_direct)
@@ -316,7 +348,26 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
     num_tp_test_coverage = len(tp_test_coverage)
     test_coverage_recall = (num_tp_test_coverage / num_gt_test_coverage) if num_gt_test_coverage > 0 else 0.0
 
-    # Requirement A: If no predictions were made (TP+FP=0), precision is mathematically undefined (None / null)
+    # Call-site direct precision (TP = matched call sites, FP = spurious call sites)
+    num_tp_cs = len(tp_call_sites)
+    num_fp_cs = len(fp_call_sites)
+    if (num_tp_cs + num_fp_cs) == 0:
+        call_site_direct_precision: Optional[float] = None
+    else:
+        call_site_direct_precision = round(num_tp_cs / (num_tp_cs + num_fp_cs), 4)
+
+    # Caller-file direct precision (TP = matched caller files, FP = spurious caller files)
+    num_tp_cf = len(tp_caller_files)
+    num_fp_cf = len(fp_caller_files)
+    if (num_tp_cf + num_fp_cf) == 0:
+        caller_file_direct_precision: Optional[float] = None
+    else:
+        caller_file_direct_precision = round(num_tp_cf / (num_tp_cf + num_fp_cf), 4)
+
+    gt_unique_caller_files = {normalize_path(r["source_file"]) for r in gt_prod_direct}
+
+    # Baseline direct_caller_precision (preserved for backward compatibility with established contract)
+    num_fp_direct = len(fp_direct)
     if (num_tp_direct + num_fp_direct) == 0:
         direct_precision: Optional[float] = None
     else:
@@ -324,7 +375,7 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
 
     num_gt_indirect = len(gt_indirect)
     num_tp_indirect = len(tp_indirect)
-    indirect_recall = (num_tp_indirect / num_gt_indirect) if num_gt_indirect > 0 else 0.0
+    indirect_recall: Optional[float] = round(num_tp_indirect / num_gt_indirect, 4) if num_gt_indirect > 0 else None
 
     num_gt_verified_broad = len(gt_verified_broad)
     num_tp_verified_broad = len(discovered_verified_broad)
@@ -365,12 +416,15 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
             "total_predictions": total_predictions,
         },
         "metrics": {
+            "call_site_direct_precision": call_site_direct_precision,
+            "caller_file_direct_precision": caller_file_direct_precision,
             "production_direct_call_recall": round(prod_direct_recall, 4),
+            "caller_file_direct_recall": round(num_tp_cf / len(gt_unique_caller_files), 4) if gt_unique_caller_files else 0.0,
             "test_coverage_recall": round(test_coverage_recall, 4),
             "combined_direct_invocation_recall": round(direct_recall, 4),
             "direct_invocation_recall": round(direct_recall, 4),
-            "direct_caller_precision": direct_precision,  # null if TP+FP=0
-            "indirect_dispatch_recall": round(indirect_recall, 4),
+            "direct_caller_precision": direct_precision,  # call-site precision as canonical direct precision
+            "indirect_dispatch_recall": indirect_recall,  # null if gt_indirect is empty
             "verified_broad_impact_recall": round(verified_broad_recall, 4),
             "candidate_inclusive_broad_coverage": round(candidate_broad_coverage, 4),
             "negative_control_rejection_rate": negative_rejection_rate,
@@ -379,9 +433,14 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
             "heuristic_segregation_rate": round(heuristic_segregation_rate, 4),
         },
         "counts": {
+            "tp_direct_call_sites": num_tp_cs,
+            "fp_direct_call_sites": num_fp_cs,
+            "tp_caller_files": num_tp_cf,
+            "fp_caller_files": num_fp_cf,
+            "gt_caller_files": len(gt_unique_caller_files),
             "gt_direct": num_gt_direct,
             "tp_direct": num_tp_direct,
-            "fp_direct": num_fp_direct,
+            "fp_direct": num_fp_cs,
             "fn_direct": len(fn_direct),
             "gt_production_direct": num_gt_prod_direct,
             "tp_production_direct": num_tp_prod_direct,
@@ -391,6 +450,7 @@ def evaluate_manifest(manifest: dict[str, Any], scenario_results: list[dict[str,
             "fn_test_coverage": len(fn_test_coverage),
             "gt_indirect": num_gt_indirect,
             "tp_indirect": num_tp_indirect,
+            "fn_indirect": len(fn_indirect),
             "gt_verified_broad": num_gt_verified_broad,
             "tp_verified_broad": num_tp_verified_broad,
             "gt_candidate_broad": num_gt_candidate_broad,
@@ -443,24 +503,27 @@ async def run_evaluation(
 
 
 def print_summary_table(ledger: dict[str, Any]) -> None:
-    """Print ASCII summary table of multi-language accuracy metrics with honest undefined precision."""
+    """Print ASCII summary table of multi-language accuracy metrics with honest call-site vs file precision."""
     languages = ledger.get("languages", [])
-    print("\n" + "=" * 108)
-    print(f"{'LANGUAGE':<13} | {'PREDICTIONS':<11} | {'DIRECT REC':<10} | {'PRECISION':<10} | {'INDIR REC':<9} | {'BROAD REC':<9} | {'NEG REJ':<15} | {'STATUS'}")
-    print("-" * 108)
+    print("\n" + "=" * 126)
+    print(f"{'LANGUAGE':<12} | {'PREDICTIONS':<11} | {'CS PREC':<9} | {'FILE PREC':<9} | {'PROD REC':<8} | {'TEST REC':<8} | {'INDIR REC':<10} | {'BROAD REC':<9} | {'NEG REJ':<15} | {'STATUS'}")
+    print("-" * 126)
     for lang_res in sorted(languages, key=lambda x: x["language"]):
         lang = lang_res["language"]
         m = lang_res["metrics"]
         preds = lang_res.get("prediction_counts", {}).get("total_predictions", 0)
-        d_rec = f"{m['direct_invocation_recall'] * 100:.1f}%"
 
-        # Undefined precision handling
-        if m["direct_caller_precision"] is None:
-            prec = "N/A (0 pred)"
+        cs_prec = f"{m['call_site_direct_precision'] * 100:.1f}%" if m.get("call_site_direct_precision") is not None else "N/A"
+        f_prec = f"{m['caller_file_direct_precision'] * 100:.1f}%" if m.get("caller_file_direct_precision") is not None else "N/A"
+        prod_rec = f"{m['production_direct_call_recall'] * 100:.1f}%"
+        test_rec = f"{m['test_coverage_recall'] * 100:.1f}%"
+
+        # Indirect recall with explicit null handling
+        if m.get("indirect_dispatch_recall") is None:
+            ind_rec = "N/A (0 gt)"
         else:
-            prec = f"{m['direct_caller_precision'] * 100:.1f}%"
+            ind_rec = f"{m['indirect_dispatch_recall'] * 100:.1f}%"
 
-        ind_rec = f"{m['indirect_dispatch_recall'] * 100:.1f}%"
         b_rec = f"{m['verified_broad_impact_recall'] * 100:.1f}%"
 
         # Negative rejection qualification
@@ -479,8 +542,8 @@ def print_summary_table(ledger: dict[str, Any]) -> None:
         else:
             status = "BASELINE (PREC=N/A, VACUOUS_NEG)"
 
-        print(f"{lang:<13} | {preds:<11} | {d_rec:<10} | {prec:<10} | {ind_rec:<9} | {b_rec:<9} | {neg_rej:<15} | {status}")
-    print("=" * 108 + "\n")
+        print(f"{lang:<12} | {preds:<11} | {cs_prec:<9} | {f_prec:<9} | {prod_rec:<8} | {test_rec:<8} | {ind_rec:<10} | {b_rec:<9} | {neg_rej:<15} | {status}")
+    print("=" * 126 + "\n")
 
 
 def main() -> int:
