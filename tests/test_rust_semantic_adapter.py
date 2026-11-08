@@ -1,0 +1,172 @@
+"""Unit and integration test suite for Pi Lite Rust Semantic Adapter."""
+from pathlib import Path
+import pytest
+
+from mcp_server.impact.languages.rust import (
+    RustSemanticAdapter,
+    RustASTParser,
+    clean_rust_type,
+    resolve_receiver_type,
+    tokenize_rust,
+)
+from mcp_server.impact.models import (
+    BindingStrength,
+    EdgeRelationship,
+    UnifiedImpactQuery,
+)
+from mcp_server.impact.engine import UnifiedImpactEngine
+
+PI_LITE_ROOT = Path(__file__).resolve().parent.parent
+DEV_FIXTURE_ROOT = PI_LITE_ROOT / "tests" / "fixtures" / "phase11" / "rust"
+TRANSFER_FIXTURE_ROOT = PI_LITE_ROOT / "tests" / "fixtures" / "phase11_transfer" / "rust"
+HOLDOUT_FIXTURE_ROOT = PI_LITE_ROOT / "tests" / "fixtures" / "phase11_semantic_holdout" / "rust"
+
+
+def test_rust_tokenizer_and_clean_type() -> None:
+    """Verify tokenizer handling of lifetimes, raw strings, attributes, and type cleaner."""
+    code = """
+    #[inline]
+    pub struct Coordinator<'a, S: StorageEngine> {
+        engine: &'a mut S,
+        boxed: Box<dyn StorageEngine>,
+    }
+    """
+    tokens = tokenize_rust(code)
+    kinds = [t.kind for t in tokens]
+    assert "ATTR" in kinds
+    assert "LIFETIME" in kinds
+    assert "IDENT" in kinds
+
+    # Test clean_rust_type
+    assert clean_rust_type("&'a mut MemoryEngine") == ("MemoryEngine", False)
+    assert clean_rust_type("&mut dyn StorageEngine") == ("StorageEngine", True)
+    assert clean_rust_type("Box<dyn StorageEngine>") == ("StorageEngine", True)
+    assert clean_rust_type("&mut S") == ("S", False)
+    assert clean_rust_type("OrderService") == ("OrderService", False)
+
+
+def test_rust_ast_parser_items() -> None:
+    """Verify recursive-descent parsing of structs, traits, impls, and functions."""
+    code = """
+    pub trait Processor {
+        fn process(&self, id: &str) -> bool;
+    }
+    pub struct Service {
+        pub name: String,
+    }
+    impl Processor for Service {
+        fn process(&self, id: &str) -> bool { true }
+    }
+    impl Service {
+        pub fn new() -> Self { Self { name: "test".to_string() } }
+    }
+    """
+    tokens = tokenize_rust(code)
+    parser = RustASTParser(tokens)
+    tree = parser.parse_file()
+
+    assert "Service" in tree["structs"]
+    assert "Processor" in tree["traits"]
+    assert len(tree["impls"]) == 2
+
+    trait_impl = next(i for i in tree["impls"] if i["trait_name"] == "Processor")
+    assert trait_impl["struct_name"] == "Service"
+    assert len(trait_impl["methods"]) == 1
+    assert trait_impl["methods"][0]["name"] == "process"
+
+
+@pytest.mark.asyncio
+async def test_rust_dev_fixture_impact() -> None:
+    """Verify end-to-end impact resolution on Rust development fixture."""
+    engine = UnifiedImpactEngine()
+    query = UnifiedImpactQuery(
+        files=["src/order_service.rs"],
+        symbols=["process_order"],
+        workspace_root=str(DEV_FIXTURE_ROOT),
+    )
+    report = await engine.analyze(query)
+    code = report.impacted_code
+
+    # Direct callers must contain checkout controller and trait impl method
+    callers = code["direct_callers"]
+    assert any("checkout_controller.rs" in c for c in callers)
+    assert any("payment_processor.rs" in c for c in callers)
+
+    # Tests affected must contain integration test
+    tests = code["tests_affected"]
+    assert any("test_order_service.rs" in t for t in tests)
+
+    # Dynamic trait object polymorphic dispatch edge must exist
+    edges = report.graph_edges
+    indirect_edges = [
+        e for e in edges if e["relationship"] == EdgeRelationship.DISPATCHES_INDIRECT.value
+    ]
+    assert len(indirect_edges) >= 1
+    assert any("PaymentProcessor" in e["source"] for e in indirect_edges)
+
+    # Negative control AuditLogger must be completely rejected
+    assert not any("audit_logger.rs" in c for c in callers)
+    assert not any("audit_logger.rs" in t for t in tests)
+    assert not any("audit_logger.rs" in e["source"] for e in edges if e["relationship"] in ("calls", "dispatches_indirect"))
+
+
+@pytest.mark.asyncio
+async def test_rust_transfer_fixture_impact() -> None:
+    """Verify generalization across different identifiers in transfer validation fixture."""
+    engine = UnifiedImpactEngine()
+    query = UnifiedImpactQuery(
+        files=["src/inventory_service.rs"],
+        symbols=["reserve_stock"],
+        workspace_root=str(TRANSFER_FIXTURE_ROOT),
+    )
+    report = await engine.analyze(query)
+    code = report.impacted_code
+
+    callers = code["direct_callers"]
+    assert any("warehouse_dispatcher.rs" in c for c in callers)
+    assert any("stock_allocator.rs" in c for c in callers)
+
+    # Negative control AuditMetricsStore must be rejected
+    assert not any("audit_metrics.rs" in c for c in callers)
+
+
+@pytest.mark.asyncio
+async def test_rust_semantic_holdout_impact() -> None:
+    """Verify complex semantic patterns: generic bounds, dynamic trait objects, macros, and negative controls."""
+    engine = UnifiedImpactEngine()
+    query = UnifiedImpactQuery(
+        files=["src/engine/storage.rs"],
+        symbols=["flush_buffer"],
+        workspace_root=str(HOLDOUT_FIXTURE_ROOT),
+    )
+    report = await engine.analyze(query)
+    code = report.impacted_code
+
+    # Direct caller: DatabaseSync::sync_now
+    callers = code["direct_callers"]
+    assert any("sync.rs" in c and "sync_now" in c for c in callers)
+
+    # Indirect dispatches: sync_dyn (&mut dyn StorageEngine) and sync_generic (<S: StorageEngine>)
+    edges = report.graph_edges
+    indirect_edges = [
+        e for e in edges if e["relationship"] == EdgeRelationship.DISPATCHES_INDIRECT.value
+    ]
+    assert len(indirect_edges) >= 2
+    sources = [e["source"] for e in indirect_edges]
+    assert any("sync_dyn" in s for s in sources)
+    assert any("sync_generic" in s for s in sources)
+
+    # Neither dynamic trait object nor generic dispatch should be classified as verified direct callers
+    assert not any("sync_dyn" in c for c in callers)
+    assert not any("sync_generic" in c for c in callers)
+
+    # Macro candidate: flush_storage! must be segregated to candidates
+    candidates = code["heuristic_candidates"]
+    assert any("flush_storage" in cand for cand in candidates)
+
+    # Negative controls NetworkSocket and FileWriter must be strictly rejected
+    assert not any("socket.rs" in c for c in callers)
+    assert not any("file.rs" in c for c in callers)
+    assert not any("socket.rs" in e["source"] for e in edges if e["relationship"] in ("calls", "dispatches_indirect"))
+    assert not any("file.rs" in e["source"] for e in edges if e["relationship"] in ("calls", "dispatches_indirect"))
+

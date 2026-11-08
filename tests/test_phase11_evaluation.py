@@ -99,15 +99,16 @@ async def test_phase11_evaluator_metrics_qualification_dev() -> None:
     assert ledger["total_languages"] == 11
     lang_map = {l["language"]: l for l in ledger["languages"]}
 
-    # Python: actively resolved, precision must be a float (1.0), and discriminating rejection
-    py = lang_map["python"]
-    assert py["metrics"]["direct_invocation_recall"] == 1.0
-    assert py["metrics"]["direct_caller_precision"] == 1.0
-    assert py["metrics"]["is_negative_rejection_vacuous"] is False
-    assert py["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
+    # Actively resolved languages: Python and Rust (Phase 11C.1)
+    for lang in ["python", "rust"]:
+        data = lang_map[lang]
+        assert data["metrics"]["direct_invocation_recall"] == 1.0
+        assert data["metrics"]["direct_caller_precision"] == 1.0
+        assert data["metrics"]["is_negative_rejection_vacuous"] is False
+        assert data["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
 
-    # Non-Python baseline languages: must have precision=None (undefined N/A) and vacuous negative rejection
-    for lang in ["rust", "go", "javascript", "typescript", "java", "cpp"]:
+    # Baseline languages without adapters yet
+    for lang in ["go", "javascript", "typescript", "java", "cpp"]:
         data = lang_map[lang]
         preds = data["prediction_counts"]["total_predictions"]
         assert preds == 0, f"Expected 0 predictions on baseline for {lang}, got {preds}"
@@ -137,9 +138,10 @@ async def test_phase11_evaluator_semantic_holdout_execution() -> None:
     assert py["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
 
     rs = lang_map["rust"]
-    assert rs["metrics"]["direct_invocation_recall"] == 0.0
-    assert rs["metrics"]["direct_caller_precision"] is None
-    assert rs["metrics"]["is_negative_rejection_vacuous"] is True
+    assert rs["metrics"]["direct_invocation_recall"] == 1.0
+    assert rs["metrics"]["direct_caller_precision"] == 1.0
+    assert rs["metrics"]["is_negative_rejection_vacuous"] is False
+    assert rs["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
 
 
 def test_fixture_toolchain_validations() -> None:

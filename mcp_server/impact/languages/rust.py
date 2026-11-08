@@ -1,0 +1,1346 @@
+"""Rust Semantic Impact Adapter for Pi Lite.
+
+Provides AST-aware symbol indexing, receiver-aware direct call resolution,
+trait implementation mapping, dynamic trait object polymorphic dispatch,
+generic bound dispatch, macro candidate qualification, and negative-control rejection.
+"""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+import re
+from typing import Any, NamedTuple, Optional, List, Dict, Set
+
+from ..models import (
+    BindingStrength,
+    ConfidenceTier,
+    EdgeRelationship,
+    ImpactedEntity,
+    ImpactSeverity,
+    ImpactWarning,
+    ResolutionEvidence,
+    TestIntent,
+    UnifiedImpactEdge,
+)
+from .base import AdapterAnalysisResult, LanguageSemanticAdapter
+
+logger = logging.getLogger(__name__)
+
+
+class RustToken(NamedTuple):
+    kind: str
+    val: str
+    line: int
+    col: int
+
+
+def tokenize_rust(source: str) -> List[RustToken]:
+    """Fast lexical tokenizer for Rust source code supporting lifetimes, macros, and attributes."""
+    tokens: List[RustToken] = []
+    line = 1
+    col = 1
+    i = 0
+    n = len(source)
+
+    while i < n:
+        c = source[i]
+
+        # Whitespace
+        if c == '\n':
+            line += 1
+            col = 1
+            i += 1
+            continue
+        elif c in ' \t\r':
+            col += 1
+            i += 1
+            continue
+
+        # Line comment: // ...
+        if c == '/' and i + 1 < n and source[i + 1] == '/':
+            i += 2
+            while i < n and source[i] != '\n':
+                i += 1
+            continue
+
+        # Block comment: /* ... */
+        if c == '/' and i + 1 < n and source[i + 1] == '*':
+            i += 2
+            col += 2
+            nesting = 1
+            while i < n and nesting > 0:
+                if source[i] == '\n':
+                    line += 1
+                    col = 1
+                    i += 1
+                elif source[i] == '/' and i + 1 < n and source[i + 1] == '*':
+                    nesting += 1
+                    i += 2
+                    col += 2
+                elif source[i] == '*' and i + 1 < n and source[i + 1] == '/':
+                    nesting -= 1
+                    i += 2
+                    col += 2
+                else:
+                    col += 1
+                    i += 1
+            continue
+
+        # Raw string: r#"..."# or r"..."
+        if c == 'r' and i + 1 < n and (source[i + 1] == '"' or source[i + 1] == '#'):
+            start_line = line
+            start_col = col
+            i += 1
+            hashes = 0
+            while i < n and source[i] == '#':
+                hashes += 1
+                i += 1
+            if i < n and source[i] == '"':
+                i += 1
+                closing = '"' + '#' * hashes
+                val_start = i
+                while i < n and not source.startswith(closing, i):
+                    if source[i] == '\n':
+                        line += 1
+                        col = 1
+                    else:
+                        col += 1
+                    i += 1
+                val = source[val_start:i]
+                i += len(closing)
+                tokens.append(RustToken("STRING", val, start_line, start_col))
+                continue
+
+        # String literal: "..."
+        if c == '"':
+            start_line = line
+            start_col = col
+            i += 1
+            val_chars: list[str] = []
+            while i < n and source[i] != '"':
+                if source[i] == '\\' and i + 1 < n:
+                    val_chars.append(source[i:i + 2])
+                    i += 2
+                    col += 2
+                elif source[i] == '\n':
+                    line += 1
+                    col = 1
+                    val_chars.append(source[i])
+                    i += 1
+                else:
+                    val_chars.append(source[i])
+                    col += 1
+                    i += 1
+            i += 1
+            col += 1
+            tokens.append(RustToken("STRING", "".join(val_chars), start_line, start_col))
+            continue
+
+        # Lifetime or character literal: 'a vs 'x'
+        if c == "'":
+            start_line = line
+            start_col = col
+            # Character literal check: 'c' or '\n'
+            if i + 2 < n and (
+                source[i + 2] == "'" or (source[i + 1] == '\\' and i + 3 < n and source[i + 3] == "'")
+            ):
+                if source[i + 1] == '\\':
+                    tokens.append(RustToken("CHAR", source[i:i + 4], start_line, start_col))
+                    i += 4
+                    col += 4
+                else:
+                    tokens.append(RustToken("CHAR", source[i:i + 3], start_line, start_col))
+                    i += 3
+                    col += 3
+                continue
+
+            # Lifetime token: 'a, 'static, etc.
+            if i + 1 < n and (source[i + 1].isalpha() or source[i + 1] == '_'):
+                end = i + 1
+                while end < n and (source[end].isalnum() or source[end] == '_'):
+                    end += 1
+                tokens.append(RustToken("LIFETIME", source[i:end], start_line, start_col))
+                col += (end - i)
+                i = end
+                continue
+
+        # Attributes: #[...] or #![...]
+        if c == '#' and i + 1 < n and (source[i + 1] == '[' or (source[i + 1] == '!' and i + 2 < n and source[i + 2] == '[')):
+            start_line = line
+            start_col = col
+            is_inner = source[i + 1] == '!'
+            i += 3 if is_inner else 2
+            col += 3 if is_inner else 2
+            nesting = 1
+            attr_chars: list[str] = []
+            while i < n and nesting > 0:
+                if source[i] == '[':
+                    nesting += 1
+                elif source[i] == ']':
+                    nesting -= 1
+                    if nesting == 0:
+                        i += 1
+                        col += 1
+                        break
+                if source[i] == '\n':
+                    line += 1
+                    col = 1
+                else:
+                    col += 1
+                attr_chars.append(source[i])
+                i += 1
+            tokens.append(RustToken("ATTR", "".join(attr_chars), start_line, start_col))
+            continue
+
+        # Identifiers & keywords
+        if c.isalpha() or c == '_':
+            start_line = line
+            start_col = col
+            val_chars = [c]
+            i += 1
+            col += 1
+            while i < n and (source[i].isalnum() or source[i] == '_'):
+                val_chars.append(source[i])
+                i += 1
+                col += 1
+            tokens.append(RustToken("IDENT", "".join(val_chars), start_line, start_col))
+            continue
+
+        # Numeric literals
+        if c.isdigit():
+            start_line = line
+            start_col = col
+            val_chars = [c]
+            i += 1
+            col += 1
+            while i < n and (source[i].isalnum() or source[i] in '._'):
+                val_chars.append(source[i])
+                i += 1
+                col += 1
+            tokens.append(RustToken("NUM", "".join(val_chars), start_line, start_col))
+            continue
+
+        # Double-character symbols
+        two = source[i:i + 2]
+        if two in ("::", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", ".."):
+            tokens.append(RustToken("SYM", two, line, col))
+            i += 2
+            col += 2
+            continue
+
+        # Single-character symbol
+        tokens.append(RustToken("SYM", c, line, col))
+        i += 1
+        col += 1
+
+    return tokens
+
+
+def clean_rust_type(raw_type: str) -> tuple[str, bool]:
+    """Strips references, lifetimes, wrappers, and identifies trait objects.
+    
+    Returns:
+        (base_type_name, is_trait_object)
+    """
+    t = raw_type.strip()
+    is_trait_object = "dyn " in t or "dyn" in t
+
+    # Strip leading references and lifetimes (&'a mut, &mut, &, etc.)
+    t = re.sub(r"^&('[\w]+)?\s*", "", t)
+    t = re.sub(r"^(mut|const)\s+", "", t)
+
+    # Strip container wrappers: Box<dyn ...>, Arc<...>, Option<...>, etc.
+    if "<" in t and ">" in t:
+        inner = t[t.find("<") + 1 : t.rfind(">")].strip()
+        if "dyn " in inner or inner.startswith("dyn"):
+            is_trait_object = True
+            inner = re.sub(r"^dyn\s*", "", inner).strip()
+        t = inner
+
+    if t.startswith("dyn ") or t.startswith("dyn"):
+        is_trait_object = True
+        t = re.sub(r"^dyn\s*", "", t).strip()
+
+    t = re.sub(r"^&('[\w]+)?\s*", "", t)
+    t = re.sub(r"^(mut|const)\s+", "", t)
+    return t.strip(), is_trait_object
+
+
+class RustASTParser:
+    """Lightweight recursive-descent parser extracting items, traits, impls, macros, and bodies."""
+
+    def __init__(self, tokens: List[RustToken]):
+        self.tokens = tokens
+        self.pos = 0
+        self.n = len(tokens)
+
+    def peek(self, offset: int = 0) -> Optional[RustToken]:
+        idx = self.pos + offset
+        if 0 <= idx < self.n:
+            return self.tokens[idx]
+        return None
+
+    def consume(self) -> Optional[RustToken]:
+        if self.pos < self.n:
+            tok = self.tokens[self.pos]
+            self.pos += 1
+            return tok
+        return None
+
+    def match(self, kind: str, val: Optional[str] = None) -> bool:
+        tok = self.peek()
+        if not tok or tok.kind != kind:
+            return False
+        if val is not None and tok.val != val:
+            return False
+        return True
+
+    def expect(self, kind: str, val: Optional[str] = None) -> RustToken:
+        tok = self.consume()
+        if not tok:
+            raise ValueError(f"Unexpected EOF, expected {kind} {val}")
+        if tok.kind != kind or (val is not None and tok.val != val):
+            raise ValueError(f"Expected {kind} {val} at line {tok.line}:{tok.col}, got {tok.kind} {tok.val}")
+        return tok
+
+    def parse_file(self) -> Dict[str, Any]:
+        result: Dict[str, Any] = {
+            "uses": [],
+            "structs": {},
+            "traits": {},
+            "impls": [],
+            "functions": [],
+            "macro_defs": [],
+        }
+        attrs: list[str] = []
+        is_pub = False
+
+        while self.pos < self.n:
+            tok = self.peek()
+            if not tok:
+                break
+
+            if tok.kind == "ATTR":
+                attrs.append(self.consume().val)
+                continue
+
+            if tok.kind == "IDENT" and tok.val == "pub":
+                is_pub = True
+                self.consume()
+                if self.match("SYM", "("):
+                    self.consume()
+                    while self.pos < self.n and not self.match("SYM", ")"):
+                        self.consume()
+                    if self.match("SYM", ")"):
+                        self.consume()
+                continue
+
+            # macro_rules! definition
+            if tok.kind == "IDENT" and tok.val == "macro_rules":
+                if self.peek(1) and self.peek(1).val == "!":
+                    self.consume() # macro_rules
+                    self.consume() # !
+                    m_name = self.consume().val if self.match("IDENT") else "unnamed_macro"
+                    body = self._extract_block_tokens() if self.match("SYM", "{") else []
+                    result["macro_defs"].append({
+                        "name": m_name,
+                        "body_tokens": body,
+                        "line": tok.line,
+                    })
+                    is_pub = False
+                    attrs = []
+                    continue
+
+            if tok.kind == "IDENT" and tok.val == "use":
+                u = self._parse_use(is_pub)
+                result["uses"].append(u)
+                is_pub = False
+                attrs = []
+                continue
+
+            if tok.kind == "IDENT" and tok.val == "mod":
+                self.consume()
+                if self.match("IDENT"):
+                    self.consume()
+                if self.match("SYM", ";"):
+                    self.consume()
+                elif self.match("SYM", "{"):
+                    self._extract_block_tokens()
+                is_pub = False
+                attrs = []
+                continue
+
+            if tok.kind == "IDENT" and tok.val == "struct":
+                s = self._parse_struct(is_pub, attrs)
+                if s:
+                    result["structs"][s["name"]] = s
+                is_pub = False
+                attrs = []
+                continue
+
+            if tok.kind == "IDENT" and tok.val == "trait":
+                t = self._parse_trait(is_pub, attrs)
+                if t:
+                    result["traits"][t["name"]] = t
+                is_pub = False
+                attrs = []
+                continue
+
+            if tok.kind == "IDENT" and tok.val == "impl":
+                imp = self._parse_impl(attrs)
+                if imp:
+                    result["impls"].append(imp)
+                is_pub = False
+                attrs = []
+                continue
+
+            if tok.kind == "IDENT" and tok.val == "fn":
+                fn_item = self._parse_fn(is_pub, attrs)
+                if fn_item:
+                    result["functions"].append(fn_item)
+                is_pub = False
+                attrs = []
+                continue
+
+            self.consume()
+            is_pub = False
+            attrs = []
+
+        return result
+
+    def _parse_use(self, is_pub: bool) -> Dict[str, Any]:
+        use_tok = self.expect("IDENT", "use")
+        path_parts: list[str] = []
+        is_wildcard = False
+        group_items: list[str] = []
+
+        while self.pos < self.n:
+            if self.match("SYM", ";"):
+                self.consume()
+                break
+            tok = self.consume()
+            if not tok:
+                break
+            if tok.kind == "SYM" and tok.val == "{":
+                while self.pos < self.n and not self.match("SYM", "}"):
+                    gtok = self.consume()
+                    if gtok.kind == "IDENT":
+                        group_items.append(gtok.val)
+                if self.match("SYM", "}"):
+                    self.consume()
+            elif tok.kind == "SYM" and tok.val == "*":
+                is_wildcard = True
+                path_parts.append("*")
+            else:
+                path_parts.append(tok.val)
+
+        raw_path = "".join(path_parts)
+        return {
+            "is_pub": is_pub,
+            "raw_path": raw_path,
+            "group_items": group_items,
+            "is_wildcard": is_wildcard,
+            "line": use_tok.line,
+        }
+
+    def _parse_struct(self, is_pub: bool, attrs: List[str]) -> Optional[Dict[str, Any]]:
+        self.expect("IDENT", "struct")
+        if not self.match("IDENT"):
+            return None
+        name_tok = self.consume()
+        name = name_tok.val
+        if self.match("SYM", "<"):
+            self._consume_generics()
+
+        fields: dict[str, str] = {}
+        if self.match("SYM", ";"):
+            self.consume()
+            return {"name": name, "is_pub": is_pub, "fields": fields, "line": name_tok.line}
+        if self.match("SYM", "("):
+            while self.pos < self.n and not self.match("SYM", ")"):
+                self.consume()
+            if self.match("SYM", ")"):
+                self.consume()
+            if self.match("SYM", ";"):
+                self.consume()
+            return {"name": name, "is_pub": is_pub, "fields": fields, "line": name_tok.line}
+
+        if self.match("SYM", "{"):
+            self.consume()
+            while self.pos < self.n and not self.match("SYM", "}"):
+                if self.match("IDENT", "pub"):
+                    self.consume()
+                    if self.match("SYM", "("):
+                        self.consume()
+                        while self.pos < self.n and not self.match("SYM", ")"):
+                            self.consume()
+                        if self.match("SYM", ")"):
+                            self.consume()
+                if self.match("IDENT"):
+                    f_name = self.consume().val
+                    if self.match("SYM", ":"):
+                        self.consume()
+                        f_type = self._parse_type()
+                        fields[f_name] = f_type
+                else:
+                    self.consume()
+            if self.match("SYM", "}"):
+                self.consume()
+
+        return {"name": name, "is_pub": is_pub, "fields": fields, "line": name_tok.line}
+
+    def _parse_trait(self, is_pub: bool, attrs: List[str]) -> Optional[Dict[str, Any]]:
+        self.expect("IDENT", "trait")
+        if not self.match("IDENT"):
+            return None
+        name_tok = self.consume()
+        name = name_tok.val
+        if self.match("SYM", "<"):
+            self._consume_generics()
+
+        methods: list[dict[str, Any]] = []
+        if self.match("SYM", "{"):
+            self.consume()
+            while self.pos < self.n and not self.match("SYM", "}"):
+                if self.match("IDENT", "fn"):
+                    m = self._parse_fn(is_pub=True, attrs=[])
+                    if m:
+                        methods.append(m)
+                else:
+                    self.consume()
+            if self.match("SYM", "}"):
+                self.consume()
+
+        return {"name": name, "is_pub": is_pub, "methods": methods, "line": name_tok.line}
+
+    def _parse_impl(self, attrs: List[str]) -> Optional[Dict[str, Any]]:
+        impl_tok = self.expect("IDENT", "impl")
+        impl_generics: dict[str, str] = {}
+        if self.match("SYM", "<"):
+            gen_str = self._consume_generics()
+            parts = gen_str.strip("<>").split(",")
+            for p in parts:
+                if ":" in p:
+                    g_param, g_bound = p.split(":", 1)
+                    impl_generics[g_param.strip()] = g_bound.strip()
+
+        tokens_before_for: list[RustToken] = []
+        tokens_after_for: list[RustToken] = []
+        has_for = False
+
+        while self.pos < self.n and not self.match("SYM", "{"):
+            tok = self.consume()
+            if tok.kind == "IDENT" and tok.val == "for":
+                has_for = True
+                continue
+            if has_for:
+                tokens_after_for.append(tok)
+            else:
+                tokens_before_for.append(tok)
+
+        trait_name: Optional[str] = None
+        struct_name = ""
+
+        if has_for:
+            trait_name = "".join(t.val for t in tokens_before_for).split("<")[0].strip()
+            struct_str = "".join(t.val for t in tokens_after_for)
+            struct_name = struct_str.split("where")[0].split("<")[0].strip()
+        else:
+            struct_str = "".join(t.val for t in tokens_before_for)
+            struct_name = struct_str.split("where")[0].split("<")[0].strip()
+
+        methods: list[dict[str, Any]] = []
+        if self.match("SYM", "{"):
+            self.consume()
+            m_attrs: list[str] = []
+            m_pub = False
+            while self.pos < self.n and not self.match("SYM", "}"):
+                mtok = self.peek()
+                if mtok.kind == "ATTR":
+                    m_attrs.append(self.consume().val)
+                    continue
+                if mtok.kind == "IDENT" and mtok.val == "pub":
+                    m_pub = True
+                    self.consume()
+                    continue
+                if mtok.kind == "IDENT" and mtok.val == "fn":
+                    m = self._parse_fn(is_pub=m_pub, attrs=m_attrs, container=struct_name, trait_name=trait_name)
+                    if m:
+                        methods.append(m)
+                    m_attrs = []
+                    m_pub = False
+                    continue
+                self.consume()
+                m_attrs = []
+                m_pub = False
+            if self.match("SYM", "}"):
+                self.consume()
+
+        return {
+            "struct_name": struct_name,
+            "trait_name": trait_name,
+            "generic_bounds": impl_generics,
+            "methods": methods,
+            "line": impl_tok.line,
+        }
+
+    def _parse_fn(
+        self,
+        is_pub: bool,
+        attrs: List[str],
+        container: Optional[str] = None,
+        trait_name: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        fn_tok = self.expect("IDENT", "fn")
+        if not self.match("IDENT"):
+            return None
+        name_tok = self.consume()
+        fn_name = name_tok.val
+
+        fn_generics: dict[str, str] = {}
+        if self.match("SYM", "<"):
+            gen_str = self._consume_generics()
+            parts = gen_str.strip("<>").split(",")
+            for p in parts:
+                if ":" in p:
+                    g_param, g_bound = p.split(":", 1)
+                    fn_generics[g_param.strip()] = g_bound.strip()
+
+        receiver: Optional[str] = None
+        params: dict[str, str] = {}
+        if self.match("SYM", "("):
+            self.consume()
+            while self.pos < self.n and not self.match("SYM", ")"):
+                tok = self.peek()
+                if tok.kind == "IDENT" and tok.val == "self":
+                    receiver = "self"
+                    self.consume()
+                elif tok.kind == "SYM" and tok.val == "&":
+                    self.consume()
+                    # Skip lifetime if present: &'a self
+                    if self.peek() and self.peek().kind == "LIFETIME":
+                        self.consume()
+                    if self.match("IDENT", "mut"):
+                        self.consume()
+                        if self.match("IDENT", "self"):
+                            receiver = "&mut self"
+                            self.consume()
+                    elif self.match("IDENT", "self"):
+                        receiver = "&self"
+                        self.consume()
+                elif tok.kind == "IDENT":
+                    p_name = self.consume().val
+                    if self.match("SYM", ":"):
+                        self.consume()
+                        p_type = self._parse_type()
+                        params[p_name] = p_type
+                else:
+                    self.consume()
+            if self.match("SYM", ")"):
+                self.consume()
+
+        ret_type: Optional[str] = None
+        if self.match("SYM", "->"):
+            self.consume()
+            ret_type = self._parse_type()
+
+        body_tokens: list[RustToken] = []
+        if self.match("SYM", ";"):
+            self.consume()
+        elif self.match("SYM", "{"):
+            body_tokens = self._extract_block_tokens()
+
+        is_test = any("test" in a for a in attrs) or fn_name.startswith("test_")
+
+        return {
+            "name": fn_name,
+            "is_pub": is_pub,
+            "is_test": is_test,
+            "receiver": receiver,
+            "params": params,
+            "generics": fn_generics,
+            "ret_type": ret_type,
+            "container": container,
+            "trait_name": trait_name,
+            "body_tokens": body_tokens,
+            "line": name_tok.line,
+        }
+
+    def _parse_type(self) -> str:
+        parts: list[str] = []
+        depth = 0
+        while self.pos < self.n:
+            tok = self.peek()
+            if not tok:
+                break
+            if depth == 0 and tok.val in (",", ";", "{", "}", ")", "where"):
+                break
+            if tok.val in ("<", "(", "["):
+                depth += 1
+            elif tok.val in (">", ")", "]"):
+                depth -= 1
+            consumed = self.consume()
+            if parts and (parts[-1].isalnum() or parts[-1].startswith("'")) and consumed.val.isalnum():
+                parts.append(" ")
+            parts.append(consumed.val)
+        return "".join(parts)
+
+    def _consume_generics(self) -> str:
+        parts: list[str] = []
+        depth = 0
+        while self.pos < self.n:
+            tok = self.peek()
+            if not tok:
+                break
+            if tok.val == "<":
+                depth += 1
+            elif tok.val == ">":
+                depth -= 1
+                parts.append(self.consume().val)
+                if depth == 0:
+                    break
+                continue
+            parts.append(self.consume().val)
+        return "".join(parts)
+
+    def _extract_block_tokens(self) -> List[RustToken]:
+        self.expect("SYM", "{")
+        depth = 1
+        tokens: list[RustToken] = []
+        while self.pos < self.n and depth > 0:
+            tok = self.consume()
+            if tok.kind == "SYM" and tok.val == "{":
+                depth += 1
+            elif tok.kind == "SYM" and tok.val == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            tokens.append(tok)
+        return tokens
+
+
+def resolve_receiver_type(
+    tokens_before_dot: List[RustToken],
+    struct_fields: Dict[str, Dict[str, str]],
+    local_vars: Dict[str, str],
+    container: Optional[str],
+    known_types: Set[str],
+) -> tuple[Optional[str], str]:
+    """Resolves receiver static type from token sequence preceding '.' in method call."""
+    if not tokens_before_dot:
+        return None, ""
+
+    last = tokens_before_dot[-1]
+
+    # Case 1: Simple identifier receiver (e.g. self, service, field)
+    if last.kind == "IDENT":
+        if last.val == "self":
+            return container, "self"
+
+        # Check for self.<field>
+        if len(tokens_before_dot) >= 3 and tokens_before_dot[-3].val == "self" and tokens_before_dot[-2].val == ".":
+            field_name = last.val
+            f_type = struct_fields.get(container or "", {}).get(field_name)
+            return f_type, f"self.{field_name}"
+
+        # Local variable or function parameter
+        if last.val in local_vars:
+            return local_vars[last.val], last.val
+
+        # Direct type reference (e.g. Type.method(...))
+        if last.val in known_types or last.val in struct_fields:
+            return last.val, last.val
+
+        return None, last.val
+
+    # Case 2: Chained call or constructor expression: Type::new(...).method(...)
+    if last.kind == "SYM" and last.val == ")":
+        depth = 1
+        idx = len(tokens_before_dot) - 2
+        while idx >= 0 and depth > 0:
+            if tokens_before_dot[idx].val == ")":
+                depth += 1
+            elif tokens_before_dot[idx].val == "(":
+                depth -= 1
+            idx -= 1
+
+        if idx >= 0 and tokens_before_dot[idx].kind == "IDENT":
+            fn_called = tokens_before_dot[idx].val
+            if idx >= 2 and tokens_before_dot[idx - 1].val == "::" and tokens_before_dot[idx - 2].kind == "IDENT":
+                type_name = tokens_before_dot[idx - 2].val
+                return type_name, f"{type_name}::{fn_called}(...)"
+
+    return None, ""
+
+
+class RustSemanticAdapter(LanguageSemanticAdapter):
+    """Adapter for Rust AST analysis and semantic impact discovery."""
+
+    @property
+    def language(self) -> str:
+        return "rust"
+
+    @property
+    def file_extensions(self) -> tuple[str, ...]:
+        return (".rs",)
+
+    def extract_definitions(
+        self,
+        abs_path: Path,
+        rel_path: str,
+        query_symbols: list[str],
+    ) -> tuple[list[ImpactedEntity], list[str], set[str], dict[str, set[str]]]:
+        entities: list[ImpactedEntity] = []
+        candidate_targets: list[str] = [s for s in query_symbols if s]
+        target_types: set[str] = set()
+        class_to_methods: dict[str, set[str]] = {}
+
+        try:
+            text = abs_path.read_text(encoding="utf-8", errors="ignore")
+            tokens = tokenize_rust(text)
+            parser = RustASTParser(tokens)
+            tree = parser.parse_file()
+
+            for s_name in tree["structs"].keys():
+                target_types.add(s_name)
+            for t_name in tree["traits"].keys():
+                target_types.add(t_name)
+
+            for imp in tree["impls"]:
+                s_name = imp["struct_name"]
+                m_names = {m["name"] for m in imp["methods"]}
+                class_to_methods.setdefault(s_name, set()).update(m_names)
+                target_types.add(s_name)
+                for m in imp["methods"]:
+                    if not candidate_targets or m["name"] in candidate_targets:
+                        if m["name"] not in candidate_targets:
+                            candidate_targets.append(m["name"])
+
+            for fn in tree["functions"]:
+                if not candidate_targets or fn["name"] in candidate_targets:
+                    if fn["name"] not in candidate_targets:
+                        candidate_targets.append(fn["name"])
+
+            for sym in candidate_targets:
+                entities.append(
+                    ImpactedEntity(
+                        id=f"symbol:{sym}@{rel_path}",
+                        entity_type="symbol",
+                        name=sym,
+                        path=rel_path,
+                        confidence=1.0,
+                        tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                        severity=ImpactSeverity.LOW.value,
+                        reason=f"Target symbol defined in {rel_path}",
+                        evidence=f"Definition in {rel_path}",
+                        classification="target_definition",
+                        direct_or_transitive="direct",
+                        hop_distance=0,
+                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                    )
+                )
+        except Exception as e:
+            logger.debug(f"Failed extracting Rust definitions from {rel_path}: {e}")
+
+        return entities, candidate_targets, target_types, class_to_methods
+
+    def extract_package_exposures(
+        self,
+        root: Path,
+        target_files: list[Path],
+        candidate_targets: list[str],
+        target_types: set[str],
+        target_stems: set[str],
+    ) -> tuple[list[ImpactedEntity], list[UnifiedImpactEdge]]:
+        entities: list[ImpactedEntity] = []
+        edges: list[UnifiedImpactEdge] = []
+        seen_pkg_ids: set[str] = set()
+
+        root_reexport_files = [
+            root / "src" / "lib.rs",
+            root / "src" / "main.rs",
+            root / "lib.rs",
+            root / "main.rs",
+        ]
+
+        for target_file in target_files:
+            parent_mod = target_file.parent / "mod.rs"
+            if parent_mod.is_file() and parent_mod not in root_reexport_files:
+                root_reexport_files.append(parent_mod)
+
+        for rf in root_reexport_files:
+            if not rf.is_file():
+                continue
+            try:
+                rf_rel = rf.relative_to(root).as_posix()
+                text = rf.read_text(encoding="utf-8", errors="ignore")
+                tokens = tokenize_rust(text)
+                parser = RustASTParser(tokens)
+                tree = parser.parse_file()
+
+                for u in tree["uses"]:
+                    if not u["is_pub"]:
+                        continue
+                    raw = u["raw_path"]
+                    matched_type: Optional[str] = None
+                    for tt in target_types:
+                        if tt in raw:
+                            matched_type = tt
+                            break
+                    if not matched_type and any(stem in raw for stem in target_stems):
+                        matched_type = list(target_types)[0] if target_types else target_files[0].stem
+
+                    if matched_type:
+                        pkg_id = f"file:{rf_rel}"
+                        if pkg_id not in seen_pkg_ids:
+                            seen_pkg_ids.add(pkg_id)
+                            entities.append(
+                                ImpactedEntity(
+                                    id=pkg_id,
+                                    entity_type="package_export",
+                                    name=rf.parent.name,
+                                    path=rf_rel,
+                                    confidence=1.0,
+                                    tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                    severity=ImpactSeverity.MEDIUM.value,
+                                    reason=f"Public API {rf_rel} exposes {matched_type} via pub use",
+                                    evidence=f"{rf_rel} re-exports {matched_type}",
+                                    classification="package_exposure",
+                                    direct_or_transitive="direct",
+                                    hop_distance=1,
+                                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                    metadata={"exposed_symbol": matched_type},
+                                )
+                            )
+                            rel_target_str = target_files[0].relative_to(root).as_posix() if target_files else ""
+                            edges.append(
+                                UnifiedImpactEdge.create_package_exposure(
+                                    source=pkg_id,
+                                    target=f"symbol:{matched_type}@{rel_target_str}",
+                                    exposed_symbol=matched_type,
+                                    confidence=1.0,
+                                    evidence=f"{rf_rel} re-exports {matched_type} in public API",
+                                    line_number=u["line"],
+                                )
+                            )
+            except Exception as e:
+                logger.debug(f"Failed parsing Rust package exposure in {rf}: {e}")
+
+        return entities, edges
+
+    def discover_candidates(
+        self,
+        root: Path,
+        target_set: set[str],
+        target_stems: set[str],
+        target_types: set[str],
+        processed_target_files: set[Path],
+        max_scan_budget: int = 2500,
+    ) -> tuple[set[Path], int, bool]:
+        candidates: set[Path] = set()
+        scanned_count = 0
+        budget_exhausted = False
+
+        for candidate_file in root.rglob("*.rs"):
+            if scanned_count >= max_scan_budget:
+                budget_exhausted = True
+                break
+            if any(p in candidate_file.parts for p in (".git", "target", "vendor", ".venv", "node_modules")):
+                continue
+            if candidate_file in processed_target_files:
+                continue
+
+            scanned_count += 1
+            try:
+                cf_text = candidate_file.read_text(encoding="utf-8", errors="ignore")
+                matches_sym = any(s in cf_text for s in target_set) if target_set else False
+                matches_type = any(t in cf_text for t in target_types) if target_types else False
+                matches_stem = any(f"::{stem}" in cf_text or f"mod {stem}" in cf_text for stem in target_stems)
+
+                if matches_sym or matches_type or matches_stem:
+                    candidates.add(candidate_file)
+            except Exception:
+                continue
+
+        return candidates, scanned_count, budget_exhausted
+
+    def analyze_candidates(
+        self,
+        candidate_files: set[Path],
+        root: Path,
+        target_set: set[str],
+        target_types: set[str],
+        target_stems: set[str],
+        target_rel_file: str,
+        class_to_methods: dict[str, set[str]],
+    ) -> AdapterAnalysisResult:
+        result = AdapterAnalysisResult()
+        seen_caller_ids: set[str] = set()
+
+        # Step 1: Pre-index structs, traits, and impl relationships across candidate files
+        file_trees: dict[Path, dict[str, Any]] = {}
+        struct_fields: dict[str, dict[str, str]] = {}
+        trait_impls: dict[str, set[str]] = {}  # trait_name -> set(struct_names)
+        known_types: set[str] = set(target_types)
+
+        for cf in sorted(candidate_files):
+            try:
+                text = cf.read_text(encoding="utf-8", errors="ignore")
+                tokens = tokenize_rust(text)
+                tree = RustASTParser(tokens).parse_file()
+                file_trees[cf] = tree
+
+                for s_name, s_info in tree["structs"].items():
+                    struct_fields[s_name] = s_info["fields"]
+                    known_types.add(s_name)
+
+                for t_name in tree["traits"].keys():
+                    known_types.add(t_name)
+
+                for imp in tree["impls"]:
+                    s_name = imp["struct_name"]
+                    t_name = imp["trait_name"]
+                    if t_name:
+                        trait_impls.setdefault(t_name, set()).add(s_name)
+                    known_types.add(s_name)
+            except Exception as e:
+                logger.debug(f"Failed pre-indexing Rust candidate {cf}: {e}")
+
+        # Step 2: Semantic call-site analysis per candidate file
+        for cf in sorted(candidate_files):
+            tree = file_trees.get(cf)
+            if not tree:
+                continue
+
+            cf_rel = cf.relative_to(root).as_posix()
+            is_test_file = "test" in cf_rel.lower()
+
+            # Check macro definitions inside candidate files:
+            for m_def in tree.get("macro_defs", []):
+                m_body = m_def["body_tokens"]
+                mentions_target = any(t.val in target_set for t in m_body)
+                if mentions_target:
+                    m_label = m_def["name"]
+                    m_id = f"symbol:{m_label}@{cf_rel}"
+                    if m_id not in seen_caller_ids:
+                        seen_caller_ids.add(m_id)
+                        result.heuristic_candidates.append(
+                            f"{cf_rel}::{m_label} (heuristic: macro_definition, confidence=0.45)"
+                        )
+                        result.edges.append(
+                            UnifiedImpactEdge(
+                                source=m_id,
+                                target=f"symbol:{list(target_set)[0]}@{target_rel_file}",
+                                relationship=EdgeRelationship.CONNECTS_TO.value,
+                                confidence=0.45,
+                                tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                severity=ImpactSeverity.LOW.value,
+                                evidence=f"Macro definition '{m_label}!' expands to target symbol",
+                                classification="macro_definition_candidate",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                                attributes={"line_number": m_def["line"]},
+                            )
+                        )
+
+            callable_items: list[tuple[dict[str, Any], Optional[str], Optional[str], dict[str, str]]] = []
+            for imp in tree["impls"]:
+                for m in imp["methods"]:
+                    callable_items.append((m, imp["struct_name"], imp["trait_name"], imp.get("generic_bounds", {})))
+            for fn in tree["functions"]:
+                callable_items.append((fn, None, None, fn.get("generics", {})))
+
+            # Sort so non-tests run before tests for transitive test-intent resolution
+            callable_items.sort(key=lambda x: 1 if (x[0].get("is_test", False) or is_test_file) else 0)
+
+            for fn_item, container, trait_name, generics in callable_items:
+                fn_name = fn_item["name"]
+                is_test = fn_item.get("is_test", False) or is_test_file
+                caller_label = f"{container}::{fn_name}" if container else fn_name
+                caller_id = f"symbol:{caller_label}@{cf_rel}"
+
+                body = fn_item["body_tokens"]
+                local_vars = dict(fn_item.get("params", {}))
+                tokens_before_dot: list[RustToken] = []
+
+                i = 0
+                n = len(body)
+                while i < n:
+                    tok = body[i]
+
+                    # Local variable binding: let [mut] name [: Type] = [expr];
+                    if tok.kind == "IDENT" and tok.val == "let":
+                        i += 1
+                        if i < n and body[i].kind == "IDENT" and body[i].val == "mut":
+                            i += 1
+                        var_name = body[i].val if i < n and body[i].kind == "IDENT" else None
+                        i += 1
+                        var_type: Optional[str] = None
+                        if i < n and body[i].kind == "SYM" and body[i].val == ":":
+                            i += 1
+                            type_parts: list[str] = []
+                            while i < n and not (body[i].kind == "SYM" and body[i].val in ("=", ";")):
+                                type_parts.append(body[i].val)
+                                i += 1
+                            var_type = "".join(type_parts)
+                        if i < n and body[i].kind == "SYM" and body[i].val == "=":
+                            i += 1
+                            if i < n and body[i].kind == "IDENT":
+                                ctor_type = body[i].val
+                                if i + 1 < n and body[i + 1].kind == "SYM" and body[i + 1].val in ("::", "{"):
+                                    var_type = var_type or ctor_type
+                        if var_name and var_type:
+                            local_vars[var_name] = var_type
+                        tokens_before_dot = []
+                        continue
+
+                    # Method call: '.' followed by ident and '('
+                    if (
+                        tok.kind == "SYM"
+                        and tok.val == "."
+                        and i + 2 < n
+                        and body[i + 1].kind == "IDENT"
+                        and body[i + 2].kind == "SYM"
+                        and body[i + 2].val == "("
+                    ):
+                        method_tok = body[i + 1]
+                        method_name = method_tok.val
+
+                        r_type, r_repr = resolve_receiver_type(
+                            tokens_before_dot, struct_fields, local_vars, container, known_types
+                        )
+
+                        if method_name in target_set:
+                            clean_type, is_trait_object = clean_rust_type(r_type or "")
+
+                            # 1. Inherent Direct Call
+                            if clean_type in target_types and not is_trait_object:
+                                if caller_id not in seen_caller_ids:
+                                    seen_caller_ids.add(caller_id)
+                                    if is_test:
+                                        result.tests_affected.append(f"{cf_rel}::{caller_label}")
+                                    else:
+                                        result.direct_callers.append(f"{cf_rel}::{caller_label}")
+
+                                    result.entities.append(
+                                        ImpactedEntity(
+                                            id=caller_id,
+                                            entity_type="symbol",
+                                            name=caller_label,
+                                            path=cf_rel,
+                                            confidence=1.0,
+                                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                            severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
+                                            reason=f"Direct inherent call to {clean_type}::{method_name}",
+                                            evidence=f"Receiver '{r_repr}' resolved to {clean_type}",
+                                            classification="unit_test" if is_test else "caller_function",
+                                            direct_or_transitive="transitive" if is_test else "direct",
+                                            hop_distance=1,
+                                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                            metadata={"target_symbol": method_name, "line": method_tok.line},
+                                        )
+                                    )
+                                    if is_test:
+                                        result.edges.append(
+                                            UnifiedImpactEdge.create_test_coverage(
+                                                source=caller_id,
+                                                target=f"symbol:{method_name}@{target_rel_file}",
+                                                test_intent=TestIntent.DIRECT_EXECUTION.value,
+                                                confidence=1.0,
+                                                evidence=f"Integration test directly exercises {clean_type}::{method_name}",
+                                                line_number=method_tok.line,
+                                            )
+                                        )
+                                    else:
+                                        result.edges.append(
+                                            UnifiedImpactEdge.create_direct_call(
+                                                source=caller_id,
+                                                target=f"symbol:{method_name}@{target_rel_file}",
+                                                binding=BindingStrength.EXACT_AST_SYMBOL.value,
+                                                confidence=1.0,
+                                                evidence=f"Direct method invocation on {clean_type} instance",
+                                                line_number=method_tok.line,
+                                            )
+                                        )
+
+                            # 2. Dynamic Trait Object Polymorphic Dispatch
+                            elif is_trait_object and (
+                                clean_type in target_types
+                                or (clean_type in trait_impls and any(tt in trait_impls[clean_type] for tt in target_types))
+                            ):
+                                trait_target = clean_type
+                                if caller_id not in seen_caller_ids:
+                                    seen_caller_ids.add(caller_id)
+                                    result.entities.append(
+                                        ImpactedEntity(
+                                            id=caller_id,
+                                            entity_type="symbol",
+                                            name=caller_label,
+                                            path=cf_rel,
+                                            confidence=0.90,
+                                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                            severity=ImpactSeverity.MEDIUM.value,
+                                            reason=f"Polymorphic dispatch through trait object '{trait_target}'",
+                                            evidence=f"Trait '{trait_target}' implemented by target",
+                                            classification="indirect_dispatch",
+                                            direct_or_transitive="direct",
+                                            hop_distance=1,
+                                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                            metadata={"target_symbol": method_name, "trait": trait_target, "line": method_tok.line},
+                                        )
+                                    )
+                                    result.edges.append(
+                                        UnifiedImpactEdge.create_indirect_dispatch(
+                                            source=caller_id,
+                                            target=f"symbol:{method_name}@{target_rel_file}",
+                                            confidence=0.90,
+                                            evidence=f"Polymorphic dispatch via &dyn / Box<dyn {trait_target}>",
+                                            container_class=trait_target,
+                                            line_number=method_tok.line,
+                                            binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                                        )
+                                    )
+
+                            # 3. Generic Trait Bound Dispatch
+                            elif clean_type in generics and (
+                                generics[clean_type] in target_types
+                                or (generics[clean_type] in trait_impls and any(tt in trait_impls[generics[clean_type]] for tt in target_types))
+                            ):
+                                bound_trait = generics[clean_type]
+                                if caller_id not in seen_caller_ids:
+                                    seen_caller_ids.add(caller_id)
+                                    result.entities.append(
+                                        ImpactedEntity(
+                                            id=caller_id,
+                                            entity_type="symbol",
+                                            name=caller_label,
+                                            path=cf_rel,
+                                            confidence=0.85,
+                                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                            severity=ImpactSeverity.MEDIUM.value,
+                                            reason=f"Generic dispatch constrained by trait bound '{bound_trait}'",
+                                            evidence=f"Generic parameter {clean_type}: {bound_trait}",
+                                            classification="indirect_dispatch",
+                                            direct_or_transitive="direct",
+                                            hop_distance=1,
+                                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                            metadata={"target_symbol": method_name, "generic_bound": bound_trait, "line": method_tok.line},
+                                        )
+                                    )
+                                    result.edges.append(
+                                        UnifiedImpactEdge.create_indirect_dispatch(
+                                            source=caller_id,
+                                            target=f"symbol:{method_name}@{target_rel_file}",
+                                            confidence=0.85,
+                                            evidence=f"Polymorphic generic dispatch via <{clean_type}: {bound_trait}>",
+                                            container_class=bound_trait,
+                                            line_number=method_tok.line,
+                                            binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                                        )
+                                    )
+
+                            # 4. Same-Name Unrelated Method (Negative Control Rejection)
+                            elif clean_type and clean_type not in target_types and not is_trait_object:
+                                # Rejection: caller uses an unrelated type; zero edge or caller emitted
+                                logger.debug(
+                                    f"Rejected negative-control call {caller_label} on unrelated type '{clean_type}'"
+                                )
+
+                            # 5. Unresolved Receiver Candidate
+                            else:
+                                result.heuristic_candidates.append(
+                                    f"{cf_rel}::{caller_label} (heuristic: unlinked_method_candidate, confidence=0.35)"
+                                )
+                                result.edges.append(
+                                    UnifiedImpactEdge(
+                                        source=caller_id,
+                                        target=f"symbol:{method_name}@{target_rel_file}",
+                                        relationship=EdgeRelationship.CONNECTS_TO.value,
+                                        confidence=0.35,
+                                        tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                        severity=ImpactSeverity.LOW.value,
+                                        evidence=f"Unlinked name match '{method_name}' with unresolved receiver",
+                                        classification="heuristic_call_candidate",
+                                        hop_distance=1,
+                                        resolution_evidence=ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                                        attributes={
+                                            "binding_strength": BindingStrength.UNBOUND.value,
+                                            "line_number": method_tok.line,
+                                        },
+                                    )
+                                )
+
+                        elif is_test:
+                            direct_caller_symbols = {c.split("::")[-1] for c in result.direct_callers}
+                            instantiates_target = any(
+                                clean_rust_type(v)[0] in target_types for v in local_vars.values()
+                            )
+                            if method_name in direct_caller_symbols and instantiates_target:
+                                if caller_id not in seen_caller_ids:
+                                    seen_caller_ids.add(caller_id)
+                                    result.tests_affected.append(f"{cf_rel}::{caller_label}")
+                                    result.entities.append(
+                                        ImpactedEntity(
+                                            id=caller_id,
+                                            entity_type="symbol",
+                                            name=caller_label,
+                                            path=cf_rel,
+                                            confidence=1.0,
+                                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                            severity=ImpactSeverity.MEDIUM.value,
+                                            reason=f"Integration test exercises target through direct caller '{method_name}'",
+                                            evidence=f"Test instantiates target and executes direct caller '{method_name}'",
+                                            classification="unit_test",
+                                            direct_or_transitive="transitive",
+                                            hop_distance=2,
+                                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                            metadata={"target_symbol": list(target_set)[0], "line": method_tok.line},
+                                        )
+                                    )
+                                    result.edges.append(
+                                        UnifiedImpactEdge.create_test_coverage(
+                                            source=caller_id,
+                                            target=f"symbol:{list(target_set)[0]}@{target_rel_file}",
+                                            test_intent=TestIntent.DIRECT_EXECUTION.value,
+                                            confidence=1.0,
+                                            evidence=f"Integration test exercises target through direct caller '{method_name}'",
+                                            line_number=method_tok.line,
+                                        )
+                                    )
+
+                        tokens_before_dot = []
+                        i += 3
+                        continue
+
+                    # Macro invocation: macro_name ! (...)
+                    if tok.kind == "IDENT" and i + 1 < n and body[i + 1].kind == "SYM" and body[i + 1].val == "!":
+                        macro_name = tok.val
+                        if macro_name in target_set:
+                            if caller_id not in seen_caller_ids:
+                                seen_caller_ids.add(caller_id)
+                                result.heuristic_candidates.append(
+                                    f"{cf_rel}::{caller_label} (heuristic: macro_candidate, confidence=0.45)"
+                                )
+                                result.edges.append(
+                                    UnifiedImpactEdge(
+                                        source=caller_id,
+                                        target=f"symbol:{macro_name}@{target_rel_file}",
+                                        relationship=EdgeRelationship.CONNECTS_TO.value,
+                                        confidence=0.45,
+                                        tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                        severity=ImpactSeverity.LOW.value,
+                                        evidence=f"Macro invocation '{macro_name}!' with unexpanded syntax",
+                                        classification="macro_invocation_candidate",
+                                        hop_distance=1,
+                                        resolution_evidence=ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                                        attributes={"line_number": tok.line},
+                                    )
+                                )
+                        tokens_before_dot = []
+                        i += 2
+                        continue
+
+                    tokens_before_dot.append(tok)
+                    i += 1
+
+        return result

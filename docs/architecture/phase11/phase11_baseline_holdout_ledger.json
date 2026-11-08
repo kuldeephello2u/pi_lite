@@ -1,7 +1,7 @@
 {
   "milestone": "Phase 11A.1 \u2014 Multi-Language Ground Truth Baseline (holdout)",
   "dataset": "holdout",
-  "timestamp": "2026-11-08T07:15:30Z",
+  "timestamp": "2026-11-08T08:11:36Z",
   "total_languages": 2,
   "languages": [
     {
@@ -46,37 +46,37 @@
       "language": "rust",
       "total_records": 9,
       "prediction_counts": {
-        "predicted_callers": 0,
-        "predicted_tests": 0,
-        "predicted_graph_edges": 0,
-        "total_predictions": 0
+        "predicted_callers": 1,
+        "predicted_tests": 1,
+        "predicted_graph_edges": 7,
+        "total_predictions": 9
       },
       "metrics": {
-        "direct_invocation_recall": 0.0,
-        "direct_caller_precision": null,
-        "indirect_dispatch_recall": 0.0,
-        "verified_broad_impact_recall": 0.0,
-        "candidate_inclusive_broad_coverage": 0.0,
+        "direct_invocation_recall": 1.0,
+        "direct_caller_precision": 1.0,
+        "indirect_dispatch_recall": 1.0,
+        "verified_broad_impact_recall": 1.0,
+        "candidate_inclusive_broad_coverage": 1.0,
         "negative_control_rejection_rate": 1.0,
-        "negative_control_status": "VACUOUS_PASS (0 predictions)",
-        "is_negative_rejection_vacuous": true,
-        "heuristic_segregation_rate": 0.0
+        "negative_control_status": "VERIFIED_DISCRIMINATING",
+        "is_negative_rejection_vacuous": false,
+        "heuristic_segregation_rate": 1.0
       },
       "counts": {
         "gt_direct": 2,
-        "tp_direct": 0,
+        "tp_direct": 2,
         "fp_direct": 0,
-        "fn_direct": 2,
+        "fn_direct": 0,
         "gt_indirect": 2,
-        "tp_indirect": 0,
+        "tp_indirect": 2,
         "gt_verified_broad": 5,
-        "tp_verified_broad": 0,
+        "tp_verified_broad": 5,
         "gt_candidate_broad": 6,
-        "tp_candidate_broad": 0,
+        "tp_candidate_broad": 6,
         "gt_negatives": 2,
         "negative_violations": 0,
         "gt_heuristics": 1,
-        "heuristics_segregated": 0
+        "heuristics_segregated": 1
       },
       "negative_control_violations": []
     }
