@@ -1,0 +1,8 @@
+name: phase11_fixture_dart
+description: Phase 11 Dart/Flutter semantic dependency benchmark fixture
+version: 1.0.0
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+

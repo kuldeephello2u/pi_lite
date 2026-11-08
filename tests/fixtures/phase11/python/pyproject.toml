@@ -1,0 +1,10 @@
+[project]
+name = "phase11-fixture-python"
+version = "0.1.0"
+description = "Phase 11 Python test fixture for semantic dependency analysis"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+

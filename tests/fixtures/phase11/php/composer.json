@@ -1,0 +1,14 @@
+{
+  "name": "example/phase11-fixture-php",
+  "description": "Phase 11 PHP PSR-4 semantic dependency benchmark fixture",
+  "type": "project",
+  "autoload": {
+    "psr-4": {
+      "App\\": "src/"
+    }
+  },
+  "require": {
+    "php": ">=8.1"
+  }
+}
+

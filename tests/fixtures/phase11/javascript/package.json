@@ -1,0 +1,10 @@
+{
+  "name": "phase11-fixture-javascript",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Phase 11 JavaScript semantic dependency benchmark fixture",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}
+

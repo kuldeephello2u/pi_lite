@@ -1,0 +1,337 @@
+{
+  "milestone": "Phase 11A \u2014 Multi-Language Ground Truth Baseline",
+  "timestamp": "2026-11-08T06:09:03Z",
+  "total_languages": 11,
+  "languages": [
+    {
+      "language": "cpp",
+      "total_records": 7,
+      "metrics": {
+        "direct_invocation_recall": 0.0,
+        "direct_caller_precision": 1.0,
+        "indirect_dispatch_recall": 0.0,
+        "verified_broad_impact_recall": 0.0,
+        "candidate_inclusive_broad_coverage": 0.0,
+        "negative_control_rejection_rate": 1.0,
+        "heuristic_segregation_rate": 0.0
+      },
+      "counts": {
+        "gt_direct": 2,
+        "tp_direct": 0,
+        "fp_direct": 0,
+        "fn_direct": 2,
+        "gt_indirect": 1,
+        "tp_indirect": 0,
+        "gt_verified_broad": 4,
+        "tp_verified_broad": 0,
+        "gt_candidate_broad": 5,
+        "tp_candidate_broad": 0,
+        "gt_negatives": 1,
+        "negative_violations": 0,
+        "gt_heuristics": 1,
+        "heuristics_segregated": 0
+      },
+      "negative_control_violations": []
+    },
+    {
+      "language": "csharp",
+      "total_records": 7,
+      "metrics": {
+        "direct_invocation_recall": 0.0,
+        "direct_caller_precision": 1.0,
+        "indirect_dispatch_recall": 0.0,
+        "verified_broad_impact_recall": 0.0,
+        "candidate_inclusive_broad_coverage": 0.0,
+        "negative_control_rejection_rate": 1.0,
+        "heuristic_segregation_rate": 0.0
+      },
+      "counts": {
+        "gt_direct": 2,
+        "tp_direct": 0,
+        "fp_direct": 0,
+        "fn_direct": 2,
+        "gt_indirect": 1,
+        "tp_indirect": 0,
+        "gt_verified_broad": 4,
+        "tp_verified_broad": 0,
+        "gt_candidate_broad": 5,
+        "tp_candidate_broad": 0,
+        "gt_negatives": 1,
+        "negative_violations": 0,
+        "gt_heuristics": 1,
+        "heuristics_segregated": 0
+      },
+      "negative_control_violations": []
+    },
+    {
+      "language": "dart",
+      "total_records": 7,
+      "metrics": {
+        "direct_invocation_recall": 0.0,
+        "direct_caller_precision": 1.0,
+        "indirect_dispatch_recall": 0.0,
+        "verified_broad_impact_recall": 0.0,
+        "candidate_inclusive_broad_coverage": 0.0,
+        "negative_control_rejection_rate": 1.0,
+        "heuristic_segregation_rate": 0.0
+      },
+      "counts": {
+        "gt_direct": 2,
+        "tp_direct": 0,
+        "fp_direct": 0,
+        "fn_direct": 2,
+        "gt_indirect": 1,
+        "tp_indirect": 0,
+        "gt_verified_broad": 4,
+        "tp_verified_broad": 0,
+        "gt_candidate_broad": 5,
+        "tp_candidate_broad": 0,
+        "gt_negatives": 1,
+        "negative_violations": 0,
+        "gt_heuristics": 1,
+        "heuristics_segregated": 0
+      },
+      "negative_control_violations": []
+    },
+    {
+      "language": "go",
+      "total_records": 7,
+      "metrics": {
+        "direct_invocation_recall": 0.0,
+        "direct_caller_precision": 1.0,
+        "indirect_dispatch_recall": 0.0,
+        "verified_broad_impact_recall": 0.0,
+        "candidate_inclusive_broad_coverage": 0.0,
+        "negative_control_rejection_rate": 1.0,
+        "heuristic_segregation_rate": 0.0
+      },
+      "counts": {
+        "gt_direct": 2,
+        "tp_direct": 0,
+        "fp_direct": 0,
+        "fn_direct": 2,
+        "gt_indirect": 1,
+        "tp_indirect": 0,
+        "gt_verified_broad": 4,
+        "tp_verified_broad": 0,
+        "gt_candidate_broad": 5,
+        "tp_candidate_broad": 0,
+        "gt_negatives": 1,
+        "negative_violations": 0,
+        "gt_heuristics": 1,
+        "heuristics_segregated": 0
+      },
+      "negative_control_violations": []
+    },
+    {
+      "language": "java",
+      "total_records": 7,
+      "metrics": {
+        "direct_invocation_recall": 0.0,
+        "direct_caller_precision": 1.0,
+        "indirect_dispatch_recall": 0.0,
+        "verified_broad_impact_recall": 0.0,
+        "candidate_inclusive_broad_coverage": 0.0,
+        "negative_control_rejection_rate": 1.0,
+        "heuristic_segregation_rate": 0.0
+      },
+      "counts": {
+        "gt_direct": 2,
+        "tp_direct": 0,
+        "fp_direct": 0,
+        "fn_direct": 2,
+        "gt_indirect": 1,
+        "tp_indirect": 0,
+        "gt_verified_broad": 4,
+        "tp_verified_broad": 0,
+        "gt_candidate_broad": 5,
+        "tp_candidate_broad": 0,
+        "gt_negatives": 1,
+        "negative_violations": 0,
+        "gt_heuristics": 1,
+        "heuristics_segregated": 0
+      },
+      "negative_control_violations": []
+    },
+    {
+      "language": "javascript",
+      "total_records": 7,
+      "metrics": {
+        "direct_invocation_recall": 0.0,
+        "direct_caller_precision": 1.0,
+        "indirect_dispatch_recall": 0.0,
+        "verified_broad_impact_recall": 0.0,
+        "candidate_inclusive_broad_coverage": 0.0,
+        "negative_control_rejection_rate": 1.0,
+        "heuristic_segregation_rate": 0.0
+      },
+      "counts": {
+        "gt_direct": 2,
+        "tp_direct": 0,
+        "fp_direct": 0,
+        "fn_direct": 2,
+        "gt_indirect": 1,
+        "tp_indirect": 0,
+        "gt_verified_broad": 4,
+        "tp_verified_broad": 0,
+        "gt_candidate_broad": 5,
+        "tp_candidate_broad": 0,
+        "gt_negatives": 1,
+        "negative_violations": 0,
+        "gt_heuristics": 1,
+        "heuristics_segregated": 0
+      },
+      "negative_control_violations": []
+    },
+    {
+      "language": "kotlin",
+      "total_records": 7,
+      "metrics": {
+        "direct_invocation_recall": 0.0,
+        "direct_caller_precision": 1.0,
+        "indirect_dispatch_recall": 0.0,
+        "verified_broad_impact_recall": 0.0,
+        "candidate_inclusive_broad_coverage": 0.0,
+        "negative_control_rejection_rate": 1.0,
+        "heuristic_segregation_rate": 0.0
+      },
+      "counts": {
+        "gt_direct": 2,
+        "tp_direct": 0,
+        "fp_direct": 0,
+        "fn_direct": 2,
+        "gt_indirect": 1,
+        "tp_indirect": 0,
+        "gt_verified_broad": 4,
+        "tp_verified_broad": 0,
+        "gt_candidate_broad": 5,
+        "tp_candidate_broad": 0,
+        "gt_negatives": 1,
+        "negative_violations": 0,
+        "gt_heuristics": 1,
+        "heuristics_segregated": 0
+      },
+      "negative_control_violations": []
+    },
+    {
+      "language": "php",
+      "total_records": 7,
+      "metrics": {
+        "direct_invocation_recall": 0.0,
+        "direct_caller_precision": 1.0,
+        "indirect_dispatch_recall": 0.0,
+        "verified_broad_impact_recall": 0.0,
+        "candidate_inclusive_broad_coverage": 0.0,
+        "negative_control_rejection_rate": 1.0,
+        "heuristic_segregation_rate": 0.0
+      },
+      "counts": {
+        "gt_direct": 2,
+        "tp_direct": 0,
+        "fp_direct": 0,
+        "fn_direct": 2,
+        "gt_indirect": 1,
+        "tp_indirect": 0,
+        "gt_verified_broad": 4,
+        "tp_verified_broad": 0,
+        "gt_candidate_broad": 5,
+        "tp_candidate_broad": 0,
+        "gt_negatives": 1,
+        "negative_violations": 0,
+        "gt_heuristics": 1,
+        "heuristics_segregated": 0
+      },
+      "negative_control_violations": []
+    },
+    {
+      "language": "python",
+      "total_records": 7,
+      "metrics": {
+        "direct_invocation_recall": 1.0,
+        "direct_caller_precision": 1.0,
+        "indirect_dispatch_recall": 1.0,
+        "verified_broad_impact_recall": 1.0,
+        "candidate_inclusive_broad_coverage": 0.8,
+        "negative_control_rejection_rate": 1.0,
+        "heuristic_segregation_rate": 0.0
+      },
+      "counts": {
+        "gt_direct": 2,
+        "tp_direct": 2,
+        "fp_direct": 0,
+        "fn_direct": 0,
+        "gt_indirect": 1,
+        "tp_indirect": 1,
+        "gt_verified_broad": 4,
+        "tp_verified_broad": 4,
+        "gt_candidate_broad": 5,
+        "tp_candidate_broad": 4,
+        "gt_negatives": 1,
+        "negative_violations": 0,
+        "gt_heuristics": 1,
+        "heuristics_segregated": 0
+      },
+      "negative_control_violations": []
+    },
+    {
+      "language": "rust",
+      "total_records": 7,
+      "metrics": {
+        "direct_invocation_recall": 0.0,
+        "direct_caller_precision": 1.0,
+        "indirect_dispatch_recall": 0.0,
+        "verified_broad_impact_recall": 0.0,
+        "candidate_inclusive_broad_coverage": 0.0,
+        "negative_control_rejection_rate": 1.0,
+        "heuristic_segregation_rate": 0.0
+      },
+      "counts": {
+        "gt_direct": 2,
+        "tp_direct": 0,
+        "fp_direct": 0,
+        "fn_direct": 2,
+        "gt_indirect": 1,
+        "tp_indirect": 0,
+        "gt_verified_broad": 4,
+        "tp_verified_broad": 0,
+        "gt_candidate_broad": 5,
+        "tp_candidate_broad": 0,
+        "gt_negatives": 1,
+        "negative_violations": 0,
+        "gt_heuristics": 1,
+        "heuristics_segregated": 0
+      },
+      "negative_control_violations": []
+    },
+    {
+      "language": "typescript",
+      "total_records": 7,
+      "metrics": {
+        "direct_invocation_recall": 0.0,
+        "direct_caller_precision": 1.0,
+        "indirect_dispatch_recall": 0.0,
+        "verified_broad_impact_recall": 0.0,
+        "candidate_inclusive_broad_coverage": 0.0,
+        "negative_control_rejection_rate": 1.0,
+        "heuristic_segregation_rate": 0.0
+      },
+      "counts": {
+        "gt_direct": 2,
+        "tp_direct": 0,
+        "fp_direct": 0,
+        "fn_direct": 2,
+        "gt_indirect": 1,
+        "tp_indirect": 0,
+        "gt_verified_broad": 4,
+        "tp_verified_broad": 0,
+        "gt_candidate_broad": 5,
+        "tp_candidate_broad": 0,
+        "gt_negatives": 1,
+        "negative_violations": 0,
+        "gt_heuristics": 1,
+        "heuristics_segregated": 0
+      },
+      "negative_control_violations": []
+    }
+  ]
+}
