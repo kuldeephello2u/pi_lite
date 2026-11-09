@@ -1369,6 +1369,77 @@ class DartSemanticAdapter(LanguageSemanticAdapter):
     def file_extensions(self) -> tuple[str, ...]:
         return (".dart",)
 
+    def resolve_method(
+        self,
+        receiver_type: str,
+        method_name: str,
+    ) -> Tuple[Optional[str], str]:
+        """Resolve method to its effective declaring container in Dart AST.
+
+        Follows Dart method resolution order:
+        1. Class's own methods
+        2. Mixin methods (with M1, M2 - M2 overrides M1, reverse order)
+        3. Superclass and its mixin hierarchy
+        4. In-scope Extension methods (single unambiguous extension on receiver_type)
+
+        Returns:
+            (container_name, resolution_type)
+            where resolution_type is one of:
+            - "class_member"
+            - "mixin_member"
+            - "superclass_member"
+            - "extension_member"
+            - "ambiguous_extension"
+            - "unresolved"
+        """
+        rec_clean = receiver_type.strip("?")
+        if not rec_clean:
+            return None, "unresolved"
+
+        # Check if receiver itself is an extension (explicit extension call: ExtName(rec).method())
+        if rec_clean in self._all_classes and self._all_classes[rec_clean].is_extension:
+            ext_obj = self._all_classes[rec_clean]
+            if method_name in ext_obj.methods:
+                return rec_clean, "extension_member"
+
+        # Check class hierarchy if known class
+        if rec_clean in self._all_classes:
+            curr_class_name = rec_clean
+            while curr_class_name and curr_class_name in self._all_classes:
+                cls_obj = self._all_classes[curr_class_name]
+
+                # 1. Class own method
+                if method_name in cls_obj.methods:
+                    if curr_class_name == rec_clean:
+                        return curr_class_name, "class_member"
+                    else:
+                        return curr_class_name, "superclass_member"
+
+                # 2. Mixins on this class (in reverse order: with M1, M2 -> M2 overrides M1)
+                for mixin_name in reversed(cls_obj.with_mixins):
+                    if mixin_name in self._all_classes:
+                        m_obj = self._all_classes[mixin_name]
+                        if method_name in m_obj.methods:
+                            return mixin_name, "mixin_member"
+
+                # Move to superclass
+                curr_class_name = cls_obj.extends_class
+
+        # 3. Check extension methods on receiver_type
+        # Find all extensions where extension_on == rec_clean and method_name in extension.methods
+        matching_extensions = [
+            ext for ext in self._all_classes.values()
+            if ext.is_extension and ext.extension_on == rec_clean and method_name in ext.methods
+        ]
+
+        if len(matching_extensions) == 1:
+            return matching_extensions[0].name, "extension_member"
+        elif len(matching_extensions) > 1:
+            # Ambiguous extension method collision in scope!
+            return None, "ambiguous_extension"
+
+        return None, "unresolved"
+
     def extract_definitions(
         self,
         abs_path: Path,
@@ -1656,6 +1727,17 @@ class DartSemanticAdapter(LanguageSemanticAdapter):
                         if not receiver_type and "." in cs.receiver_expr:
                             base_part = cs.receiver_expr.split(".")[0]
                             receiver_type = analyzer.local_var_types.get(base_part, "")
+                        if not receiver_type and "(" in cs.receiver_expr:
+                            m_inst = re.match(r"^([A-Za-z0-9_]+)\s*\(", cs.receiver_expr)
+                            if m_inst and m_inst.group(1) in self._all_classes:
+                                receiver_type = m_inst.group(1)
+                        if not receiver_type:
+                            if (cs.receiver_expr.startswith('"') and cs.receiver_expr.endswith('"')) or (cs.receiver_expr.startswith("'") and cs.receiver_expr.endswith("'")):
+                                receiver_type = "String"
+                            elif cs.receiver_expr.isdigit():
+                                receiver_type = "int"
+                            elif re.match(r"^\d+\.\d+$", cs.receiver_expr):
+                                receiver_type = "double"
 
                         rec_clean = receiver_type.strip("?")
 
@@ -1667,14 +1749,24 @@ class DartSemanticAdapter(LanguageSemanticAdapter):
                             continue
                         seen_callsites.add(callsite_key)
 
+                        resolved_container, resolution_type = self.resolve_method(rec_clean, cs.method_name)
+
+                        if resolution_type == "ambiguous_extension":
+                            # Strict fail-closed: ambiguous extensions with identical method names in scope
+                            continue
+
                         # Check Case 1: Direct Concrete Invocation
-                        is_concrete_target = (
-                            rec_clean == primary_target_type
-                            or (receiver_type and receiver_type in target_types)
-                        )
+                        is_concrete_target = False
+                        container_to_use = primary_target_type
+                        if resolved_container:
+                            if resolved_container == primary_target_type or resolved_container in target_types:
+                                is_concrete_target = True
+                                container_to_use = resolved_container
+                        elif rec_clean == primary_target_type or (receiver_type and receiver_type in target_types):
+                            is_concrete_target = True
 
                         if is_concrete_target:
-                            target_endpoint = f"symbol:{primary_target_type}::{cs.method_name}@{target_rel_file}" if target_rel_file else f"symbol:{primary_target_type}::{cs.method_name}"
+                            target_endpoint = f"symbol:{container_to_use}::{cs.method_name}@{target_rel_file}" if target_rel_file else f"symbol:{container_to_use}::{cs.method_name}"
 
                             # Check if invocation is inside a Flutter widget callback body
                             if cs.in_callback_body:
@@ -1682,20 +1774,53 @@ class DartSemanticAdapter(LanguageSemanticAdapter):
                                     source=caller_id,
                                     target=target_endpoint,
                                     confidence=0.85,
-                                    evidence=f"Dart callback execution of {primary_target_type}::{cs.method_name} inside {cs.widget_context}.{cs.callback_param_name}",
+                                    evidence=f"Dart callback execution of {container_to_use}::{cs.method_name} inside {cs.widget_context}.{cs.callback_param_name}",
                                     line_number=cs.line,
                                     binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
                                     attributes={
-                                        "container_class": primary_target_type,
+                                        "container_class": container_to_use,
                                         "receiver": cs.receiver_expr,
                                         "binding_context": "callback_body",
                                         "is_deferred_callback": True,
+                                        "conditional_execution": True,
+                                        "execution_condition": "deferred_ui_callback",
                                         "callback_parameter": cs.callback_param_name,
                                         "widget": cs.widget_context,
                                         "line_number": cs.line,
                                     },
                                 )
+                                edge.classification = "deferred_callback_caller"
+                                edge.tier = ConfidenceTier.CONFIRMED_TRANSITIVE.value
                                 result.edges.append(edge)
+
+                                # Retain as ImpactedEntity so it remains discoverable in impact queries!
+                                result.entities.append(
+                                    ImpactedEntity(
+                                        id=caller_id,
+                                        entity_type="symbol",
+                                        name=caller_label,
+                                        path=cf_rel,
+                                        confidence=0.85,
+                                        tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
+                                        severity=ImpactSeverity.MEDIUM.value,
+                                        reason=f"Deferred callback invocation of {container_to_use}::{cs.method_name} inside {cs.widget_context}.{cs.callback_param_name}",
+                                        evidence=f"Widget callback at line {cs.line}",
+                                        classification="deferred_callback_caller",
+                                        direct_or_transitive="transitive",
+                                        hop_distance=1,
+                                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                        metadata={
+                                            "container_class": container_to_use,
+                                            "receiver": cs.receiver_expr,
+                                            "is_deferred_callback": True,
+                                            "conditional_execution": True,
+                                            "execution_condition": "deferred_ui_callback",
+                                            "callback_parameter": cs.callback_param_name,
+                                            "widget": cs.widget_context,
+                                            "line": cs.line,
+                                        },
+                                    )
+                                )
                                 # Crucial: do NOT add deferred callbacks as unconditional direct callers!
                                 continue
 
@@ -1704,21 +1829,28 @@ class DartSemanticAdapter(LanguageSemanticAdapter):
                                 result.direct_callers.append(caller_sym_str)
 
                             edge_attrs = {
-                                "container_class": primary_target_type,
+                                "container_class": container_to_use,
                                 "receiver": cs.receiver_expr,
-                                "declaration_container": primary_target_type,
+                                "declaration_container": container_to_use,
                                 "line_number": cs.line,
                                 "is_test": False,
+                            }
+                            entity_meta = {
+                                "target_symbol": cs.method_name,
+                                "receiver": cs.receiver_expr,
+                                "line": cs.line,
                             }
                             if cs.is_null_aware:
                                 edge_attrs["conditional_execution"] = True
                                 edge_attrs["execution_condition"] = "nullable_receiver_access"
+                                entity_meta["conditional_execution"] = True
+                                entity_meta["execution_condition"] = "nullable_receiver_access"
 
                             edge = UnifiedImpactEdge.create_direct_call(
                                 source=caller_id,
                                 target=target_endpoint,
                                 confidence=1.0,
-                                evidence=f"Direct invocation of {primary_target_type}::{cs.method_name}",
+                                evidence=f"Direct invocation of {container_to_use}::{cs.method_name}" + (" (null-aware conditional)" if cs.is_null_aware else ""),
                                 line_number=cs.line,
                                 binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
                                 attributes=edge_attrs,
@@ -1733,13 +1865,13 @@ class DartSemanticAdapter(LanguageSemanticAdapter):
                                     confidence=1.0,
                                     tier=ConfidenceTier.CONFIRMED_DIRECT.value,
                                     severity=ImpactSeverity.HIGH.value,
-                                    reason=f"Direct call to {primary_target_type}::{cs.method_name}",
+                                    reason=f"Direct call to {container_to_use}::{cs.method_name}" + (" (null-aware conditional)" if cs.is_null_aware else ""),
                                     evidence=f"Callsite at line {cs.line}",
                                     classification="direct_caller",
                                     direct_or_transitive="direct",
                                     hop_distance=1,
                                     resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                                    metadata={"target_symbol": cs.method_name, "receiver": cs.receiver_expr, "line": cs.line},
+                                    metadata=entity_meta,
                                 )
                             )
 
@@ -1801,20 +1933,44 @@ class DartSemanticAdapter(LanguageSemanticAdapter):
                     if cs.method_name not in target_set:
                         continue
 
+                    # Resolve receiver type
                     receiver_type = analyzer.local_var_types.get(cs.receiver_expr, "")
                     if not receiver_type and cs.receiver_expr.endswith("()"):
                         receiver_type = cs.receiver_expr.rstrip("()")
                     if not receiver_type and cs.receiver_expr.startswith("new "):
                         receiver_type = cs.receiver_expr[4:].rstrip("()")
-                    rec_clean = receiver_type.strip("?")
+                    if not receiver_type and "." in cs.receiver_expr:
+                        base_part = cs.receiver_expr.split(".")[0]
+                        receiver_type = analyzer.local_var_types.get(base_part, "")
+                    if not receiver_type and "(" in cs.receiver_expr:
+                        m_call = re.match(r"^([A-Za-z0-9_]+)\s*\(", cs.receiver_expr)
+                        if m_call and m_call.group(1) in self._all_classes:
+                            receiver_type = m_call.group(1)
+                    if not receiver_type:
+                        if (cs.receiver_expr.startswith('"') and cs.receiver_expr.endswith('"')) or (cs.receiver_expr.startswith("'") and cs.receiver_expr.endswith("'")):
+                            receiver_type = "String"
+                        elif cs.receiver_expr.isdigit():
+                            receiver_type = "int"
+                        elif re.match(r"^\d+\.\d+$", cs.receiver_expr):
+                            receiver_type = "double"
 
-                    is_concrete_target = (
-                        rec_clean == primary_target_type
-                        or (receiver_type and receiver_type in target_types)
-                    )
+                    rec_clean = receiver_type.strip("?")
+                    resolved_container, resolution_type = self.resolve_method(rec_clean, cs.method_name)
+
+                    if resolution_type == "ambiguous_extension":
+                        continue
+
+                    is_concrete_target = False
+                    container_to_use = primary_target_type
+                    if resolved_container:
+                        if resolved_container == primary_target_type or resolved_container in target_types:
+                            is_concrete_target = True
+                            container_to_use = resolved_container
+                    elif rec_clean == primary_target_type or (receiver_type and receiver_type in target_types):
+                        is_concrete_target = True
 
                     if is_concrete_target:
-                        target_endpoint = f"symbol:{primary_target_type}::{cs.method_name}@{target_rel_file}" if target_rel_file else f"symbol:{primary_target_type}::{cs.method_name}"
+                        target_endpoint = f"symbol:{container_to_use}::{cs.method_name}@{target_rel_file}" if target_rel_file else f"symbol:{container_to_use}::{cs.method_name}"
 
                         if is_test_file or fn_name == "main":
                             test_id = f"{cf_rel}::{fn_name}"
@@ -1822,21 +1978,33 @@ class DartSemanticAdapter(LanguageSemanticAdapter):
                                 result.tests_affected.append(test_id)
 
                             caller_id = f"symbol:{fn_name}@{cf_rel}"
+                            edge_attrs = {
+                                "container_class": container_to_use,
+                                "receiver": cs.receiver_expr,
+                                "declaration_container": container_to_use,
+                                "line_number": cs.line,
+                                "is_test": True,
+                            }
+                            entity_meta = {
+                                "target_symbol": cs.method_name,
+                                "receiver": cs.receiver_expr,
+                                "line": cs.line,
+                            }
+                            if cs.is_null_aware:
+                                edge_attrs["conditional_execution"] = True
+                                edge_attrs["execution_condition"] = "nullable_receiver_access"
+                                entity_meta["conditional_execution"] = True
+                                entity_meta["execution_condition"] = "nullable_receiver_access"
+
                             edge = UnifiedImpactEdge.create_test_coverage(
                                 source=caller_id,
                                 target=target_endpoint,
                                 confidence=1.0,
-                                evidence=f"Dart test suite executes {primary_target_type}::{cs.method_name}",
+                                evidence=f"Dart test suite executes {container_to_use}::{cs.method_name}" + (" (null-aware conditional)" if cs.is_null_aware else ""),
                                 test_intent=TestIntent.DIRECT_EXECUTION.value,
                                 line_number=cs.line,
                                 binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
-                                attributes={
-                                    "container_class": primary_target_type,
-                                    "receiver": cs.receiver_expr,
-                                    "declaration_container": primary_target_type,
-                                    "line_number": cs.line,
-                                    "is_test": True,
-                                },
+                                attributes=edge_attrs,
                             )
                             result.edges.append(edge)
                             result.entities.append(
@@ -1848,13 +2016,13 @@ class DartSemanticAdapter(LanguageSemanticAdapter):
                                     confidence=1.0,
                                     tier=ConfidenceTier.CONFIRMED_DIRECT.value,
                                     severity=ImpactSeverity.HIGH.value,
-                                    reason=f"Unit test invocation of {primary_target_type}::{cs.method_name}",
+                                    reason=f"Unit test invocation of {container_to_use}::{cs.method_name}" + (" (null-aware conditional)" if cs.is_null_aware else ""),
                                     evidence=f"Callsite at line {cs.line}",
                                     classification="test_caller",
                                     direct_or_transitive="direct",
                                     hop_distance=1,
                                     resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                                    metadata={"target_symbol": cs.method_name, "receiver": cs.receiver_expr, "line": cs.line},
+                                    metadata=entity_meta,
                                 )
                             )
 

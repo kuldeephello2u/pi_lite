@@ -1,0 +1,6 @@
+name: dart_semantics_verification
+description: Semantic verification for Dart extensions, mixins, null-safety, and callbacks
+version: 1.0.0
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+

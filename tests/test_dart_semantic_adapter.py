@@ -460,3 +460,277 @@ async def test_dart_transfer_fixture_impact():
     # 5. Heuristic candidate for dynamic_dispatcher.dart
     heurs = code["heuristic_candidates"]
     assert any("dynamic_dispatcher.dart" in h for h in heurs)
+
+
+DART_SEMANTICS_ROOT = PI_LITE_ROOT / "tests" / "fixtures" / "phase11_semantics" / "dart"
+
+
+def test_dart_deferred_callback_retention_and_exclusion_from_direct_callers():
+    """Verify Critical Check A: Flutter callbacks are retained in graph edges and entities
+    with deferred callback classification, while strictly excluded from unconditional direct_callers.
+    """
+    adapter = DartSemanticAdapter()
+    candidate_files = {
+        DART_SEMANTICS_ROOT / "lib/src/order_widget.dart",
+        DART_SEMANTICS_ROOT / "lib/src/service_target.dart",
+    }
+    target_file = DART_SEMANTICS_ROOT / "lib/src/service_target.dart"
+
+    defs, targets, target_types, class_to_methods = adapter.extract_definitions(
+        target_file,
+        "lib/src/service_target.dart",
+        ["executeOrder"],
+    )
+
+    res = adapter.analyze_candidates(
+        candidate_files=candidate_files,
+        root=DART_SEMANTICS_ROOT,
+        target_set={"executeOrder"},
+        target_types=target_types,
+        target_stems={"service_target"},
+        target_rel_file="lib/src/service_target.dart",
+        class_to_methods=class_to_methods,
+    )
+
+    # 1. Must NOT be in direct_callers (unconditional execution of build() does NOT invoke executeOrder)
+    assert not any("order_widget.dart" in c for c in res.direct_callers)
+
+    # 2. MUST be retained in edges as deferred callback caller
+    callback_edges = [
+        e for e in res.edges
+        if "order_widget.dart" in e.source and e.classification == "deferred_callback_caller"
+    ]
+    assert len(callback_edges) == 1
+    cb_edge = callback_edges[0]
+    assert cb_edge.confidence == 0.85
+    assert cb_edge.tier == ConfidenceTier.CONFIRMED_TRANSITIVE.value
+    assert cb_edge.attributes.get("is_deferred_callback") is True
+    assert cb_edge.attributes.get("conditional_execution") is True
+    assert cb_edge.attributes.get("execution_condition") == "deferred_ui_callback"
+    assert cb_edge.attributes.get("widget") == "ElevatedButton"
+    assert cb_edge.attributes.get("callback_parameter") == "onPressed"
+
+    # 3. MUST be retained in entities with deferred_callback_caller classification
+    callback_entities = [
+        ent for ent in res.entities
+        if "order_widget.dart" in ent.path and ent.classification == "deferred_callback_caller"
+    ]
+    assert len(callback_entities) == 1
+    cb_ent = callback_entities[0]
+    assert cb_ent.tier == ConfidenceTier.CONFIRMED_TRANSITIVE.value
+    assert cb_ent.direct_or_transitive == "transitive"
+    assert cb_ent.metadata.get("is_deferred_callback") is True
+    assert cb_ent.metadata.get("conditional_execution") is True
+    assert cb_ent.metadata.get("execution_condition") == "deferred_ui_callback"
+
+
+def test_dart_nullable_receiver_conditional_execution_metadata():
+    """Verify Critical Check B: Null-aware receiver calls (service?.method) preserve
+    statically resolved target, maintain conditional_execution=True and
+    execution_condition='nullable_receiver_access' across edge and entity metadata.
+    """
+    adapter = DartSemanticAdapter()
+    candidate_files = {
+        DART_SEMANTICS_ROOT / "lib/src/nullable_order_consumer.dart",
+    }
+    target_file = DART_SEMANTICS_ROOT / "lib/src/service_target.dart"
+
+    defs, targets, target_types, class_to_methods = adapter.extract_definitions(
+        target_file,
+        "lib/src/service_target.dart",
+        ["executeOrder"],
+    )
+
+    res = adapter.analyze_candidates(
+        candidate_files=candidate_files,
+        root=DART_SEMANTICS_ROOT,
+        target_set={"executeOrder"},
+        target_types=target_types,
+        target_stems={"service_target"},
+        target_rel_file="lib/src/service_target.dart",
+        class_to_methods=class_to_methods,
+    )
+
+    # Direct caller registered
+    assert any("handleOrder" in c for c in res.direct_callers)
+
+    # Edge metadata verification
+    null_edges = [
+        e for e in res.edges
+        if "NullableOrderConsumer::handleOrder" in e.source
+    ]
+    assert len(null_edges) == 1
+    edge = null_edges[0]
+    assert edge.target.startswith("symbol:TargetOrderService::executeOrder")
+    assert edge.attributes.get("conditional_execution") is True
+    assert edge.attributes.get("execution_condition") == "nullable_receiver_access"
+    assert "null-aware conditional" in edge.evidence
+
+    # Entity metadata verification
+    null_entities = [
+        ent for ent in res.entities
+        if "NullableOrderConsumer::handleOrder" in ent.name
+    ]
+    assert len(null_entities) == 1
+    entity = null_entities[0]
+    assert entity.metadata.get("conditional_execution") is True
+    assert entity.metadata.get("execution_condition") == "nullable_receiver_access"
+
+
+def test_dart_unambiguous_extension_resolution():
+    """Verify extension method lookup resolves to the single applicable extension on the receiver type."""
+    adapter = DartSemanticAdapter()
+    candidate_files = {
+        DART_SEMANTICS_ROOT / "lib/src/extensions.dart",
+        DART_SEMANTICS_ROOT / "lib/src/service_caller.dart",
+    }
+
+    defs, targets, target_types, class_to_methods = adapter.extract_definitions(
+        DART_SEMANTICS_ROOT / "lib/src/extensions.dart",
+        "lib/src/extensions.dart",
+        ["formatCurrency"],
+    )
+
+    assert "CurrencyFormatter" in target_types
+
+    res = adapter.analyze_candidates(
+        candidate_files=candidate_files,
+        root=DART_SEMANTICS_ROOT,
+        target_set={"formatCurrency"},
+        target_types=target_types,
+        target_stems={"extensions"},
+        target_rel_file="lib/src/extensions.dart",
+        class_to_methods=class_to_methods,
+    )
+
+    # ServiceCaller::executeUnambiguousExtension calls amount.formatCurrency()
+    assert any("executeUnambiguousExtension" in c for c in res.direct_callers)
+    edges = [e for e in res.edges if "executeUnambiguousExtension" in e.source]
+    assert len(edges) == 1
+    assert "CurrencyFormatter::formatCurrency" in edges[0].target
+
+
+def test_dart_ambiguous_extension_fail_closed():
+    """Verify ambiguous extension collision: two extensions in scope with the same method
+    on the same type (StringSanitizerA and StringSanitizerB) fail closed without arbitrary attribution.
+    """
+    adapter = DartSemanticAdapter()
+
+    # Pre-parse extension declarations
+    adapter.extract_definitions(
+        DART_SEMANTICS_ROOT / "lib/src/extensions.dart",
+        "lib/src/extensions.dart",
+        ["sanitize"],
+    )
+
+    container, res_type = adapter.resolve_method("String", "sanitize")
+    assert container is None
+    assert res_type == "ambiguous_extension"
+
+
+def test_dart_explicit_extension_disambiguation():
+    """Verify explicit extension invocation StringSanitizerA(input).sanitize() resolves unambiguously."""
+    adapter = DartSemanticAdapter()
+    candidate_files = {
+        DART_SEMANTICS_ROOT / "lib/src/extensions.dart",
+        DART_SEMANTICS_ROOT / "lib/src/service_caller.dart",
+    }
+
+    defs, targets, target_types, class_to_methods = adapter.extract_definitions(
+        DART_SEMANTICS_ROOT / "lib/src/extensions.dart",
+        "lib/src/extensions.dart",
+        ["sanitize"],
+    )
+
+    res = adapter.analyze_candidates(
+        candidate_files=candidate_files,
+        root=DART_SEMANTICS_ROOT,
+        target_set={"sanitize"},
+        target_types={"StringSanitizerA"},
+        target_stems={"extensions"},
+        target_rel_file="lib/src/extensions.dart",
+        class_to_methods={"StringSanitizerA": {"sanitize"}},
+    )
+
+    # StringSanitizerA(input).sanitize() matches StringSanitizerA
+    assert any("executeExplicitDisambiguatedExtension" in c for c in res.direct_callers)
+    edges = [e for e in res.edges if "executeExplicitDisambiguatedExtension" in e.source]
+    assert len(edges) == 1
+    assert "StringSanitizerA::sanitize" in edges[0].target
+
+
+def test_dart_mixin_composition_and_member_precedence():
+    """Verify Dart member lookup precedence:
+    1. OverridingWorker declares getOperationStatus() -> class member overrides mixin and base class.
+    2. MixinPrecedenceWorker does not declare getOperationStatus() -> TelemetryMixin (last mixin) overrides earlier mixin and base.
+    """
+    adapter = DartSemanticAdapter()
+
+    # Pre-parse mixin and worker classes
+    adapter.extract_definitions(
+        DART_SEMANTICS_ROOT / "lib/src/mixins.dart",
+        "lib/src/mixins.dart",
+        ["getOperationStatus"],
+    )
+
+    # Case 1: Class member override
+    container1, res_type1 = adapter.resolve_method("OverridingWorker", "getOperationStatus")
+    assert container1 == "OverridingWorker"
+    assert res_type1 == "class_member"
+
+    # Case 2: Mixin precedence (TelemetryMixin is last with_mixin, overrides AuditLogMixin and BaseWorker)
+    container2, res_type2 = adapter.resolve_method("MixinPrecedenceWorker", "getOperationStatus")
+    assert container2 == "TelemetryMixin"
+    assert res_type2 == "mixin_member"
+
+
+def test_dart_unrelated_same_name_negative_control_strict_rejection():
+    """Verify negative control: UnrelatedTelemetryAudit defines same-name methods
+    (formatCurrency, getOperationStatus, executeOrder) but has no hierarchy relationship.
+    It must be strictly rejected from all target attributions.
+    """
+    adapter = DartSemanticAdapter()
+    candidate_files = {
+        DART_SEMANTICS_ROOT / "lib/src/negative_controls.dart",
+    }
+
+    res = adapter.analyze_candidates(
+        candidate_files=candidate_files,
+        root=DART_SEMANTICS_ROOT,
+        target_set={"executeOrder"},
+        target_types={"TargetOrderService"},
+        target_stems={"service_target"},
+        target_rel_file="lib/src/service_target.dart",
+        class_to_methods={"TargetOrderService": {"executeOrder"}},
+    )
+
+    # Unrelated negative control must produce zero callers or edges
+    assert not any("negative_controls.dart" in c for c in res.direct_callers)
+    assert not any("negative_controls.dart" in e.source for e in res.edges)
+
+
+@pytest.mark.asyncio
+async def test_dart_supplemental_fixture_end_to_end_impact():
+    """Verify full end-to-end impact engine run on the supplemental semantics fixture."""
+    engine = UnifiedImpactEngine()
+    query = UnifiedImpactQuery(
+        files=["lib/src/service_target.dart"],
+        symbols=["executeOrder"],
+        workspace_root=str(DART_SEMANTICS_ROOT),
+    )
+    report = await engine.analyze(query)
+    code = report.impacted_code
+    edges = report.graph_edges
+
+    # 1. Nullable caller is a direct caller
+    assert any("handleOrder" in c for c in code["direct_callers"])
+    # 2. Callback in order_widget.dart is NOT in direct_callers
+    assert not any("order_widget.dart" in c for c in code["direct_callers"])
+    # 3. Callback IS discovered in graph edges
+    cb_edge = next((e for e in edges if e["classification"] == "deferred_callback_caller"), None)
+    assert cb_edge is not None
+    assert cb_edge["attributes"].get("is_deferred_callback") is True
+    # 4. Negative control is NOT in direct callers or edges
+    assert not any("negative_controls.dart" in c for c in code["direct_callers"])
+    assert not any("negative_controls.dart" in e["source"] for e in edges)
+
