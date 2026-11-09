@@ -954,7 +954,14 @@ class JavaASTParser:
                     args, arg_types = self._parse_call_args(body_tokens, k + 3, local_vars)
 
                     # Dynamic reflection check: Method.invoke(...) or method.invoke(target, args)
-                    is_reflection = called_m in ("invoke", "invokeDynamic") or (receiver_name == "Method" or "method" in receiver_name.lower())
+                    is_reflection = (
+                        called_m in ("invoke", "invokeDynamic")
+                        and (
+                            receiver_name in ("Method", "java.lang.reflect.Method")
+                            or local_vars.get(receiver_name, "") in ("Method", "java.lang.reflect.Method")
+                            or receiver_name == "method"
+                        )
+                    )
 
                     # Receiver expression
                     rec_expr = receiver_name

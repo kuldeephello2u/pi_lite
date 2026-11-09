@@ -160,6 +160,24 @@ def tokenize_cpp(source: str) -> List[CppToken]:
                         val += source[i]
                         i += 1
                         col += 1
+            elif "define" in val:
+                while i < n:
+                    if source[i] == '\\' and i + 1 < n and source[i + 1] == '\n':
+                        val += " "
+                        i += 2
+                        line += 1
+                        col = 1
+                    elif source[i] == '\\' and i + 2 < n and source[i + 1] == '\r' and source[i + 2] == '\n':
+                        val += " "
+                        i += 3
+                        line += 1
+                        col = 1
+                    elif source[i] == '\n':
+                        break
+                    else:
+                        val += source[i]
+                        i += 1
+                        col += 1
             tokens.append(CppToken("DIRECTIVE", val.strip(), line, start_col))
             continue
 
@@ -793,6 +811,26 @@ class CppASTParser:
         self.pos = 0
         self.n = len(self.tokens)
 
+        # Macro namespace open / close discovery
+        self.macro_open_ns: Dict[str, List[str]] = {
+            "FMT_BEGIN_NAMESPACE": ["fmt"],
+        }
+        self.macro_close_ns: Dict[str, int] = {
+            "FMT_END_NAMESPACE": 1,
+        }
+        for tok in self.tokens:
+            if tok.kind == "DIRECTIVE" and "define" in tok.val:
+                m_def = re.match(r'#[ \t]*define[ \t]+([A-Za-z0-9_]+)(?:\([^\)]*\))?[ \t]*(.*)', tok.val)
+                if m_def:
+                    m_name = m_def.group(1)
+                    m_body = m_def.group(2).strip()
+                    ns_m = re.findall(r'(?:inline\s+)?namespace\s+([A-Za-z0-9_:]+)\s*\{', m_body)
+                    if ns_m:
+                        self.macro_open_ns[m_name] = ns_m[0].split("::")
+                    elif "}" in m_body and m_body.count("}") > m_body.count("{"):
+                        if "END" in m_name or "CLOSE" in m_name or "NAMESPACE" in m_name:
+                            self.macro_close_ns[m_name] = max(1, m_body.count("}"))
+
     def _curr(self) -> Optional[CppToken]:
         return self.tokens[self.pos] if self.pos < self.n else None
 
@@ -854,6 +892,27 @@ class CppASTParser:
                         tree.namespace = f"{tree.namespace}::{joined}"
                 continue
 
+            # Macro-wrapped namespace open: e.g. FMT_BEGIN_NAMESPACE
+            if t.kind == "IDENT" and t.val in self.macro_open_ns:
+                ns_parts = self.macro_open_ns[t.val]
+                joined = "::".join(ns_parts)
+                namespace_stack.append(joined)
+                if not tree.namespace:
+                    tree.namespace = joined
+                else:
+                    tree.namespace = f"{tree.namespace}::{joined}"
+                self._consume()
+                continue
+
+            # Macro-wrapped namespace close: e.g. FMT_END_NAMESPACE
+            if t.kind == "IDENT" and t.val in self.macro_close_ns:
+                close_depth = self.macro_close_ns[t.val]
+                for _ in range(min(close_depth, len(namespace_stack))):
+                    namespace_stack.pop()
+                tree.namespace = "::".join(namespace_stack)
+                self._consume()
+                continue
+
             # Closing brace }
             if t.kind == "SYM" and t.val == "}":
                 if namespace_stack:
@@ -867,12 +926,38 @@ class CppASTParser:
                 self._parse_using_or_alias(tree)
                 continue
 
-            # Class or struct declaration: class OrderService { ... } or class OrderService : public IReceiver { ... }
-            if t.kind == "KW" and t.val in ("class", "struct"):
+            # Class, struct, or union declaration: class OrderService { ... } or class OrderService : public IReceiver { ... }
+            if t.kind == "KW" and t.val in ("class", "struct", "union"):
                 cls = self._parse_class_or_struct(tree.namespace)
                 if cls:
                     tree.classes[cls.name] = cls
                     tree.classes[cls.fqcn] = cls
+                continue
+
+            # Enum declaration: enum { ... }; or enum class Foo : int { ... };
+            if t.kind == "KW" and t.val == "enum":
+                self._consume()
+                while self.pos < self.n and self.tokens[self.pos].val not in ("{", ";"):
+                    self._consume()
+                if self.pos < self.n and self.tokens[self.pos].val == "{":
+                    self._consume()
+                    depth = 1
+                    while self.pos < self.n and depth > 0:
+                        tok = self._curr()
+                        if not tok:
+                            break
+                        if tok.val == "{":
+                            depth += 1
+                        elif tok.val == "}":
+                            depth -= 1
+                            if depth == 0:
+                                self._consume()
+                                if self._curr() and self._curr().val == ";":
+                                    self._consume()
+                                break
+                        self._consume()
+                elif self.pos < self.n and self.tokens[self.pos].val == ";":
+                    self._consume()
                 continue
 
             # Free function or out-of-line method definition: e.g. std::string OrderService::processOrder(...)
@@ -946,6 +1031,33 @@ class CppASTParser:
             self._consume()
             return None
 
+        # Skip optional 'final' specifier or template arguments in any order
+        while self._curr() and self._curr().val in ("<", "final"):
+            if self._curr().val == "final":
+                self._consume()
+                continue
+            if self._curr().val == "<":
+                self._consume()
+                angle_depth = 1
+                while self.pos < self.n and angle_depth > 0:
+                    t_ang = self._curr()
+                    if not t_ang:
+                        break
+                    if t_ang.val == "<":
+                        angle_depth += 1
+                    elif t_ang.val == ">":
+                        angle_depth -= 1
+                    elif t_ang.val == ">>":
+                        angle_depth -= 2
+                    elif t_ang.val == ">>>":
+                        angle_depth -= 3
+                    self._consume()
+
+        # Check forward declaration after template specialization
+        if self._curr() and self._curr().val == ";":
+            self._consume()
+            return None
+
         fqcn = f"{current_ns}::{cls_name}" if current_ns else cls_name
         cls_obj = CppClass(
             name=cls_name,
@@ -1007,7 +1119,7 @@ class CppASTParser:
                     continue
 
                 if depth == 1 and t.kind in ("KW", "IDENT"):
-                    if self._looks_like_function():
+                    if self._looks_like_function(in_class=True, container_name=cls_name):
                         fn = self._parse_function(current_ns, container_name=cls_name)
                         if fn:
                             if fn.is_constructor:
@@ -1027,22 +1139,81 @@ class CppASTParser:
                         cls_obj.fields[field_obj.name] = field_obj
                         continue
 
+                    # If not recognized, consume until ; or } balancing parens and braces
+                    b_depth = 0
+                    while self.pos < self.n:
+                        tok = self._curr()
+                        if not tok:
+                            break
+                        if tok.val in ("{", "("):
+                            b_depth += 1
+                        elif tok.val in ("}", ")"):
+                            if b_depth == 0 and tok.val == "}":
+                                break
+                            b_depth = max(0, b_depth - 1)
+                        elif tok.val == ";" and b_depth == 0:
+                            self._consume()
+                            break
+                        self._consume()
+                    continue
+
                 self._consume()
 
         return cls_obj
 
-    def _looks_like_function(self) -> bool:
+    def _looks_like_function(self, in_class: bool = False, container_name: str = "") -> bool:
         """Scan ahead in statement to see if it represents a function signature before a semicolon or brace."""
         idx = self.pos
         paren_found = False
-        while idx < self.n and idx < self.pos + 40:
+        paren_idx = None
+        angle_depth = 0
+        while idx < self.n and idx < self.pos + 60:
             tok = self.tokens[idx]
-            if tok.val in (";", "{", "}"):
-                return paren_found
-            if tok.val == "(":
-                paren_found = True
+            if angle_depth == 0 and tok.val in (";", "{", "}"):
+                break
+            if tok.val == "<":
+                angle_depth += 1
+            elif tok.val == ">":
+                angle_depth = max(0, angle_depth - 1)
+            elif tok.val == ">>":
+                angle_depth = max(0, angle_depth - 2)
+            elif tok.val == ">>>":
+                angle_depth = max(0, angle_depth - 3)
+            elif angle_depth == 0:
+                if tok.val in ("static_assert", "return", "using", "friend", "typedef"):
+                    return False
+                if tok.val == "=" and (idx == self.pos or self.tokens[idx - 1].val != "operator"):
+                    return False
+                if tok.val == "(":
+                    paren_found = True
+                    paren_idx = idx
+                    break
             idx += 1
-        return paren_found
+
+        if not paren_found or paren_idx is None:
+            return False
+
+        # If a single identifier before '(': e.g. pos + 1 == paren_idx (e.g. MACRO(...) or Constructor(...))
+        if paren_idx == self.pos + 1:
+            ident_val = self.tokens[self.pos].val
+            if in_class and (ident_val == container_name or ident_val.startswith("~")):
+                return True
+            # Check if followed by { body or constructor initializer
+            depth = 1
+            p = paren_idx + 1
+            while p < self.n and depth > 0:
+                if self.tokens[p].val == "(":
+                    depth += 1
+                elif self.tokens[p].val == ")":
+                    depth -= 1
+                p += 1
+            while p < self.n and self.tokens[p].val in ("const", "override", "final", "noexcept", "volatile"):
+                p += 1
+            if p < self.n and self.tokens[p].val in ("{", ":"):
+                return True
+            return False
+
+        return True
 
     def _parse_field(self) -> Optional[CppField]:
         """Attempt to parse member field: Type name_;"""
@@ -1221,6 +1392,8 @@ class CppASTParser:
                     self._consume()
             elif t.val in (";", "{", ":"):
                 break
+            elif t.kind == "DIRECTIVE" or (t.kind == "IDENT" and t.val in self.macro_open_ns) or (t.kind == "KW" and t.val in ("namespace", "class", "struct", "template")):
+                break
             else:
                 self._consume()
 
@@ -1233,6 +1406,12 @@ class CppASTParser:
                 if not tok:
                     break
                 if init_depth == 0 and tok.val in (";", "{"):
+                    # In C++11 member{arg} uniform initialization, '{' is preceded by member name, not function body
+                    prev_tok = self.tokens[self.pos - 1] if self.pos > 0 else None
+                    if tok.val == "{" and prev_tok and prev_tok.kind in ("IDENT", "KW"):
+                        init_depth += 1
+                        self._consume()
+                        continue
                     break
                 if tok.val in ("(", "{"):
                     init_depth += 1
@@ -2047,6 +2226,8 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
 
                     rec_clean = self._normalize_type(receiver_type)
                     caller_label = f"{cls_name}::{m_name}" if cls_name else m_name
+                    if caller_label == cs.method_name or caller_label.endswith(f"::{cs.method_name}"):
+                        continue
                     caller_id = f"symbol:{caller_label}@{cf_rel}"
                     callsite_key = (caller_id, cs.line, cs.receiver_expr, cs.method_name)
 
@@ -2078,6 +2259,9 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
                         elif cs.receiver_expr and cs.receiver_expr in target_types:
                             is_concrete_target = True
                             container_to_use = cs.receiver_expr
+                        elif not cs.receiver_expr and (not rec_clean or rec_clean in target_types or primary_target_type in target_types):
+                            is_concrete_target = True
+                            container_to_use = primary_target_type or tree.namespace or ""
 
                     if is_concrete_target:
                         target_endpoint = f"symbol:{container_to_use}::{cs.method_name}@{target_rel_file}" if target_rel_file else f"symbol:{container_to_use}::{cs.method_name}"

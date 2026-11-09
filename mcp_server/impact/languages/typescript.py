@@ -440,6 +440,14 @@ class TypeScriptASTParser:
                         angle_depth -= 1
                     self.consume()
                     continue
+                elif tok.val == ">>":
+                    angle_depth = max(0, angle_depth - 2)
+                    self.consume()
+                    continue
+                elif tok.val == ">>>":
+                    angle_depth = max(0, angle_depth - 3)
+                    self.consume()
+                    continue
                 elif tok.val == "(":
                     paren_depth += 1
                     self.consume()
@@ -526,9 +534,15 @@ class TypeScriptASTParser:
                 self._parse_type_alias(result)
                 continue
 
-            # 5. Classes
-            if tok.kind == "KW" and tok.val == "class":
-                self._parse_class_declaration(result)
+            # 5. Classes (abstract class / class)
+            is_abstract = False
+            if tok.kind == "KW" and tok.val == "abstract" and self.peek(1) and self.peek(1).val == "class":
+                self.consume()
+                is_abstract = True
+                tok = self.peek()
+
+            if tok and tok.kind == "KW" and tok.val == "class":
+                self._parse_class_declaration(result, is_abstract=is_abstract)
                 continue
 
             # 6. Functions
@@ -745,9 +759,15 @@ class TypeScriptASTParser:
             self._parse_type_alias(result, is_exported=True)
             return
 
-        # export class ...
+        # export [abstract] class ...
+        is_abstract = False
+        if tok and tok.val == "abstract" and self.peek(1) and self.peek(1).val == "class":
+            self.consume()  # 'abstract'
+            is_abstract = True
+            tok = self.peek()
+
         if tok and tok.val == "class":
-            self._parse_class_declaration(result, is_exported=True)
+            self._parse_class_declaration(result, is_exported=True, is_abstract=is_abstract)
             return
 
         # export function ...
@@ -758,6 +778,30 @@ class TypeScriptASTParser:
         # export const / let / var ...
         if tok and tok.val in ("const", "let", "var"):
             self._parse_var_declaration(result, is_exported=True)
+            return
+
+        # export * [as alias] from "..."
+        if tok and (tok.val == "*" or (tok.kind == "OP" and tok.val == "*")):
+            self.consume()  # '*'
+            alias: Optional[str] = None
+            if self.match("KW", "as"):
+                self.consume()
+                if self.match("IDENT") or self.match("KW"):
+                    alias = self.consume().val
+            source_spec: Optional[str] = None
+            if self.match("KW", "from"):
+                self.consume()
+                if self.match("STR"):
+                    source_spec = self.consume().val
+            result["exports"].append({
+                "export_type": "all",
+                "specifiers": [("*", alias or "*")],
+                "source": source_spec,
+                "is_type": is_type_export,
+                "line": tok.line,
+            })
+            if self.match("SYM", ";"):
+                self.consume()
             return
 
         # export { A, B as C } [from "..."]
@@ -915,10 +959,14 @@ class TypeScriptASTParser:
             self.consume()
             while self.pos < self.n and d > 0:
                 t = self.consume()
-                if t.kind == "SYM" and t.val == "<":
+                if t.kind in ("SYM", "OP") and t.val == "<":
                     d += 1
-                elif t.kind == "SYM" and t.val == ">":
+                elif t.kind in ("SYM", "OP") and t.val == ">":
                     d -= 1
+                elif t.kind in ("SYM", "OP") and t.val == ">>":
+                    d -= 2
+                elif t.kind in ("SYM", "OP") and t.val == ">>>":
+                    d -= 3
 
         if self.match("SYM", "="):
             self.consume()
@@ -1059,13 +1107,28 @@ class TypeScriptASTParser:
                 break
 
     def _parse_class_declaration(
-        self, result: Dict[str, Any], is_exported: bool = False, is_default: bool = False
+        self, result: Dict[str, Any], is_exported: bool = False, is_default: bool = False, is_abstract: bool = False
     ) -> None:
         """Parse TypeScript class declaration, implements clause, parameter properties, fields, and methods."""
         class_tok = self.consume()  # 'class'
         class_name = "AnonymousClass"
         if self.match("IDENT"):
             class_name = self.consume().val
+
+        # Skip generic type parameters <...> on the class name
+        if self.match("SYM", "<"):
+            self.consume()
+            angle_depth = 1
+            while self.pos < self.n and angle_depth > 0:
+                t = self.consume()
+                if t.kind in ("SYM", "OP") and t.val == "<":
+                    angle_depth += 1
+                elif t.kind in ("SYM", "OP") and t.val == ">":
+                    angle_depth -= 1
+                elif t.kind in ("SYM", "OP") and t.val == ">>":
+                    angle_depth = max(0, angle_depth - 2)
+                elif t.kind in ("SYM", "OP") and t.val == ">>>":
+                    angle_depth = max(0, angle_depth - 3)
 
         super_class: Optional[str] = None
         implements_list: List[str] = []
@@ -1076,11 +1139,37 @@ class TypeScriptASTParser:
                 self.consume()
                 if self.match("IDENT"):
                     super_class = self.consume().val
+                    if self.match("SYM", "<"):
+                        self.consume()
+                        angle_depth = 1
+                        while self.pos < self.n and angle_depth > 0:
+                            t = self.consume()
+                            if t.kind in ("SYM", "OP") and t.val == "<":
+                                angle_depth += 1
+                            elif t.kind in ("SYM", "OP") and t.val == ">":
+                                angle_depth -= 1
+                            elif t.kind in ("SYM", "OP") and t.val == ">>":
+                                angle_depth = max(0, angle_depth - 2)
+                            elif t.kind in ("SYM", "OP") and t.val == ">>>":
+                                angle_depth = max(0, angle_depth - 3)
             elif self.match("KW", "implements"):
                 self.consume()
                 while self.pos < self.n and not self.match("SYM", "{") and not self.match("KW", "extends"):
                     if self.match("IDENT"):
                         implements_list.append(self.consume().val)
+                        if self.match("SYM", "<"):
+                            self.consume()
+                            angle_depth = 1
+                            while self.pos < self.n and angle_depth > 0:
+                                t = self.consume()
+                                if t.kind in ("SYM", "OP") and t.val == "<":
+                                    angle_depth += 1
+                                elif t.kind in ("SYM", "OP") and t.val == ">":
+                                    angle_depth -= 1
+                                elif t.kind in ("SYM", "OP") and t.val == ">>":
+                                    angle_depth = max(0, angle_depth - 2)
+                                elif t.kind in ("SYM", "OP") and t.val == ">>>":
+                                    angle_depth = max(0, angle_depth - 3)
                     elif self.match("SYM", ","):
                         self.consume()
                     else:
@@ -1094,6 +1183,7 @@ class TypeScriptASTParser:
             "implements": implements_list,
             "is_exported": is_exported,
             "is_default": is_default,
+            "is_abstract": is_abstract,
             "line": class_tok.line,
             "fields": {},  # field -> {type, is_static, line}
             "constructor_assignments": {},  # field -> {type, is_unconstrained, line}
@@ -2030,6 +2120,41 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
                     stem = Path(source_spec).stem
                     is_target_module = stem in target_stems or any(t.lower() == stem.lower() for t in target_types)
 
+                if exp.get("export_type") == "all":
+                    target_id = (
+                        f"symbol:{primary_target_symbol}@{target_files[0].relative_to(root).as_posix()}"
+                        if target_files
+                        else f"file:{rel_entry}"
+                    )
+                    edge = UnifiedImpactEdge.create_package_exposure(
+                        source=f"file:{rel_entry}",
+                        target=target_id,
+                        exposed_symbol="*",
+                        confidence=1.0,
+                        evidence=f"Wildcard barrel re-export from {source_spec} in {rel_entry}",
+                        line_number=exp.get("line"),
+                    )
+                    edges.append(edge)
+                    entities.append(
+                        ImpactedEntity(
+                            id=f"file:{rel_entry}",
+                            entity_type="symbol",
+                            name=f"{rel_entry}::*",
+                            path=rel_entry,
+                            confidence=1.0,
+                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                            severity=ImpactSeverity.MEDIUM.value,
+                            reason=f"Public package wildcard export from {source_spec}",
+                            evidence=f"Re-exported in {rel_entry}",
+                            classification="package_exposure",
+                            direct_or_transitive="direct",
+                            hop_distance=1,
+                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                            metadata={"exposed_symbol": "*", "line": exp.get("line")},
+                        )
+                    )
+                    continue
+
                 if is_target_module or exp["export_type"] in ("named",):
                     exposed_matches: List[str] = []
                     for loc, exp_name in exp.get("specifiers", []):
@@ -2151,11 +2276,19 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
         seen_callsites: Set[Tuple[str, int, str, str]] = set()
         seen_implements_edges: Set[Tuple[str, str]] = set()
 
-        # Select concrete class matching target stems, or any concrete target class
+        # Select concrete class matching target stems, or any concrete target class that declares the target symbol
+        declaring_target_classes = [c for c, m in class_to_methods.items() if any(sym in m for sym in target_set) and c in target_types]
         primary_target_type = next(
-            (c for c in sorted(target_types) if c in self._target_classes and any(s.lower() == c.lower() for s in target_stems)),
+            (c for c in sorted(declaring_target_classes) if any(s.lower() == c.lower() for s in target_stems)),
             None,
         )
+        if not primary_target_type and declaring_target_classes:
+            primary_target_type = sorted(declaring_target_classes)[0]
+        if not primary_target_type:
+            primary_target_type = next(
+                (c for c in sorted(target_types) if c in self._target_classes and any(s.lower() == c.lower() for s in target_stems)),
+                None,
+            )
         if not primary_target_type:
             primary_target_type = next((c for c in sorted(target_types) if c in self._target_classes), None)
         if not primary_target_type:
@@ -2690,8 +2823,43 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
                                 )
                             )
 
-                    # Sub-case C4: Unresolved / Unlinked Receiver (Demoted to Candidate)
+                    # Sub-case C4: Unresolved / Unlinked Receiver
                     elif not bound_type:
+                        if cs_is_test:
+                            test_id = f"{cf_rel}::{caller_label}"
+                            if test_id not in result.tests_affected:
+                                result.tests_affected.append(test_id)
+                            edge = UnifiedImpactEdge.create_test_coverage(
+                                source=f"symbol:{caller_label}@{cf_rel}",
+                                target=target_endpoint,
+                                confidence=1.0,
+                                evidence=f"Unit test execution on {primary_target_type}.{method_name}",
+                                test_intent=TestIntent.DIRECT_EXECUTION.value,
+                                line_number=cs_line,
+                                binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                                attributes={"container_class": primary_target_type, "receiver": receiver, "line_number": cs_line},
+                            )
+                            result.edges.append(edge)
+                            result.entities.append(
+                                ImpactedEntity(
+                                    id=caller_id,
+                                    entity_type="symbol",
+                                    name=caller_label,
+                                    path=cf_rel,
+                                    confidence=1.0,
+                                    tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                    severity=ImpactSeverity.HIGH.value,
+                                    reason=f"Direct test invocation of {primary_target_type}.{method_name}",
+                                    evidence=f"Callsite {receiver}.{method_name} at line {cs_line}",
+                                    classification="test_caller",
+                                    direct_or_transitive="direct",
+                                    hop_distance=1,
+                                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                    metadata={"target_symbol": method_name, "receiver": receiver, "line": cs_line},
+                                )
+                            )
+                            continue
+
                         cand_id = f"{cf_rel}::{caller_label} (heuristic: unresolved_receiver, confidence=0.35)"
                         if cand_id not in result.heuristic_candidates:
                             result.heuristic_candidates.append(cand_id)

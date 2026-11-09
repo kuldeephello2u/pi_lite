@@ -21,6 +21,7 @@ import json
 import os
 from pathlib import Path
 import resource
+import subprocess
 import sys
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -47,14 +48,17 @@ def match_record_in_report(rec: Dict[str, Any], scenario: Dict[str, Any], report
     src_file = normalize_path(rec.get("source_file", ""))
     src_sym = rec.get("source_symbol")
     edges = report_dict.get("graph_edges", [])
+    impacted_code = report_dict.get("impacted_code", {})
+    if not isinstance(impacted_code, dict):
+        impacted_code = {}
 
     if category == "DEFINES_TARGET":
         for e in edges:
             if e.get("relationship") == "declares_method":
                 return True
-        for ent in report_dict.get("impacted_code", []):
-            if rec.get("target_symbol") in ent:
-                return True
+        symbols_analyzed = impacted_code.get("symbols_analyzed", [])
+        if rec.get("target_symbol") in symbols_analyzed:
+            return True
         return False
 
     elif category == "CALLS_DIRECT":
@@ -84,8 +88,9 @@ def match_record_in_report(rec: Dict[str, Any], scenario: Dict[str, Any], report
                 src = e.get("source", "")
                 if src_file and src_file in src:
                     return True
-        for t in report_dict.get("tests_affected", []):
-            if src_file and src_file in t:
+        tests_list = impacted_code.get("tests_affected", [])
+        for t in tests_list:
+            if src_file and src_file in str(t):
                 return True
         return False
 
@@ -98,11 +103,14 @@ def match_record_in_report(rec: Dict[str, Any], scenario: Dict[str, Any], report
         return False
 
     elif category == "NEGATIVE_CONTROL":
-        # Negative control should NOT match any edge
+        # Negative control should NOT match any edge or caller
         for e in edges:
             src = e.get("source", "")
             if src_file and src_file in src and src_sym and src_sym in src:
                 return True  # If found, negative control was erroneously triggered (FP)
+        for c in impacted_code.get("direct_callers", []):
+            if src_file and src_file in c and src_sym and src_sym in c:
+                return True
         return False
 
     return False
@@ -282,20 +290,59 @@ async def evaluate_manifest(
     }
 
 
+def run_manifest_in_subprocess(manifest_path: Path) -> Dict[str, Any]:
+    cmd = [
+        sys.executable,
+        "-c",
+        (
+            "import asyncio, json, sys; "
+            "from scripts.evaluate_phase12a_real_repo import evaluate_manifest_isolated; "
+            "res = asyncio.run(evaluate_manifest_isolated(sys.argv[1])); "
+            "print('__ISOLATED_RESULT_START__' + json.dumps(res) + '__ISOLATED_RESULT_END__')"
+        ),
+        str(manifest_path.resolve()),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        return {
+            "status": "ERROR",
+            "error": proc.stderr or proc.stdout,
+        }
+    stdout = proc.stdout
+    start_tag = "__ISOLATED_RESULT_START__"
+    end_tag = "__ISOLATED_RESULT_END__"
+    if start_tag in stdout and end_tag in stdout:
+        json_str = stdout.split(start_tag)[1].split(end_tag)[0]
+        return json.loads(json_str)
+    return json.loads(stdout)
+
+
+async def evaluate_manifest_isolated(manifest_path_str: str) -> Dict[str, Any]:
+    manifest_path = Path(manifest_path_str)
+    engine = UnifiedImpactEngine()
+    return await evaluate_manifest(engine, manifest_path)
+
+
 async def run_qualification(
     manifest_dir: Path = DEFAULT_MANIFEST_DIR,
     output_path: Optional[Path] = DEFAULT_OUTPUT,
+    use_subprocess: bool = True,
 ) -> Dict[str, Any]:
-    engine = UnifiedImpactEngine()
     manifest_files = sorted(list(manifest_dir.glob("manifest_*.json")))
 
     results = []
-    for mf in manifest_files:
-        res = await evaluate_manifest(engine, mf)
-        results.append(res)
+    if use_subprocess:
+        for mf in manifest_files:
+            res = run_manifest_in_subprocess(mf)
+            results.append(res)
+    else:
+        engine = UnifiedImpactEngine()
+        for mf in manifest_files:
+            res = await evaluate_manifest(engine, mf)
+            results.append(res)
 
     report = {
-        "milestone": "Phase 12A — Real-Repository Accuracy Qualification Baseline",
+        "milestone": "Phase 12A.2 — Real-Repository Targeted Semantic Remediation Qualification Report",
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "repositories_evaluated": len(results),
         "results": results,

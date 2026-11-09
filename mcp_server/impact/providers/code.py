@@ -235,6 +235,7 @@ class CallSiteVisitor(ast.NodeVisitor):
                         caller = self.scope_stack[-1] if self.scope_stack else self.file_rel
                         self.confirmed_calls.append({
                             "caller": caller,
+                            "caller_cls": self.class_stack[-1] if self.class_stack else None,
                             "symbol": alias.name,
                             "line": getattr(node, "lineno", 0),
                             "evidence": f"AST import of {alias.name}",
@@ -378,6 +379,7 @@ class CallSiteVisitor(ast.NodeVisitor):
                 resolved_sym = self.module_name_aliases.get(dec_sym, dec_sym)
                 self.confirmed_calls.append({
                     "caller": node.name,
+                    "caller_cls": self.class_stack[-1] if self.class_stack else None,
                     "symbol": resolved_sym,
                     "line": getattr(dec, "lineno", getattr(node, "lineno", 0)),
                     "evidence": f"AST decorator @{dec_sym} on {node.name}",
@@ -542,6 +544,7 @@ class CallSiteVisitor(ast.NodeVisitor):
 
                     self.confirmed_calls.append({
                         "caller": caller,
+                        "caller_cls": self.class_stack[-1] if self.class_stack else None,
                         "symbol": node.attr,
                         "line": line_no,
                         "evidence": f"AST attribute usage of {node.attr}",
@@ -704,6 +707,8 @@ class CallSiteVisitor(ast.NodeVisitor):
         alias_label = ""
         is_getattr = False
         caller = self.scope_stack[-1] if self.scope_stack else self.file_rel
+        caller_fn = self.scope_stack[-1] if self.scope_stack else None
+
         line_no = getattr(node, "lineno", 0)
         current_scope = self.scope_stack[-1] if self.scope_stack else None
 
@@ -815,6 +820,21 @@ class CallSiteVisitor(ast.NodeVisitor):
 
         # 5. Evaluate matched callsite
         if target_matched and not is_tainted_alias:
+            # Guard against spurious self-call attribution inside the target definition itself
+            # Calls via super().method(...) or on other receivers (ctx, sub_ctx.command) are valid
+            is_self_receiver = False
+            if isinstance(node.func, ast.Attribute):
+                val = getattr(node.func, "value", None)
+                if isinstance(val, ast.Name) and val.id == "self":
+                    is_self_receiver = True
+            elif isinstance(node.func, ast.Name):
+                is_self_receiver = True
+
+            if is_self_receiver and caller_fn and caller_fn in self.target_symbols:
+                # Direct recursive self-call on self within target method; filter to avoid self-attribution
+                self.generic_visit(node)
+                return
+
             call_ev_prefix = f"AST call to {target_matched} via alias '{alias_label}'" if is_aliased else f"AST call to {target_matched}"
 
             receiver_type = ""
@@ -873,6 +893,7 @@ class CallSiteVisitor(ast.NodeVisitor):
                     # Policy: Calls in archived milestone scripts represent historical evidence, not active authoritative claims
                     self.confirmed_calls.append({
                         "caller": caller,
+                        "caller_cls": current_cls,
                         "symbol": target_matched,
                         "line": line_no,
                         "evidence": f"Historical reference in archived milestone script ({self.file_rel})",
@@ -893,6 +914,7 @@ class CallSiteVisitor(ast.NodeVisitor):
                         container_class = receiver_type
                     self.confirmed_calls.append({
                         "caller": caller,
+                        "caller_cls": current_cls,
                         "symbol": target_matched,
                         "line": line_no,
                         "evidence": call_ev_prefix,
@@ -905,6 +927,7 @@ class CallSiteVisitor(ast.NodeVisitor):
                 else:
                     self.confirmed_calls.append({
                         "caller": caller,
+                        "caller_cls": current_cls,
                         "symbol": target_matched,
                         "line": line_no,
                         "evidence": f"Unlinked name match '{target_matched}' without target module import",
@@ -949,6 +972,7 @@ class CallSiteVisitor(ast.NodeVisitor):
                 if matched_arg:
                     self.confirmed_calls.append({
                         "caller": caller,
+                        "caller_cls": current_cls,
                         "symbol": target_matched,
                         "line": line_no,
                         "evidence": f"{call_ev_prefix} with verified argument '{self.arg_filter}'",
@@ -1767,8 +1791,9 @@ class CodeImpactProvider(ImpactProvider):
                 )
 
                 # Stage 4: Semantic AST Analysis
+                scan_files = set(candidate_files_to_scan) | processed_target_files
                 adapter_res = cpp_adapter.analyze_candidates(
-                    candidate_files_to_scan,
+                    scan_files,
                     root,
                     set(candidate_targets),
                     target_types,
@@ -2166,11 +2191,11 @@ class CodeImpactProvider(ImpactProvider):
                     )
                 )
 
-            # Stage 4: Static AST Parameter-Aware Scan across all Discovered Candidate Files
-            for candidate_file in sorted(candidate_files_to_scan):
+            # Stage 4: Static AST Parameter-Aware Scan across all Discovered Candidate Files & Target Files
+            scan_files = set(candidate_files_to_scan)
+            scan_files.update(processed_target_files)
+            for candidate_file in sorted(scan_files):
                 if not candidate_file.is_file():
-                    continue
-                if candidate_file in processed_target_files:
                     continue
 
                 try:
@@ -2198,9 +2223,13 @@ class CodeImpactProvider(ImpactProvider):
                     if visitor.confirmed_calls:
                         for call in visitor.confirmed_calls:
                             c_name = call["caller"]
+                            c_cls = call.get("caller_cls")
                             c_sym = call["symbol"]
                             caller_label = c_name or cf_rel
-                            caller_id = f"symbol:{caller_label}@{cf_rel}"
+                            caller_id = f"symbol:{c_cls}.{c_name}@{cf_rel}" if c_cls else f"symbol:{caller_label}@{cf_rel}"
+                            target_endpoint = f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}"
+                            if caller_id == target_endpoint or (not c_cls and caller_label == c_sym and cf_rel == rel_target_str):
+                                continue
                             if caller_id in seen_caller_ids:
                                 continue
                             seen_caller_ids.add(caller_id)
@@ -2316,6 +2345,9 @@ class CodeImpactProvider(ImpactProvider):
                             c_sym = inv_test["symbol"]
                             caller_label = c_name or cf_rel
                             caller_id = f"symbol:{caller_label}@{cf_rel}"
+                            target_endpoint = f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}"
+                            if caller_id == target_endpoint or (caller_label == c_sym and cf_rel == rel_target_str):
+                                continue
                             if caller_id in seen_caller_ids:
                                 continue
                             seen_caller_ids.add(caller_id)
@@ -2363,9 +2395,13 @@ class CodeImpactProvider(ImpactProvider):
                     if visitor.contract_producers:
                         for prod in visitor.contract_producers:
                             c_name = prod["caller"]
+                            c_cls = prod.get("caller_cls")
                             c_sym = prod["symbol"]
                             caller_label = c_name or cf_rel
-                            caller_id = f"symbol:{caller_label}@{cf_rel}"
+                            caller_id = f"symbol:{c_cls}.{c_name}@{cf_rel}" if c_cls else f"symbol:{caller_label}@{cf_rel}"
+                            target_endpoint = f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}"
+                            if caller_id == target_endpoint or (not c_cls and caller_label == c_sym and cf_rel == rel_target_str):
+                                continue
                             if caller_id in seen_caller_ids:
                                 continue
                             seen_caller_ids.add(caller_id)
@@ -2424,6 +2460,9 @@ class CodeImpactProvider(ImpactProvider):
                             c_sym = cand["symbol"]
                             caller_label = c_name or cf_rel
                             caller_id = f"symbol:{caller_label}@{cf_rel}"
+                            target_endpoint = f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}"
+                            if caller_id == target_endpoint or (caller_label == c_sym and cf_rel == rel_target_str):
+                                continue
                             if caller_id in seen_caller_ids:
                                 continue
                             seen_caller_ids.add(caller_id)
