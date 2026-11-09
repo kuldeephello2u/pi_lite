@@ -138,21 +138,40 @@ def validate_java(fixture_dir: Path) -> dict[str, Any]:
 
 
 def validate_php(fixture_dir: Path) -> dict[str, Any]:
-    if not shutil.which("php"):
-        return {"status": "NOT_VALIDATED", "reason": "TOOLCHAIN_MISSING: php", "toolchain": "php"}
-    src_files = list((fixture_dir / "src").glob("**/*.php"))
+    php_bin = shutil.which("php")
+    docker_bin = shutil.which("docker")
+    src_files = list((fixture_dir / "src").glob("**/*.php")) + list((fixture_dir / "tests").glob("**/*.php"))
     errors = []
-    for f in src_files:
-        code, out, err = run_cmd(["php", "-l", str(f)])
-        if code != 0:
-            errors.append(f"{f.name}: {err or out}")
-    return {
-        "status": "VALIDATED_PASSED" if not errors else "VALIDATION_FAILED",
-        "toolchain": "php (-l lint)",
-        "command": "php -l <files>",
-        "exit_code": 0 if not errors else 1,
-        "error": "\n".join(errors) if errors else None,
-    }
+
+    if php_bin:
+        for f in src_files:
+            code, out, err = run_cmd(["php", "-l", str(f)])
+            if code != 0:
+                errors.append(f"{f.name}: {err or out}")
+        return {
+            "status": "VALIDATED_PASSED" if not errors else "VALIDATION_FAILED",
+            "toolchain": "php (-l lint)",
+            "command": "php -l <files>",
+            "exit_code": 0 if not errors else 1,
+            "error": "\n".join(errors) if errors else None,
+        }
+    elif docker_bin:
+        # Fall back to isolated official container
+        for f in src_files:
+            rel = f.relative_to(PI_LITE_ROOT).as_posix()
+            cmd = ["docker", "run", "--rm", "-v", f"{PI_LITE_ROOT}:/workspace", "-w", "/workspace", "php:8.3-cli", "php", "-l", rel]
+            code, out, err = run_cmd(cmd)
+            if code != 0:
+                errors.append(f"{f.name}: {err or out}")
+        return {
+            "status": "VALIDATED_PASSED" if not errors else "VALIDATION_FAILED",
+            "toolchain": "docker php:8.3-cli (-l lint)",
+            "command": "docker run ... php:8.3-cli php -l <files>",
+            "exit_code": 0 if not errors else 1,
+            "error": "\n".join(errors) if errors else None,
+        }
+    else:
+        return {"status": "NOT_VALIDATED", "reason": "TOOLCHAIN_MISSING: php", "toolchain": "php"}
 
 
 def validate_dart(fixture_dir: Path) -> dict[str, Any]:

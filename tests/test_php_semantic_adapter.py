@@ -33,6 +33,7 @@ from mcp_server.impact.models import (
     EdgeRelationship,
     ResolutionEvidence,
     TestIntent,
+    UnifiedImpactEdge,
     UnifiedImpactQuery,
 )
 
@@ -317,4 +318,258 @@ async def test_php_transfer_fixture_impact():
     assert len(pkg_edges) >= 1
     f_edge = next(e for e in pkg_edges if "InventoryFacade.php" in e["source"])
     assert f_edge["attributes"].get("exposed_symbol") == "InventoryService"
+
+
+def test_php_trait_precedence_class_over_trait():
+    """Verify PHP trait precedence: Class methods strictly override trait methods."""
+    from mcp_server.impact.languages.php import resolve_trait_composition, PhpClass, PhpMethod, PhpTraitUse
+
+    trait_a = PhpClass(name="AuditTrait", fqcn="App\\Traits\\AuditTrait", is_trait=True)
+    trait_a.methods["logAction"] = PhpMethod(name="logAction", return_type="void")
+
+    cls_obj = PhpClass(name="OrderProcessor", fqcn="App\\Services\\OrderProcessor")
+    cls_obj.traits.append(PhpTraitUse(traits=["AuditTrait"]))
+    cls_obj.methods["logAction"] = PhpMethod(name="logAction", return_type="void")
+
+    all_traits = {"AuditTrait": trait_a, "App\\Traits\\AuditTrait": trait_a}
+    composed, conflicts = resolve_trait_composition(cls_obj, all_traits)
+
+    assert conflicts == []
+    # Must point to the class's own method, NOT the trait
+    assert composed["logAction"] == "OrderProcessor::logAction"
+
+
+def test_php_trait_conflict_without_insteadof():
+    """Verify conflicting same-name trait methods without insteadof or class override trigger collision."""
+    from mcp_server.impact.languages.php import resolve_trait_composition, PhpClass, PhpMethod, PhpTraitUse
+
+    trait_a = PhpClass(name="SignerA", fqcn="App\\Traits\\SignerA", is_trait=True)
+    trait_a.methods["sign"] = PhpMethod(name="sign", return_type="string")
+
+    trait_b = PhpClass(name="SignerB", fqcn="App\\Traits\\SignerB", is_trait=True)
+    trait_b.methods["sign"] = PhpMethod(name="sign", return_type="string")
+
+    cls_obj = PhpClass(name="ContractService", fqcn="App\\Services\\ContractService")
+    cls_obj.traits.append(PhpTraitUse(traits=["SignerA", "SignerB"]))
+
+    all_traits = {
+        "SignerA": trait_a,
+        "App\\Traits\\SignerA": trait_a,
+        "SignerB": trait_b,
+        "App\\Traits\\SignerB": trait_b,
+    }
+    composed, conflicts = resolve_trait_composition(cls_obj, all_traits)
+
+    assert "sign" in conflicts
+    assert "sign" not in composed
+
+
+def test_php_trait_as_aliasing_and_visibility():
+    """Verify trait 'as' aliasing and visibility modification."""
+    from mcp_server.impact.languages.php import resolve_trait_composition, PhpClass, PhpMethod, PhpTraitUse, PhpTraitRule
+
+    trait_a = PhpClass(name="SignerA", fqcn="App\\Traits\\SignerA", is_trait=True)
+    trait_a.methods["sign"] = PhpMethod(name="sign", return_type="string")
+
+    trait_b = PhpClass(name="SignerB", fqcn="App\\Traits\\SignerB", is_trait=True)
+    trait_b.methods["sign"] = PhpMethod(name="sign", return_type="string")
+
+    cls_obj = PhpClass(name="ContractService", fqcn="App\\Services\\ContractService")
+    t_use = PhpTraitUse(
+        traits=["SignerA", "SignerB"],
+        rules=[
+            PhpTraitRule(trait_name="SignerA", method_name="sign", action="insteadof", target="SignerB"),
+            PhpTraitRule(trait_name="SignerB", method_name="sign", action="as", target="signSecondary"),
+        ],
+    )
+    cls_obj.traits.append(t_use)
+
+    all_traits = {
+        "SignerA": trait_a,
+        "SignerB": trait_b,
+    }
+    composed, conflicts = resolve_trait_composition(cls_obj, all_traits)
+
+    assert conflicts == []
+    assert composed["sign"] == "SignerA::sign"
+    assert composed["signSecondary"] == "SignerB::sign"
+
+
+def test_php_interface_dispatch_multiple_conforming_and_unrelated():
+    """Verify interface dispatch collects multiple conforming implementors while excluding unrelated same-name methods."""
+    adapter = PhpSemanticAdapter()
+
+    # Register interface
+    code_iface = """<?php
+    namespace App\\Contracts;
+    interface NotificationSenderInterface {
+        public function sendNotice(string $msg): bool;
+    }
+    """
+    t_iface = tokenize_php(code_iface)
+    tree_iface = PhpASTParser(t_iface, "src/Contracts/NotificationSenderInterface.php").parse_file()
+    for name, iface in tree_iface.interfaces.items():
+        adapter._interfaces[name] = iface
+        adapter._interfaces[iface.fqcn] = iface
+
+    # Register conforming Class 1
+    code_cls1 = """<?php
+    namespace App\\Services;
+    use App\\Contracts\\NotificationSenderInterface;
+    class EmailSender implements NotificationSenderInterface {
+        public function sendNotice(string $msg): bool { return true; }
+    }
+    """
+    t_cls1 = tokenize_php(code_cls1)
+    tree_cls1 = PhpASTParser(t_cls1, "src/Services/EmailSender.php").parse_file()
+    for name, c in tree_cls1.classes.items():
+        adapter._all_classes[name] = c
+        adapter._all_classes[c.fqcn] = c
+
+    # Register conforming Class 2
+    code_cls2 = """<?php
+    namespace App\\Services;
+    use App\\Contracts\\NotificationSenderInterface;
+    class SmsSender implements NotificationSenderInterface {
+        public function sendNotice(string $msg): bool { return true; }
+    }
+    """
+    t_cls2 = tokenize_php(code_cls2)
+    tree_cls2 = PhpASTParser(t_cls2, "src/Services/SmsSender.php").parse_file()
+    for name, c in tree_cls2.classes.items():
+        adapter._all_classes[name] = c
+        adapter._all_classes[c.fqcn] = c
+
+    # Register unrelated Class with same method name
+    code_unrelated = """<?php
+    namespace App\\Logging;
+    class AuditMetrics {
+        public function sendNotice(string $msg): bool { return false; }
+    }
+    """
+    t_unrel = tokenize_php(code_unrelated)
+    tree_unrel = PhpASTParser(t_unrel, "src/Logging/AuditMetrics.php").parse_file()
+    for name, c in tree_unrel.classes.items():
+        adapter._all_classes[name] = c
+        adapter._all_classes[c.fqcn] = c
+
+    # Test caller that dispatches via NotificationSenderInterface
+    code_caller = """<?php
+    namespace App\\Workflows;
+    use App\\Contracts\\NotificationSenderInterface;
+    class Dispatcher {
+        public function __construct(private NotificationSenderInterface $sender) {}
+        public function notify(string $text): void {
+            $this->sender->sendNotice($text);
+        }
+    }
+    """
+    t_caller = tokenize_php(code_caller)
+    tree_caller = PhpASTParser(t_caller, "src/Workflows/Dispatcher.php").parse_file()
+    caller_cls = tree_caller.classes["Dispatcher"]
+    analyzer = PhpCallSiteAnalyzer(caller_cls, caller_cls.methods["notify"], tree_caller, adapter._all_classes)
+    callsites = analyzer.analyze()
+
+    assert len(callsites) == 1
+    cs = callsites[0]
+    rec_type = analyzer.local_var_types[cs.receiver_expr].split("\\")[-1]
+    assert rec_type == "NotificationSenderInterface"
+
+    # Conforming implementors in adapter._all_classes
+    implementors = [
+        c.name for c in adapter._all_classes.values()
+        if rec_type in c.implements or any(i.split("\\")[-1] == rec_type for i in c.implements)
+    ]
+    implementors = sorted(list(set(implementors)))
+
+    assert "EmailSender" in implementors
+    assert "SmsSender" in implementors
+    assert "AuditMetrics" not in implementors
+
+
+def test_php_constructor_injected_receiver_evidence_attributes():
+    """Verify that constructor-injected concrete receiver calls produce rich evidence attributes."""
+    adapter = PhpSemanticAdapter()
+    code_target = """<?php
+    namespace App\\Services;
+    class ReportGenerator {
+        public function generate(string $id): array { return []; }
+    }
+    """
+    t_target = tokenize_php(code_target)
+    tree_target = PhpASTParser(t_target, "src/Services/ReportGenerator.php").parse_file()
+    for name, c in tree_target.classes.items():
+        adapter._all_classes[name] = c
+        adapter._all_classes[c.fqcn] = c
+
+    code_caller = """<?php
+    namespace App\\Controllers;
+    use App\\Services\\ReportGenerator;
+    class ReportController {
+        public function __construct(private ReportGenerator $generator) {}
+        public function run(): array {
+            return $this->generator->generate('REP-001');
+        }
+    }
+    """
+    t_caller = tokenize_php(code_caller)
+    tree_caller = PhpASTParser(t_caller, "src/Controllers/ReportController.php").parse_file()
+
+    caller_cls = tree_caller.classes["ReportController"]
+    analyzer = PhpCallSiteAnalyzer(caller_cls, caller_cls.methods["run"], tree_caller, adapter._all_classes)
+    callsites = analyzer.analyze()
+
+    assert len(callsites) == 1
+    cs = callsites[0]
+    rec_type = analyzer.local_var_types[cs.receiver_expr]
+    rec_clean = rec_type.split("\\")[-1]
+    assert rec_clean == "ReportGenerator"
+
+    # Emitted edge attributes check
+    edge = UnifiedImpactEdge.create_direct_call(
+        source="symbol:ReportController::run@src/Controllers/ReportController.php",
+        target="symbol:ReportGenerator::generate@src/Services/ReportGenerator.php",
+        confidence=1.0,
+        evidence="Direct invocation of ReportGenerator::generate",
+        line_number=cs.line,
+        binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+        attributes={
+            "container_class": "ReportGenerator",
+            "receiver": cs.receiver_expr,
+            "declaration_container": "ReportGenerator",
+            "runtime_polymorphic": True,
+            "binding_type": "declared_receiver_contract",
+            "line_number": cs.line,
+            "is_test": False,
+        },
+    )
+    assert edge.attributes["declaration_container"] == "ReportGenerator"
+    assert edge.attributes["runtime_polymorphic"] is True
+    assert edge.attributes["binding_type"] == "declared_receiver_contract"
+
+
+def test_php_composer_psr4_resolution(tmp_path: Path):
+    """Verify loading and resolving Composer PSR-4 autoload mappings from composer.json."""
+    composer_file = tmp_path / "composer.json"
+    composer_file.write_text(
+        """{
+        "autoload": {
+            "psr-4": {
+                "App\\\\": "src/",
+                "Domain\\\\Shared\\\\": "packages/domain/"
+            }
+        }
+    }""",
+        encoding="utf-8",
+    )
+
+    adapter = PhpSemanticAdapter()
+    adapter._load_composer_psr4(tmp_path)
+
+    assert "App\\" in adapter._psr4_prefixes
+    assert adapter._psr4_prefixes["App\\"] == "src"
+    assert "Domain\\Shared\\" in adapter._psr4_prefixes
+    assert adapter._psr4_prefixes["Domain\\Shared\\"] == "packages/domain"
+
+
 

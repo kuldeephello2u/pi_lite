@@ -201,6 +201,11 @@ async def test_phase11_evaluator_blind_generalization_execution() -> None:
     assert ja["metrics"]["direct_caller_precision"] == 1.0
     assert ja["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
 
+    php = lang_map["php"]
+    assert php["metrics"]["direct_invocation_recall"] == 1.0
+    assert php["metrics"]["direct_caller_precision"] == 1.0
+    assert php["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
+
 
 def test_fixture_toolchain_validations() -> None:
     """Verify that fixture validation script executes and no available toolchains fail."""

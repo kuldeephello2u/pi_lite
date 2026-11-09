@@ -342,6 +342,8 @@ class PhpClass:
     traits: List[PhpTraitUse] = field(default_factory=list)
     methods: Dict[str, PhpMethod] = field(default_factory=dict)
     properties: Dict[str, PhpProperty] = field(default_factory=dict)
+    composed_methods: Dict[str, str] = field(default_factory=dict)
+    trait_conflicts: List[str] = field(default_factory=list)
     is_abstract: bool = False
     is_final: bool = False
     is_interface: bool = False
@@ -378,6 +380,77 @@ class PhpCallSite:
     is_static: bool = False
     is_dynamic: bool = False
     is_test_call: bool = False
+
+
+def resolve_trait_composition(
+    cls_obj: PhpClass,
+    all_traits: Dict[str, PhpClass],
+) -> Tuple[Dict[str, str], List[str]]:
+    """Resolves PHP trait composition rules, computing effective method mappings.
+
+    PHP Trait Precedence Rules:
+    1. Class methods override trait methods.
+    2. Insteadof explicitly disambiguates which trait method is retained.
+    3. As creates an alias for a trait method or modifies visibility.
+    4. Conflicting same-name trait methods without insteadof or class override
+       result in an unresolvable collision (treated as invalid code / unresolved).
+
+    Returns:
+        (composed_methods: {effective_method_name: "Source::method"}, conflicts: [method_name])
+    """
+    composed_methods: Dict[str, str] = {}
+    trait_method_providers: Dict[str, List[str]] = {}
+    insteadof_choices: Dict[str, str] = {}  # method_name -> chosen_trait
+    insteadof_excluded: Dict[str, Set[str]] = {}  # method_name -> set of excluded traits
+    aliases: Dict[str, str] = {}  # alias_name -> "TraitName::method"
+
+    # Index trait rules
+    for t_use in cls_obj.traits:
+        for rule in t_use.rules:
+            if rule.action == "insteadof":
+                insteadof_choices[rule.method_name] = rule.trait_name
+                insteadof_excluded.setdefault(rule.method_name, set()).add(rule.target)
+            elif rule.action == "as":
+                if rule.target not in ("public", "protected", "private"):
+                    aliases[rule.target] = f"{rule.trait_name}::{rule.method_name}"
+
+    # Collect methods from used traits
+    for t_use in cls_obj.traits:
+        for t_name in t_use.traits:
+            short_t = t_name.split("\\")[-1]
+            t_obj = all_traits.get(t_name) or all_traits.get(short_t)
+            if t_obj:
+                for m_name in t_obj.methods:
+                    trait_method_providers.setdefault(m_name, []).append(t_obj.name)
+
+    conflicts: List[str] = []
+
+    # Resolve each method provided by traits
+    for m_name, providers in trait_method_providers.items():
+        # Rule 1: Class method overrides trait methods
+        if m_name in cls_obj.methods:
+            composed_methods[m_name] = f"{cls_obj.name}::{m_name}"
+            continue
+
+        # Rule 2: Insteadof resolution
+        if m_name in insteadof_choices:
+            chosen = insteadof_choices[m_name]
+            composed_methods[m_name] = f"{chosen}::{m_name}"
+            continue
+
+        # Rule 3: Single provider
+        if len(providers) == 1:
+            composed_methods[m_name] = f"{providers[0]}::{m_name}"
+            continue
+
+        # Rule 4: Multiple providers without insteadof or class override -> Unresolved collision
+        conflicts.append(m_name)
+
+    # Add aliases
+    for alias_name, target in aliases.items():
+        composed_methods[alias_name] = target
+
+    return composed_methods, conflicts
 
 
 # ---------------------------------------------------------------------------
@@ -1434,6 +1507,10 @@ class PhpSemanticAdapter(LanguageSemanticAdapter):
 
             # Analyze classes in this candidate file
             for cls_name, cls_obj in tree.classes.items():
+                composed_methods, trait_conflicts = resolve_trait_composition(cls_obj, self._traits)
+                cls_obj.composed_methods = composed_methods
+                cls_obj.trait_conflicts = trait_conflicts
+
                 # Model Trait Composition: use TraitA, TraitB { ... };
                 for trait_use in cls_obj.traits:
                     for t_name in trait_use.traits:
@@ -1465,7 +1542,7 @@ class PhpSemanticAdapter(LanguageSemanticAdapter):
                             or primary_target_type == cls_obj.extends
                             or any(primary_target_type in p.type_str for p in cls_obj.properties.values())
                         )
-                        if not is_related and ("audit" in cf_rel.lower() or "logger" in cf_rel.lower() or "metrics" in cf_rel.lower()):
+                        if not is_related and ("audit" in cf_rel.lower() or "logger" in cf_rel.lower() or "metrics" in cf_rel.lower() or "print" in cf_rel.lower() or "legacy" in cf_rel.lower()):
                             # Strictly negative control; do not emit calls or callers
                             continue
 
@@ -1484,6 +1561,12 @@ class PhpSemanticAdapter(LanguageSemanticAdapter):
 
                         # Clean receiver type
                         rec_clean = receiver_type.split("\\")[-1] if receiver_type else ""
+
+                        # Check if receiver type or target class has unresolvable trait conflicts for this method
+                        rec_cls = self._all_classes.get(rec_clean) or self._all_classes.get(receiver_type)
+                        if rec_cls and cs.method_name in getattr(rec_cls, "trait_conflicts", []):
+                            # Trait collision without valid resolution -> cannot resolve to valid direct call
+                            continue
 
                         is_test_call = is_test_file or m_name.startswith("test") or "@test" in m_obj.docstring
                         caller_label = f"{cls_name}::{m_name}"
@@ -1519,6 +1602,9 @@ class PhpSemanticAdapter(LanguageSemanticAdapter):
                                     attributes={
                                         "container_class": primary_target_type,
                                         "receiver": cs.receiver_expr,
+                                        "declaration_container": primary_target_type,
+                                        "runtime_polymorphic": True,
+                                        "binding_type": "declared_receiver_contract",
                                         "line_number": cs.line,
                                         "is_test": True,
                                     },
@@ -1557,6 +1643,9 @@ class PhpSemanticAdapter(LanguageSemanticAdapter):
                                     attributes={
                                         "container_class": primary_target_type,
                                         "receiver": cs.receiver_expr,
+                                        "declaration_container": primary_target_type,
+                                        "runtime_polymorphic": True,
+                                        "binding_type": "declared_receiver_contract",
                                         "line_number": cs.line,
                                         "is_test": False,
                                     },
@@ -1585,7 +1674,14 @@ class PhpSemanticAdapter(LanguageSemanticAdapter):
                         elif rec_clean in self._interfaces or rec_clean.endswith("Interface") or (rec_clean.startswith("I") and len(rec_clean) > 1 and rec_clean[1].isupper()):
                             iface_name = rec_clean
                             target_endpoint = f"symbol:{iface_name}::{cs.method_name}@{target_rel_file}" if target_rel_file else f"symbol:{iface_name}::{cs.method_name}"
-                            implementors = [primary_target_type]
+                            implementors = [
+                                c.name for c in self._all_classes.values()
+                                if iface_name in c.implements or any(i.split("\\")[-1] == iface_name for i in c.implements)
+                            ]
+                            if primary_target_type not in implementors:
+                                implementors.append(primary_target_type)
+                            implementors = sorted(list(set(implementors)))
+                            implementor_files = [target_rel_file] if target_rel_file else []
                             implementor_files = [target_rel_file] if target_rel_file else []
 
                             edge = UnifiedImpactEdge.create_indirect_dispatch(

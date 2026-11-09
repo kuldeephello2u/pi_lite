@@ -1,0 +1,11 @@
+{
+    "name": "enterprise/document-management",
+    "description": "Document Management System Blind Generalization Fixture",
+    "type": "project",
+    "autoload": {
+        "psr-4": {
+            "App\\": "src/"
+        }
+    }
+}
+
