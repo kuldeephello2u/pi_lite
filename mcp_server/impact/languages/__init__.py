@@ -6,6 +6,7 @@ from .rust import RustSemanticAdapter
 from .go import GoSemanticAdapter
 from .javascript import JavaScriptSemanticAdapter
 from .typescript import TypeScriptSemanticAdapter
+from .java import JavaSemanticAdapter
 
 __all__ = [
     "LanguageSemanticAdapter",
@@ -14,5 +15,6 @@ __all__ = [
     "GoSemanticAdapter",
     "JavaScriptSemanticAdapter",
     "TypeScriptSemanticAdapter",
+    "JavaSemanticAdapter",
 ]
 

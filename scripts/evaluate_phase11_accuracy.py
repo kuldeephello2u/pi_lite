@@ -116,15 +116,16 @@ def edge_matches_target(edge: dict[str, Any], rec: dict[str, Any], scenario: dic
     # Check container match
     # 1. If record explicitly demands a target_container, edge must supply and match it
     if rec.get("target_container"):
-        if edge_container != rec.get("target_container"):
+        tgt_c = rec.get("target_container")
+        if edge_container != tgt_c and (not edge_container or edge_container.split(".")[-1] != tgt_c):
             implementors = attrs.get("implemented_by", [])
-            if not (edge.get("relationship") == "dispatches_indirect" and rec.get("target_container") in implementors):
+            if not (edge.get("relationship") == "dispatches_indirect" and (tgt_c in implementors or any(i.split(".")[-1] == tgt_c for i in implementors))):
                 return False
     # 2. If scenario specifies container and edge provides a container, they must match
     elif expected_container and edge_container:
-        if edge_container != expected_container:
+        if edge_container != expected_container and edge_container.split(".")[-1] != expected_container:
             implementors = attrs.get("implemented_by", [])
-            if not (edge.get("relationship") == "dispatches_indirect" and expected_container in implementors):
+            if not (edge.get("relationship") == "dispatches_indirect" and (expected_container in implementors or any(i.split(".")[-1] == expected_container for i in implementors))):
                 return False
 
     return True

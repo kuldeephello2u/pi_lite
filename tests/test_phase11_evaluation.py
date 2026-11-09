@@ -100,8 +100,8 @@ async def test_phase11_evaluator_metrics_qualification_dev() -> None:
     assert ledger["total_languages"] == 11
     lang_map = {l["language"]: l for l in ledger["languages"]}
 
-    # Actively resolved languages: Python, Rust (Phase 11C.1), Go (Phase 11C.2), JavaScript (Phase 11C.3), TypeScript (Phase 11C.4)
-    for lang in ["python", "rust", "go", "javascript", "typescript"]:
+    # Actively resolved languages: Python, Rust (Phase 11C.1), Go (Phase 11C.2), JavaScript (Phase 11C.3), TypeScript (Phase 11C.4), Java (Phase 11C.5)
+    for lang in ["python", "rust", "go", "javascript", "typescript", "java"]:
         data = lang_map[lang]
         assert data["metrics"]["direct_invocation_recall"] == 1.0
         assert data["metrics"]["direct_caller_precision"] == 1.0
@@ -109,7 +109,7 @@ async def test_phase11_evaluator_metrics_qualification_dev() -> None:
         assert data["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
 
     # Baseline languages without adapters yet
-    for lang in ["java", "cpp"]:
+    for lang in ["cpp", "csharp"]:
         data = lang_map[lang]
         preds = data["prediction_counts"]["total_predictions"]
         assert preds == 0, f"Expected 0 predictions on baseline for {lang}, got {preds}"
@@ -161,6 +161,12 @@ async def test_phase11_evaluator_semantic_holdout_execution() -> None:
     assert ts["metrics"]["direct_caller_precision"] == 1.0
     assert ts["metrics"]["is_negative_rejection_vacuous"] is False
     assert ts["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
+
+    ja = lang_map["java"]
+    assert ja["metrics"]["direct_invocation_recall"] == 1.0
+    assert ja["metrics"]["direct_caller_precision"] == 1.0
+    assert ja["metrics"]["is_negative_rejection_vacuous"] is False
+    assert ja["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
 
 
 @pytest.mark.asyncio
