@@ -130,7 +130,7 @@ async def test_phase11_evaluator_semantic_holdout_execution() -> None:
     manifest_files = [str(mf) for mf in sorted(SEMANTIC_HOLDOUT_DIR.glob("manifest_*.json"))]
     ledger = await run_evaluation(manifest_files, output_path=None, dataset_name="holdout")
 
-    assert ledger["total_languages"] >= 3
+    assert ledger["total_languages"] >= 4
     lang_map = {l["language"]: l for l in ledger["languages"]}
 
     py = lang_map["python"]
@@ -178,7 +178,7 @@ async def test_phase11_evaluator_blind_generalization_execution() -> None:
     manifest_files = [str(mf) for mf in sorted(blind_manifest_dir.glob("manifest_*.json"))]
     ledger = await run_evaluation(manifest_files, output_path=None, dataset_name="blind")
 
-    assert ledger["total_languages"] >= 3
+    assert ledger["total_languages"] >= 4
     lang_map = {l["language"]: l for l in ledger["languages"]}
 
     go = lang_map["go"]
@@ -195,6 +195,11 @@ async def test_phase11_evaluator_blind_generalization_execution() -> None:
     assert ts["metrics"]["direct_invocation_recall"] == 1.0
     assert ts["metrics"]["direct_caller_precision"] == 1.0
     assert ts["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
+
+    ja = lang_map["java"]
+    assert ja["metrics"]["direct_invocation_recall"] == 1.0
+    assert ja["metrics"]["direct_caller_precision"] == 1.0
+    assert ja["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
 
 
 def test_fixture_toolchain_validations() -> None:
