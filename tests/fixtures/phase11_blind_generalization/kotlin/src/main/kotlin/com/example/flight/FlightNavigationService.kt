@@ -4,7 +4,7 @@ class FlightNavigationService(val callsign: String = "NAV-01") : INavigationRece
     /**
      * Primary target method for FlightNavigationService.
      */
-    fun calculateTrajectory(waypointId: String): String {
+    override fun calculateTrajectory(waypointId: String): String {
         return "TRAJECTORY:$callsign:$waypointId:CALCULATED"
     }
 }

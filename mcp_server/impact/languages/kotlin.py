@@ -334,6 +334,7 @@ class KotlinClass:
     extends_class: str = ""
     implements_interfaces: List[str] = field(default_factory=list)
     methods: Dict[str, KotlinFunction] = field(default_factory=dict)
+    all_methods: List[KotlinFunction] = field(default_factory=list)
     properties: Dict[str, KotlinProperty] = field(default_factory=dict)
     primary_constructor_params: List[KotlinParam] = field(default_factory=list)
     is_interface: bool = False
@@ -372,6 +373,7 @@ class KotlinCallSite:
     is_scope_function: bool = False  # .let {}, .apply {}, .run {}
     in_lambda_body: bool = False
     lambda_receiver_expr: str = ""
+    arg_count: Optional[int] = None
 
 
 # ---------------------------------------------------------------------------
@@ -661,6 +663,8 @@ class KotlinASTParser:
                     # Expose companion members on class scope as well
                     for mname, mobj in nested.methods.items():
                         cls_obj.methods[mname] = mobj
+                    for mobj in nested.all_methods:
+                        cls_obj.all_methods.append(mobj)
                     for pname, pobj in nested.properties.items():
                         cls_obj.properties[pname] = pobj
                 docstring_buf = ""
@@ -674,6 +678,7 @@ class KotlinASTParser:
                 fn = self._parse_function(docstring_buf, current_annotations)
                 if fn:
                     cls_obj.methods[fn.name] = fn
+                    cls_obj.all_methods.append(fn)
                 docstring_buf = ""
                 current_annotations = []
                 continue
@@ -1047,6 +1052,28 @@ class KotlinCallSiteAnalyzer:
 
                     receiver_expr = "".join(rec_tokens).strip()
 
+                    # Forward scan to determine argument count
+                    arg_idx = i + 3
+                    paren_depth = 1
+                    comma_count = 0
+                    has_tokens = False
+                    while arg_idx < m and paren_depth > 0:
+                        t_arg = tokens[arg_idx]
+                        if t_arg.kind == "SYM" and t_arg.val == "(":
+                            paren_depth += 1
+                        elif t_arg.kind == "SYM" and t_arg.val == ")":
+                            paren_depth -= 1
+                            if paren_depth == 0:
+                                break
+                        elif paren_depth == 1:
+                            if t_arg.kind == "SYM" and t_arg.val == ",":
+                                comma_count += 1
+                            elif t_arg.kind not in ("WS", "COMMENT"):
+                                has_tokens = True
+                        arg_idx += 1
+
+                    call_arg_count = ((comma_count + 1) if has_tokens else 0) if paren_depth == 0 else None
+
                     callsites.append(
                         KotlinCallSite(
                             caller_method=self.func.name,
@@ -1054,6 +1081,7 @@ class KotlinCallSiteAnalyzer:
                             method_name=method_name,
                             line=tok.line,
                             is_safe_call=(op_val == "?."),
+                            arg_count=call_arg_count,
                         )
                     )
 
@@ -1081,17 +1109,28 @@ class KotlinSemanticAdapter(LanguageSemanticAdapter):
     def file_extensions(self) -> tuple[str, ...]:
         return (".kt", ".kts")
 
+    @staticmethod
+    def _is_applicable(fn: KotlinFunction, arg_count: Optional[int]) -> bool:
+        """Check if a function signature is applicable to the call site argument count."""
+        if arg_count is None:
+            return True
+        # Parameters without default values are mandatory
+        required = sum(1 for p in fn.params if not p.default_val)
+        total = len(fn.params)
+        return required <= arg_count <= total
+
     def resolve_method(
         self,
         receiver_type: str,
         method_name: str,
+        arg_count: Optional[int] = None,
     ) -> Tuple[Optional[str], str]:
         """Resolve method to its declaring container in Kotlin AST.
 
         Follows Kotlin static lookup order:
-        1. Class member methods (member takes strict precedence over extensions)
-        2. Superclass hierarchy methods
-        3. Extension functions targeting receiver_type (exact or single applicable in scope)
+        1. Applicable class member methods (member takes strict precedence over extensions ONLY when applicable)
+        2. Applicable superclass hierarchy methods
+        3. Applicable extension functions targeting receiver_type (exact or single applicable in scope)
         4. Fails closed on ambiguous extension collisions
 
         Returns:
@@ -1106,7 +1145,17 @@ class KotlinSemanticAdapter(LanguageSemanticAdapter):
             curr = rec_clean
             while curr and curr in self._all_classes:
                 cls_obj = self._all_classes[curr]
-                if method_name in cls_obj.methods:
+                # Check all methods on cls_obj
+                candidate_members = [
+                    m for m in cls_obj.all_methods if m.name == method_name
+                ]
+                if not candidate_members and method_name in cls_obj.methods:
+                    candidate_members = [cls_obj.methods[method_name]]
+
+                applicable_members = [
+                    m for m in candidate_members if self._is_applicable(m, arg_count)
+                ]
+                if applicable_members:
                     if curr == rec_clean:
                         return curr, "class_member"
                     else:
@@ -1114,10 +1163,12 @@ class KotlinSemanticAdapter(LanguageSemanticAdapter):
                 curr = cls_obj.extends_class
 
         # 2. Extension function lookup on receiver_type
-        # In Kotlin, member ALWAYS beats extension; only check extensions if not in members
+        # If no member is applicable, check applicable extensions
         matching_extensions = [
             ext for ext in self._extension_registry
-            if ext.receiver_type == rec_clean and ext.name == method_name
+            if ext.receiver_type == rec_clean
+            and ext.name == method_name
+            and self._is_applicable(ext, arg_count)
         ]
 
         if len(matching_extensions) == 1:
@@ -1459,7 +1510,7 @@ class KotlinSemanticAdapter(LanguageSemanticAdapter):
                             continue
                         seen_callsites.add(callsite_key)
 
-                        resolved_container, resolution_type = self.resolve_method(rec_clean, cs.method_name)
+                        resolved_container, resolution_type = self.resolve_method(rec_clean, cs.method_name, cs.arg_count)
 
                         if resolution_type == "ambiguous_extension":
                             continue
