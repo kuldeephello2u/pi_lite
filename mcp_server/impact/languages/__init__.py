@@ -7,6 +7,7 @@ from .go import GoSemanticAdapter
 from .javascript import JavaScriptSemanticAdapter
 from .typescript import TypeScriptSemanticAdapter
 from .java import JavaSemanticAdapter
+from .php import PhpSemanticAdapter
 
 __all__ = [
     "LanguageSemanticAdapter",
@@ -16,5 +17,6 @@ __all__ = [
     "JavaScriptSemanticAdapter",
     "TypeScriptSemanticAdapter",
     "JavaSemanticAdapter",
+    "PhpSemanticAdapter",
 ]
 

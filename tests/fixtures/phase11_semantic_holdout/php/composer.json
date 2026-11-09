@@ -1,0 +1,14 @@
+{
+  "name": "example/phase11-semantic-holdout-php",
+  "description": "PHP independent semantic holdout fixture for change impact analysis",
+  "type": "project",
+  "autoload": {
+    "psr-4": {
+      "App\\": "src/"
+    }
+  },
+  "require": {
+    "php": ">=8.1"
+  }
+}
+
