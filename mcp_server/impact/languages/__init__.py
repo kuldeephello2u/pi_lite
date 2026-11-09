@@ -9,6 +9,7 @@ from .typescript import TypeScriptSemanticAdapter
 from .java import JavaSemanticAdapter
 from .php import PhpSemanticAdapter
 from .dart import DartSemanticAdapter
+from .kotlin import KotlinSemanticAdapter
 
 __all__ = [
     "LanguageSemanticAdapter",
@@ -20,5 +21,6 @@ __all__ = [
     "JavaSemanticAdapter",
     "PhpSemanticAdapter",
     "DartSemanticAdapter",
+    "KotlinSemanticAdapter",
 ]
 
