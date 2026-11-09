@@ -100,8 +100,8 @@ async def test_phase11_evaluator_metrics_qualification_dev() -> None:
     assert ledger["total_languages"] == 11
     lang_map = {l["language"]: l for l in ledger["languages"]}
 
-    # Actively resolved languages: Python, Rust (Phase 11C.1), Go (Phase 11C.2), JavaScript (Phase 11C.3), TypeScript (Phase 11C.4), Java (Phase 11C.5)
-    for lang in ["python", "rust", "go", "javascript", "typescript", "java"]:
+    # Actively resolved languages: Python, Rust (Phase 11C.1), Go (Phase 11C.2), JavaScript (Phase 11C.3), TypeScript (Phase 11C.4), Java (Phase 11C.5), C# (Phase 11C.9)
+    for lang in ["python", "rust", "go", "javascript", "typescript", "java", "csharp"]:
         data = lang_map[lang]
         assert data["metrics"]["direct_invocation_recall"] == 1.0
         assert data["metrics"]["direct_caller_precision"] == 1.0
@@ -109,7 +109,7 @@ async def test_phase11_evaluator_metrics_qualification_dev() -> None:
         assert data["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
 
     # Baseline languages without adapters yet
-    for lang in ["cpp", "csharp"]:
+    for lang in ["cpp"]:
         data = lang_map[lang]
         preds = data["prediction_counts"]["total_predictions"]
         assert preds == 0, f"Expected 0 predictions on baseline for {lang}, got {preds}"
@@ -168,6 +168,12 @@ async def test_phase11_evaluator_semantic_holdout_execution() -> None:
     assert ja["metrics"]["is_negative_rejection_vacuous"] is False
     assert ja["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
 
+    csharp = lang_map["csharp"]
+    assert csharp["metrics"]["direct_invocation_recall"] == 1.0
+    assert csharp["metrics"]["direct_caller_precision"] == 1.0
+    assert csharp["metrics"]["is_negative_rejection_vacuous"] is False
+    assert csharp["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
+
 
 @pytest.mark.asyncio
 async def test_phase11_evaluator_blind_generalization_execution() -> None:
@@ -211,6 +217,11 @@ async def test_phase11_evaluator_blind_generalization_execution() -> None:
     assert dart["metrics"]["direct_caller_precision"] == 1.0
     assert dart["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
 
+    csharp = lang_map["csharp"]
+    assert csharp["metrics"]["direct_invocation_recall"] == 1.0
+    assert csharp["metrics"]["direct_caller_precision"] == 1.0
+    assert csharp["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
+
 
 def test_fixture_toolchain_validations() -> None:
     """Verify that fixture validation script executes and no available toolchains fail."""
@@ -230,4 +241,5 @@ def test_fixture_toolchain_validations() -> None:
     assert "typescript" in passed_langs
     assert "java" in passed_langs
     assert "dart_flutter" in passed_langs
+    assert "csharp" in passed_langs
     assert "cpp" in passed_langs

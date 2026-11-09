@@ -154,6 +154,12 @@ pi_lite_core
 *.tgz
 *.rar
 
+# .NET / C#
+bin/
+**/bin/
+obj/
+**/obj/
+
 # VS Code Extension & Node.js
 node_modules/
 **/node_modules/
