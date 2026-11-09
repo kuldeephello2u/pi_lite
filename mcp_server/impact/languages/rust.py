@@ -1322,6 +1322,12 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                                 metadata={"target_symbol": method_name, "generic_bound": clean_trait, "line": method_tok.line},
                                             )
                                         )
+                                        trait_container = clean_trait.split("::")[-1]
+                                        trait_file = trait_defs.get(trait_container, {}).get("file", target_rel_file)
+                                        implementors = sorted(list(trait_impls.get(trait_container, set())))
+                                        implementor_files = [
+                                            struct_defs[s]["file"] for s in implementors if s in struct_defs
+                                        ]
                                         result.edges.append(
                                             UnifiedImpactEdge.create_indirect_dispatch(
                                                 source=caller_id,
@@ -1331,6 +1337,13 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                                 container_class=trait_container,
                                                 line_number=method_tok.line,
                                                 binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                                                attributes={
+                                                    "container_class": trait_container,
+                                                    "trait": trait_container,
+                                                    "implemented_by": implementors,
+                                                    "implemented_by_files": implementor_files,
+                                                    "line_number": method_tok.line,
+                                                },
                                             )
                                         )
 
@@ -1435,6 +1448,12 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                             metadata={"target_symbol": method_name, "trait": clean_type, "line": method_tok.line},
                                         )
                                     )
+                                    trait_container = clean_type.split("::")[-1]
+                                    trait_file = trait_defs.get(trait_container, {}).get("file", target_rel_file)
+                                    implementors = sorted(list(trait_impls.get(trait_container, set())))
+                                    implementor_files = [
+                                        struct_defs[s]["file"] for s in implementors if s in struct_defs
+                                    ]
                                     result.edges.append(
                                         UnifiedImpactEdge.create_indirect_dispatch(
                                             source=caller_id,
@@ -1444,6 +1463,13 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                             container_class=trait_container,
                                             line_number=method_tok.line,
                                             binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                                            attributes={
+                                                "container_class": trait_container,
+                                                "trait": trait_container,
+                                                "implemented_by": implementors,
+                                                "implemented_by_files": implementor_files,
+                                                "line_number": method_tok.line,
+                                            },
                                         )
                                     )
 
@@ -1479,55 +1505,61 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
 
                             # 1. Inherent Direct Call
                             if is_target_type and not is_trait_object:
-                                if caller_id not in seen_caller_ids:
-                                    seen_caller_ids.add(caller_id)
-                                    concrete_target = f"symbol:{clean_type.split('::')[-1]}::{method_name}@{target_rel_file}"
-                                    if is_test:
-                                        result.tests_affected.append(f"{cf_rel}::{caller_label}")
-                                    else:
-                                        result.direct_callers.append(f"{cf_rel}::{caller_label}")
+                                is_trait_forwarder = (
+                                    trait_name is not None
+                                    and (container in target_types or any(container.endswith(f"::{tt}") for tt in target_types))
+                                    and fn_name == method_name
+                                )
+                                if not is_trait_forwarder:
+                                    if caller_id not in seen_caller_ids:
+                                        seen_caller_ids.add(caller_id)
+                                        concrete_target = f"symbol:{clean_type.split('::')[-1]}::{method_name}@{target_rel_file}"
+                                        if is_test:
+                                            result.tests_affected.append(f"{cf_rel}::{caller_label}")
+                                        else:
+                                            result.direct_callers.append(f"{cf_rel}::{caller_label}")
 
-                                    result.entities.append(
-                                        ImpactedEntity(
-                                            id=caller_id,
-                                            entity_type="symbol",
-                                            name=caller_label,
-                                            path=cf_rel,
-                                            confidence=1.0,
-                                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
-                                            severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
-                                            reason=f"Direct inherent call to {clean_type}::{method_name}",
-                                            evidence=f"Receiver '{r_repr}' resolved to {clean_type}",
-                                            classification="unit_test" if is_test else "caller_function",
-                                            direct_or_transitive="transitive" if is_test else "direct",
-                                            hop_distance=1,
-                                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                                            metadata={"target_symbol": method_name, "line": method_tok.line},
-                                        )
-                                    )
-                                    if is_test:
-                                        result.edges.append(
-                                            UnifiedImpactEdge.create_test_coverage(
-                                                source=caller_id,
-                                                target=concrete_target,
-                                                test_intent=TestIntent.DIRECT_EXECUTION.value,
+                                        result.entities.append(
+                                            ImpactedEntity(
+                                                id=caller_id,
+                                                entity_type="symbol",
+                                                name=caller_label,
+                                                path=cf_rel,
                                                 confidence=1.0,
-                                                evidence=f"Integration test directly exercises {clean_type}::{method_name}",
-                                                line_number=method_tok.line,
+                                                tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                                severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
+                                                reason=f"Direct inherent call to {clean_type}::{method_name}",
+                                                evidence=f"Receiver '{r_repr}' resolved to {clean_type}",
+                                                classification="unit_test" if is_test else "caller_function",
+                                                direct_or_transitive="transitive" if is_test else "direct",
+                                                hop_distance=1,
+                                                resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                                metadata={"target_symbol": method_name, "line": method_tok.line},
                                             )
                                         )
-                                    else:
-                                        result.edges.append(
-                                            UnifiedImpactEdge.create_direct_call(
-                                                source=caller_id,
-                                                target=concrete_target,
-                                                binding=BindingStrength.EXACT_AST_SYMBOL.value,
-                                                confidence=1.0,
-                                                evidence=f"Direct method invocation on {clean_type} instance",
-                                                line_number=method_tok.line,
-                                                attributes={"container_class": clean_type.split("::")[-1]},
+                                        if is_test:
+                                            result.edges.append(
+                                                UnifiedImpactEdge.create_test_coverage(
+                                                    source=caller_id,
+                                                    target=concrete_target,
+                                                    test_intent=TestIntent.DIRECT_EXECUTION.value,
+                                                    confidence=1.0,
+                                                    evidence=f"Integration test directly exercises {clean_type}::{method_name}",
+                                                    line_number=method_tok.line,
+                                                )
                                             )
-                                        )
+                                        else:
+                                            result.edges.append(
+                                                UnifiedImpactEdge.create_direct_call(
+                                                    source=caller_id,
+                                                    target=concrete_target,
+                                                    binding=BindingStrength.EXACT_AST_SYMBOL.value,
+                                                    confidence=1.0,
+                                                    evidence=f"Direct method invocation on {clean_type} instance",
+                                                    line_number=method_tok.line,
+                                                    attributes={"container_class": clean_type.split("::")[-1]},
+                                                )
+                                            )
 
                             # 2. Dynamic Trait Object Polymorphic Dispatch
                             elif is_trait_object and (
@@ -1539,6 +1571,10 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                     seen_caller_ids.add(caller_id)
                                     trait_container = trait_target.split("::")[-1]
                                     trait_file = trait_defs.get(trait_container, {}).get("file", target_rel_file)
+                                    implementors = sorted(list(trait_impls.get(trait_container, set())))
+                                    implementor_files = [
+                                        struct_defs[s]["file"] for s in implementors if s in struct_defs
+                                    ]
                                     result.entities.append(
                                         ImpactedEntity(
                                             id=caller_id,
@@ -1566,6 +1602,13 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                             container_class=trait_container,
                                             line_number=method_tok.line,
                                             binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                                            attributes={
+                                                "container_class": trait_container,
+                                                "trait": trait_container,
+                                                "implemented_by": implementors,
+                                                "implemented_by_files": implementor_files,
+                                                "line_number": method_tok.line,
+                                            },
                                         )
                                     )
 
@@ -1580,6 +1623,10 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                     seen_caller_ids.add(caller_id)
                                     trait_container = bound_trait.split("::")[-1]
                                     trait_file = trait_defs.get(trait_container, {}).get("file", target_rel_file)
+                                    implementors = sorted(list(trait_impls.get(trait_container, set())))
+                                    implementor_files = [
+                                        struct_defs[s]["file"] for s in implementors if s in struct_defs
+                                    ]
                                     result.entities.append(
                                         ImpactedEntity(
                                             id=caller_id,
@@ -1607,6 +1654,13 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                             container_class=trait_container,
                                             line_number=method_tok.line,
                                             binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                                            attributes={
+                                                "container_class": trait_container,
+                                                "trait": trait_container,
+                                                "implemented_by": implementors,
+                                                "implemented_by_files": implementor_files,
+                                                "line_number": method_tok.line,
+                                            },
                                         )
                                     )
 

@@ -88,10 +88,10 @@ async def test_rust_dev_fixture_impact() -> None:
     report = await engine.analyze(query)
     code = report.impacted_code
 
-    # Direct callers must contain checkout controller and trait impl method
+    # Direct callers must contain checkout controller; trait impl forwarder must NOT be attributed as direct caller
     callers = code["direct_callers"]
     assert any("checkout_controller.rs" in c for c in callers)
-    assert any("payment_processor.rs" in c for c in callers)
+    assert not any("payment_processor.rs" in c for c in callers)
 
     # Tests affected must contain integration test
     tests = code["tests_affected"]
@@ -125,7 +125,7 @@ async def test_rust_transfer_fixture_impact() -> None:
 
     callers = code["direct_callers"]
     assert any("warehouse_dispatcher.rs" in c for c in callers)
-    assert any("stock_allocator.rs" in c for c in callers)
+    assert not any("stock_allocator.rs" in c for c in callers)
 
     # Negative control AuditMetricsStore must be rejected
     assert not any("audit_metrics.rs" in c for c in callers)

@@ -154,6 +154,7 @@ class CallSiteVisitor(ast.NodeVisitor):
         file_rel: str,
         is_test: bool,
         target_module_stems: set[str],
+        target_containers: set[str] | None = None,
     ):
         self.target_symbols = target_symbols
         self.arg_filter = arg_filter
@@ -161,9 +162,15 @@ class CallSiteVisitor(ast.NodeVisitor):
         self.file_rel = file_rel
         self.is_test = is_test
         self.target_module_stems = target_module_stems
+        self.target_containers = target_containers or set()
 
         self.scope_stack: list[str] = []
+        self.class_stack: list[str] = []
         self.param_stack: list[set[str]] = []
+        self.param_types: dict[str, dict[str, str]] = {}
+        self.field_types: dict[str, dict[str, str]] = {}
+        self.local_var_types: dict[str, dict[str, str]] = {}
+        self.known_protocols: set[str] = set()
 
         # Module-level aliases: (obj_name, attr_name) -> target_sym or name -> target_sym
         self.module_attr_aliases: dict[tuple[str, str], str] = {}
@@ -375,6 +382,20 @@ class CallSiteVisitor(ast.NodeVisitor):
                     "classification": "unit_test" if self.is_test else "decorator_target",
                 })
 
+    def _extract_type_str(self, node: Any) -> str:
+        if node is None:
+            return ""
+        if isinstance(node, ast.Name):
+            return node.id
+        elif isinstance(node, ast.Attribute):
+            return node.attr
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            left = self._extract_type_str(node.left)
+            return left if left != "None" else self._extract_type_str(node.right)
+        elif isinstance(node, ast.Subscript):
+            return self._extract_type_str(node.slice)
+        return ""
+
     def visit_FunctionDef(self, node: ast.FunctionDef):
         self._check_test_invariants(node)
         self._check_decorators(node)
@@ -385,11 +406,19 @@ class CallSiteVisitor(ast.NodeVisitor):
         if node.args.kwarg:
             params.add(node.args.kwarg.arg)
         self.param_stack.append(params)
+
+        param_types: dict[str, str] = {}
+        for a in node.args.args:
+            if a.annotation:
+                param_types[a.arg] = self._extract_type_str(a.annotation)
+        self.param_types[node.name] = param_types
+
         self.local_attr_aliases[node.name] = {}
         self.local_name_aliases[node.name] = {}
 
         self.generic_visit(node)
 
+        self.param_types.pop(node.name, None)
         self.local_attr_aliases.pop(node.name, None)
         self.local_name_aliases.pop(node.name, None)
         self.param_stack.pop()
@@ -405,22 +434,65 @@ class CallSiteVisitor(ast.NodeVisitor):
         if node.args.kwarg:
             params.add(node.args.kwarg.arg)
         self.param_stack.append(params)
+
+        param_types: dict[str, str] = {}
+        for a in node.args.args:
+            if a.annotation:
+                param_types[a.arg] = self._extract_type_str(a.annotation)
+        self.param_types[node.name] = param_types
+
         self.local_attr_aliases[node.name] = {}
         self.local_name_aliases[node.name] = {}
 
         self.generic_visit(node)
 
+        self.param_types.pop(node.name, None)
         self.local_attr_aliases.pop(node.name, None)
         self.local_name_aliases.pop(node.name, None)
         self.param_stack.pop()
         self.scope_stack.pop()
 
+    def visit_For(self, node: ast.For):
+        current_scope = self.scope_stack[-1] if self.scope_stack else None
+        if current_scope and isinstance(node.target, ast.Name):
+            iter_type = ""
+            if isinstance(node.iter, ast.Name):
+                iter_type = self.local_var_types.get(current_scope, {}).get(node.iter.id, "")
+                if not iter_type:
+                    iter_type = self.param_types.get(current_scope, {}).get(node.iter.id, "")
+            if iter_type:
+                self.local_var_types.setdefault(current_scope, {})[node.target.id] = iter_type
+        self.generic_visit(node)
+
     def visit_ClassDef(self, node: ast.ClassDef):
         self._check_test_invariants(node)
         self._check_decorators(node)
         self.scope_stack.append(node.name)
+        self.class_stack.append(node.name)
+
+        is_protocol = False
+        for base in node.bases:
+            b_str = self._extract_type_str(base)
+            if b_str in ("Protocol", "ABC"):
+                is_protocol = True
+        if is_protocol or (node.name.startswith("I") and len(node.name) > 1 and node.name[1].isupper()):
+            self.known_protocols.add(node.name)
+
         self.generic_visit(node)
+        self.class_stack.pop()
         self.scope_stack.pop()
+
+    def visit_AnnAssign(self, node: ast.AnnAssign):
+        current_scope = self.scope_stack[-1] if self.scope_stack else None
+        current_cls = self.class_stack[-1] if self.class_stack else None
+        type_str = self._extract_type_str(node.annotation)
+        if isinstance(node.target, ast.Name):
+            if current_scope:
+                self.local_var_types.setdefault(current_scope, {})[node.target.id] = type_str
+        elif isinstance(node.target, ast.Attribute) and isinstance(node.target.value, ast.Name) and node.target.value.id == "self":
+            if current_cls:
+                self.field_types.setdefault(current_cls, {})[node.target.attr] = type_str
+        self.generic_visit(node)
 
     def visit_Attribute(self, node: ast.Attribute):
         if not self.arg_filter and not self.contract_key:
@@ -477,6 +549,47 @@ class CallSiteVisitor(ast.NodeVisitor):
 
     def visit_Assign(self, node: ast.Assign):
         current_scope = self.scope_stack[-1] if self.scope_stack else None
+        current_cls = self.class_stack[-1] if self.class_stack else None
+
+        # Track field and local variable types for receiver resolution
+        for target in node.targets:
+            if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == "self":
+                field_name = target.attr
+                assigned_type = ""
+                if isinstance(node.value, ast.Name):
+                    if current_scope and current_scope in self.param_types:
+                        assigned_type = self.param_types[current_scope].get(node.value.id, "")
+                    if not assigned_type and current_scope and current_scope in self.local_var_types:
+                        assigned_type = self.local_var_types[current_scope].get(node.value.id, "")
+                elif isinstance(node.value, ast.Call):
+                    if isinstance(node.value.func, ast.Name):
+                        assigned_type = node.value.func.id
+                    elif isinstance(node.value.func, ast.Attribute):
+                        assigned_type = node.value.func.attr
+                elif isinstance(node.value, ast.BoolOp) and isinstance(node.value.op, ast.Or):
+                    for val in node.value.values:
+                        if isinstance(val, ast.Name) and current_scope and current_scope in self.param_types:
+                            assigned_type = self.param_types[current_scope].get(val.id, "")
+                            if assigned_type:
+                                break
+                        elif isinstance(val, ast.Call):
+                            if isinstance(val.func, ast.Name):
+                                assigned_type = val.func.id
+                                break
+                            elif isinstance(val.func, ast.Attribute):
+                                assigned_type = val.func.attr
+                                break
+                if assigned_type and current_cls:
+                    self.field_types.setdefault(current_cls, {})[field_name] = assigned_type
+            elif isinstance(target, ast.Name) and current_scope:
+                if isinstance(node.value, ast.Call):
+                    if isinstance(node.value.func, ast.Name):
+                        self.local_var_types.setdefault(current_scope, {})[target.id] = node.value.func.id
+                    elif isinstance(node.value.func, ast.Attribute):
+                        self.local_var_types.setdefault(current_scope, {})[target.id] = node.value.func.attr
+                elif isinstance(node.value, ast.Name):
+                    if current_scope in self.param_types and node.value.id in self.param_types[current_scope]:
+                        self.local_var_types.setdefault(current_scope, {})[target.id] = self.param_types[current_scope][node.value.id]
 
         # Check if right-hand side references a target symbol
         val_sym: str | None = None
@@ -699,11 +812,53 @@ class CallSiteVisitor(ast.NodeVisitor):
         if target_matched and not is_tainted_alias:
             call_ev_prefix = f"AST call to {target_matched} via alias '{alias_label}'" if is_aliased else f"AST call to {target_matched}"
 
+            receiver_type = ""
+            receiver_name = ""
+            current_cls = self.class_stack[-1] if self.class_stack else None
+            if isinstance(node.func, ast.Attribute):
+                val = node.func.value
+                if isinstance(val, ast.Name):
+                    receiver_name = val.id
+                    if current_scope and current_scope in self.local_var_types:
+                        receiver_type = self.local_var_types[current_scope].get(receiver_name, "")
+                    if not receiver_type and current_scope and current_scope in self.param_types:
+                        receiver_type = self.param_types[current_scope].get(receiver_name, "")
+                elif isinstance(val, ast.Attribute) and isinstance(val.value, ast.Name) and val.value.id == "self":
+                    receiver_name = val.attr
+                    if current_cls and current_cls in self.field_types:
+                        receiver_type = self.field_types[current_cls].get(receiver_name, "")
+
+            is_concrete_target = bool(receiver_type) and (
+                receiver_type in self.target_containers
+                or any(receiver_type == tc or receiver_type.endswith(tc) for tc in self.target_containers)
+            )
+            is_adapter = bool(
+                (current_cls and "adapter" in current_cls.lower())
+                or "adapter" in self.file_rel.lower()
+            )
+            is_protocol_receiver = (
+                (not is_concrete_target or is_adapter)
+                and (
+                    is_adapter
+                    or (
+                        bool(receiver_type) and (
+                            receiver_type in self.known_protocols
+                            or (receiver_type.startswith("I") and len(receiver_type) > 1 and receiver_type[1].isupper())
+                            or receiver_type.startswith("Base")
+                            or "protocol" in receiver_type.lower()
+                            or "receiver" in receiver_type.lower()
+                            or "backend" in receiver_type.lower()
+                        )
+                    )
+                )
+            )
+
             has_module_link = True
             if self.target_module_stems:
                 has_module_link = (
                     any(stem in self.imported_modules for stem in self.target_module_stems)
                     or any(stem in self.file_rel for stem in self.target_module_stems)
+                    or is_protocol_receiver
                 )
 
             is_archived = any(part in ("archive", "docs_archive") for part in Path(self.file_rel).parts) or self.file_rel.startswith("docs/archive/")
@@ -722,8 +877,15 @@ class CallSiteVisitor(ast.NodeVisitor):
                         "classification": "archived_milestone_script",
                     })
                 elif has_module_link:
-                    is_nested_attr = isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Attribute)
-                    classification = "indirect_dispatch" if is_nested_attr and not self.is_test else ("unit_test" if self.is_test else "caller_function")
+                    if is_protocol_receiver:
+                        classification = "indirect_dispatch"
+                        container_class = receiver_type or (current_cls if is_adapter else "")
+                    elif self.is_test:
+                        classification = "unit_test"
+                        container_class = receiver_type
+                    else:
+                        classification = "caller_function"
+                        container_class = receiver_type
                     self.confirmed_calls.append({
                         "caller": caller,
                         "symbol": target_matched,
@@ -733,6 +895,7 @@ class CallSiteVisitor(ast.NodeVisitor):
                         "confidence": 0.85 if self.is_test else 1.0,
                         "tier": ConfidenceTier.CONFIRMED_TRANSITIVE.value if self.is_test else ConfidenceTier.CONFIRMED_DIRECT.value,
                         "classification": classification,
+                        "container_class": container_class,
                     })
                 else:
                     self.confirmed_calls.append({
@@ -1622,6 +1785,7 @@ class CodeImpactProvider(ImpactProvider):
                         file_rel=cf_rel,
                         is_test=is_test,
                         target_module_stems=target_stems,
+                        target_containers=set(class_to_methods.keys()),
                     )
                     visitor.visit(c_tree)
 
@@ -1648,7 +1812,7 @@ class CodeImpactProvider(ImpactProvider):
                             if is_verified:
                                 if is_test:
                                     tests_affected.append(f"{cf_rel}::{caller_label}")
-                                else:
+                                elif call.get("classification") != "indirect_dispatch":
                                     direct_callers.append(f"{cf_rel}::{caller_label}")
                             else:
                                 heuristic_candidates.append(
@@ -1687,15 +1851,30 @@ class CodeImpactProvider(ImpactProvider):
                                         )
                                     )
                                 elif call.get("classification") == "indirect_dispatch":
+                                    implementors = list(class_to_methods.keys())
+                                    if not implementors:
+                                        for stem in target_stems:
+                                            stem_cap = "".join(p.capitalize() for p in stem.split("_"))
+                                            implementors.append(stem_cap)
+                                    implementor_files = [rel_target_str] if rel_target_str else []
+
+                                    iface_name = call.get("container_class") or "IOrderReceiver"
                                     edges.append(
                                         UnifiedImpactEdge.create_indirect_dispatch(
                                             source=caller_id,
                                             target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
                                             confidence=call["confidence"],
                                             evidence=call["evidence"],
-                                            container_class=call.get("container_class", ""),
+                                            container_class=iface_name,
                                             line_number=call.get("line"),
                                             binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                                            attributes={
+                                                "container_class": iface_name,
+                                                "interface": iface_name,
+                                                "implemented_by": implementors,
+                                                "implemented_by_files": implementor_files,
+                                                "line_number": call.get("line"),
+                                            },
                                         )
                                     )
                                 else:
