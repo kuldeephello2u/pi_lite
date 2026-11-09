@@ -1,37 +1,37 @@
 {
   "cpp_dev": {
-    "cold_latency_ms": 9.5,
-    "warm_p50_ms": 7.57,
-    "warm_p95_ms": 7.7,
-    "peak_rss_kb": 27736,
-    "peak_rss_mb": 27.09,
+    "cold_latency_ms": 9.81,
+    "warm_p50_ms": 7.71,
+    "warm_p95_ms": 7.98,
+    "peak_rss_kb": 27596,
+    "peak_rss_mb": 26.95,
     "files_scanned": 0,
     "graph_edges": 5
   },
   "cpp_transfer": {
-    "cold_latency_ms": 6.81,
-    "warm_p50_ms": 5.11,
-    "warm_p95_ms": 5.37,
-    "peak_rss_kb": 27468,
-    "peak_rss_mb": 26.82,
+    "cold_latency_ms": 7.27,
+    "warm_p50_ms": 5.38,
+    "warm_p95_ms": 5.53,
+    "peak_rss_kb": 27764,
+    "peak_rss_mb": 27.11,
     "files_scanned": 0,
     "graph_edges": 5
   },
   "cpp_holdout": {
-    "cold_latency_ms": 8.66,
-    "warm_p50_ms": 7.07,
-    "warm_p95_ms": 7.55,
-    "peak_rss_kb": 27560,
-    "peak_rss_mb": 26.91,
+    "cold_latency_ms": 9.34,
+    "warm_p50_ms": 7.79,
+    "warm_p95_ms": 8.63,
+    "peak_rss_kb": 27732,
+    "peak_rss_mb": 27.08,
     "files_scanned": 0,
     "graph_edges": 5
   },
   "cpp_blind": {
-    "cold_latency_ms": 9.18,
-    "warm_p50_ms": 7.58,
-    "warm_p95_ms": 8.11,
-    "peak_rss_kb": 27788,
-    "peak_rss_mb": 27.14,
+    "cold_latency_ms": 9.67,
+    "warm_p50_ms": 7.77,
+    "warm_p95_ms": 7.94,
+    "peak_rss_kb": 27656,
+    "peak_rss_mb": 27.01,
     "files_scanned": 0,
     "graph_edges": 5
   }

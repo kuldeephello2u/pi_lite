@@ -13,6 +13,7 @@ Covers:
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -35,6 +36,7 @@ from mcp_server.impact.languages.cpp import (
     CppCallSiteAnalyzer,
     CppCompilationDatabase,
     CppSemanticAdapter,
+    ClangASTResolver,
 )
 
 PI_LITE_ROOT = Path(__file__).resolve().parent.parent
@@ -458,4 +460,322 @@ def test_cpp_type_aware_overload_resolution():
 
     res_str, _ = adapter.resolve_method("MathService", "compute", 1, ["std::string"])
     assert res_str == "MathService"
+
+
+def test_cpp_clang_ast_resolver_overload_resolution():
+    """Check A: Clang AST compiler oracle verifies overload resolution."""
+    resolver = ClangASTResolver()
+    if not resolver.is_available():
+        pytest.skip("clang++ not available in environment")
+
+    code = """
+    namespace finance {
+        void process(int amount) {}
+        void process(double amount) {}
+    }
+
+    int main() {
+        finance::process(42);
+        finance::process(3.14);
+        return 0;
+    }
+    """
+    calls = resolver.resolve_calls(code)
+    process_calls = [c for c in calls if c.callee_name == "process"]
+    assert len(process_calls) == 2
+    assert process_calls[0].callee_signature == "void (int)"
+    assert process_calls[1].callee_signature == "void (double)"
+    assert not any(c.is_ambiguous for c in process_calls)
+
+
+def test_cpp_clang_ast_resolver_template_instantiations():
+    """Check A: Clang AST compiler oracle verifies template instantiations."""
+    resolver = ClangASTResolver()
+    if not resolver.is_available():
+        pytest.skip("clang++ not available in environment")
+
+    code = """
+    template <typename T>
+    T add(T a, T b) { return a + b; }
+
+    int main() {
+        int x = add(1, 2);
+        double y = add(1.5, 2.5);
+        return 0;
+    }
+    """
+    calls = resolver.resolve_calls(code)
+    add_calls = [c for c in calls if c.callee_name == "add"]
+    assert len(add_calls) == 2
+    sigs = [c.callee_signature for c in add_calls]
+    assert "int (int, int)" in sigs
+    assert "double (double, double)" in sigs
+
+
+def test_cpp_clang_ast_resolver_inheritance_member_dispatch():
+    """Check A: Clang AST compiler oracle verifies inheritance member call."""
+    resolver = ClangASTResolver()
+    if not resolver.is_available():
+        pytest.skip("clang++ not available in environment")
+
+    code = """
+    class Base {
+    public:
+        virtual void execute() {}
+    };
+
+    int main() {
+        Base b;
+        b.execute();
+        return 0;
+    }
+    """
+    calls = resolver.resolve_calls(code)
+    exec_calls = [c for c in calls if c.callee_name == "execute"]
+    assert len(exec_calls) == 1
+    assert exec_calls[0].callee_signature == "void ()"
+    assert exec_calls[0].receiver_type == "Base"
+
+
+def test_cpp_clang_ast_resolver_ambiguous_invocation_fails_closed():
+    """Check A: Ambiguous overload invocation fails closed in both Clang AST and Pi Lite."""
+    resolver = ClangASTResolver()
+    if not resolver.is_available():
+        pytest.skip("clang++ not available in environment")
+
+    amb_code = """
+    void f(int, double) {}
+    void f(double, int) {}
+
+    int main() {
+        f(1, 1);
+        return 0;
+    }
+    """
+    calls = resolver.resolve_calls(amb_code)
+    assert len(calls) == 1
+    assert calls[0].is_ambiguous is True
+
+    adapter = CppSemanticAdapter()
+    tokens = tokenize_cpp("""
+    class Overloaded {
+    public:
+        void f(int, double) {}
+        void f(double, int) {}
+    };
+    """)
+    tree = CppASTParser(tokens, "overload.hpp").parse_file()
+    adapter._all_classes["Overloaded"] = tree.classes["Overloaded"]
+    res, resolution_type = adapter.resolve_method("Overloaded", "f", 2, ["int", "int"])
+    assert res is None
+    assert resolution_type == "ambiguous_overload"
+
+
+def test_cpp_build_config_isolation_active_branch_only(tmp_path: Path):
+    """Check B: Build configuration isolation: active -D branch is authoritative, missing DB preserves uncertainty."""
+    inc_dir = tmp_path / "include"
+    src_dir = tmp_path / "src"
+    inc_dir.mkdir(parents=True)
+    src_dir.mkdir(parents=True)
+
+    header = inc_dir / "engine.hpp"
+    header.write_text("""
+    #pragma once
+    class FastEngine {
+    public:
+        void process() {}
+    };
+    class FallbackEngine {
+    public:
+        void process() {}
+    };
+    """)
+
+    main_cpp = src_dir / "main.cpp"
+    main_cpp.write_text("""
+    #include "engine.hpp"
+    void runPipeline(FastEngine& fastEngine, FallbackEngine& fallbackEngine) {
+    #ifdef USE_FAST_ENGINE
+        fastEngine.process();
+    #else
+        fallbackEngine.process();
+    #endif
+    }
+    """)
+
+    # Config 1: compile_commands.json with -DUSE_FAST_ENGINE=1
+    comp_db_1 = tmp_path / "compile_commands.json"
+    comp_db_1.write_text(json.dumps([
+        {
+            "directory": str(tmp_path),
+            "command": f"clang++ -I{inc_dir} -DUSE_FAST_ENGINE=1 -c {main_cpp}",
+            "file": str(main_cpp),
+        }
+    ]))
+
+    adapter1 = CppSemanticAdapter()
+    entities1, targets1, types1, _ = adapter1.extract_definitions(header, "include/engine.hpp", ["process"])
+    cands1, _, _ = adapter1.discover_candidates(tmp_path, set(targets1), set(), types1, {header})
+    res1 = adapter1.analyze_candidates(cands1, tmp_path, set(targets1), types1, set(), "include/engine.hpp", {})
+
+    assert any("FastEngine::process" in e.target for e in res1.edges if e.confidence == 1.0)
+    assert not any("FallbackEngine::process" in e.target for e in res1.edges)
+    assert any("main.cpp::runPipeline" in caller for caller in res1.direct_callers)
+
+    # Config 2: compile_commands.json without USE_FAST_ENGINE
+    comp_db_1.write_text(json.dumps([
+        {
+            "directory": str(tmp_path),
+            "command": f"clang++ -I{inc_dir} -DFALLBACK_MODE=1 -c {main_cpp}",
+            "file": str(main_cpp),
+        }
+    ]))
+
+    adapter2 = CppSemanticAdapter()
+    entities2, targets2, types2, _ = adapter2.extract_definitions(header, "include/engine.hpp", ["process"])
+    cands2, _, _ = adapter2.discover_candidates(tmp_path, set(targets2), set(), types2, {header})
+    res2 = adapter2.analyze_candidates(cands2, tmp_path, set(targets2), types2, set(), "include/engine.hpp", {})
+
+    assert any("FallbackEngine::process" in e.target for e in res2.edges if e.confidence == 1.0)
+    assert not any("FastEngine::process" in e.target for e in res2.edges)
+    assert any("main.cpp::runPipeline" in caller for caller in res2.direct_callers)
+
+    # Config 3: Missing compilation database (defines=None) -> preserves uncertainty
+    comp_db_1.unlink()
+
+    adapter3 = CppSemanticAdapter()
+    entities3, targets3, types3, _ = adapter3.extract_definitions(header, "include/engine.hpp", ["process"])
+    cands3, _, _ = adapter3.discover_candidates(tmp_path, set(targets3), set(), types3, {header})
+    res3 = adapter3.analyze_candidates(cands3, tmp_path, set(targets3), types3, set(), "include/engine.hpp", {})
+
+    # Neither is promoted to unconditional direct callers
+    assert len(res3.direct_callers) == 0
+    # Both are preserved as conditional compilation candidates with confidence=0.60
+    cond_edges = [e for e in res3.edges if e.classification == "conditional_compilation_candidate"]
+    assert len(cond_edges) == 2
+    for ce in cond_edges:
+        assert ce.confidence == 0.60
+        assert ce.tier == ConfidenceTier.INFERRED_CONTRACT.value
+        assert ce.attributes.get("is_conditional") is True
+
+
+def test_cpp_cross_tu_symbol_identity(tmp_path: Path):
+    """Check C: Cross-TU overload identity preserves canonical symbol identity across header, impl, and callsite."""
+    inc_dir = tmp_path / "include"
+    src_dir = tmp_path / "src"
+    inc_dir.mkdir(parents=True)
+    src_dir.mkdir(parents=True)
+
+    header = inc_dir / "payment.hpp"
+    header.write_text("""
+    #pragma once
+    namespace finance {
+        void process(int amount);
+        void process(double amount);
+    }
+    """)
+
+    impl = src_dir / "service.cpp"
+    impl.write_text("""
+    #include "payment.hpp"
+    namespace finance {
+        void process(int amount) {}
+        void process(double amount) {}
+    }
+    """)
+
+    callsite = src_dir / "checkout.cpp"
+    callsite.write_text("""
+    #include "payment.hpp"
+    void checkout() {
+        finance::process(100);
+    }
+    """)
+
+    adapter = CppSemanticAdapter()
+    entities, targets, types, _ = adapter.extract_definitions(header, "include/payment.hpp", ["process"])
+    assert any("symbol:finance::process@include/payment.hpp" in e.id for e in entities)
+
+    cands, _, _ = adapter.discover_candidates(tmp_path, set(targets), set(), types, {header})
+    res = adapter.analyze_candidates(cands, tmp_path, set(targets), types, set(), "include/payment.hpp", {})
+
+    assert any(
+        e.target == "symbol:finance::process@include/payment.hpp" and "checkout" in e.source
+        for e in res.edges
+    )
+    assert any("checkout" in caller for caller in res.direct_callers)
+
+
+def test_cpp_virtual_override_uncertainty_strictly_rejects_unrelated(tmp_path: Path):
+    """Check C: Virtual override uncertainty collects two derived implementations and strictly rejects unrelated class."""
+    inc_dir = tmp_path / "include"
+    src_dir = tmp_path / "src"
+    inc_dir.mkdir(parents=True)
+    src_dir.mkdir(parents=True)
+
+    gw_header = inc_dir / "gateway.hpp"
+    gw_header.write_text("""
+    #pragma once
+    class Gateway {
+    public:
+        virtual void processPayment() = 0;
+    };
+    """)
+
+    card_header = inc_dir / "card_gateway.hpp"
+    card_header.write_text("""
+    #pragma once
+    #include "gateway.hpp"
+    class CardGateway : public Gateway {
+    public:
+        void processPayment() override {}
+    };
+    """)
+
+    bank_header = inc_dir / "bank_gateway.hpp"
+    bank_header.write_text("""
+    #pragma once
+    #include "gateway.hpp"
+    class BankGateway : public Gateway {
+    public:
+        void processPayment() override {}
+    };
+    """)
+
+    unrelated_header = inc_dir / "unrelated_gateway.hpp"
+    unrelated_header.write_text("""
+    #pragma once
+    class UnrelatedGateway {
+    public:
+        void processPayment() {}
+    };
+    """)
+
+    callsite = src_dir / "checkout.cpp"
+    callsite.write_text("""
+    #include "gateway.hpp"
+    void handlePayment(Gateway* gateway) {
+        gateway->processPayment();
+    }
+    """)
+
+    adapter = CppSemanticAdapter()
+    for h in (card_header, bank_header, unrelated_header):
+        adapter.extract_definitions(h, f"include/{h.name}", ["processPayment"])
+
+    entities, targets, types, _ = adapter.extract_definitions(gw_header, "include/gateway.hpp", ["processPayment"])
+    cands, _, _ = adapter.discover_candidates(tmp_path, set(targets), set(), types, {gw_header})
+    res = adapter.analyze_candidates(cands, tmp_path, set(targets), types, set(), "include/gateway.hpp", {})
+
+    indirect_edges = [e for e in res.edges if e.relationship == EdgeRelationship.DISPATCHES_INDIRECT.value]
+    assert len(indirect_edges) == 1
+    edge = indirect_edges[0]
+    assert edge.confidence == 0.85
+    assert edge.classification == "indirect_dispatch"
+    assert edge.attributes.get("is_virtual") is True
+
+    impls = edge.attributes.get("implemented_by", [])
+    assert "CardGateway" in impls
+    assert "BankGateway" in impls
+    assert "UnrelatedGateway" not in impls
 

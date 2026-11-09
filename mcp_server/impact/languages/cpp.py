@@ -49,6 +49,7 @@ class CppToken(NamedTuple):
     val: str
     line: int
     col: int
+    is_conditional: bool = False
 
 
 CPP_KEYWORDS: Set[str] = {
@@ -320,6 +321,122 @@ def tokenize_cpp(source: str) -> List[CppToken]:
     return tokens
 
 
+def filter_conditional_tokens(tokens: List[CppToken], defines: Optional[Dict[str, str]]) -> List[CppToken]:
+    """Filter or annotate tokens based on preprocessor conditions and compilation defines.
+    If defines is None (unknown/missing config), all branches are preserved with is_conditional=True.
+    If defines is a Dict, inactive branches are pruned and active branch tokens are preserved."""
+    out: List[CppToken] = []
+    i = 0
+    n = len(tokens)
+
+    if defines is None:
+        cond_depth = 0
+        while i < n:
+            tok = tokens[i]
+            if tok.kind == "DIRECTIVE" and tok.val in ("#ifdef", "#ifndef", "#if"):
+                cond_depth += 1
+                while i < n and tokens[i].line == tok.line:
+                    i += 1
+                continue
+            elif tok.kind == "DIRECTIVE" and tok.val in ("#elif", "#else"):
+                while i < n and tokens[i].line == tok.line:
+                    i += 1
+                continue
+            elif tok.kind == "DIRECTIVE" and tok.val == "#endif":
+                cond_depth = max(0, cond_depth - 1)
+                while i < n and tokens[i].line == tok.line:
+                    i += 1
+                continue
+
+            if cond_depth > 0:
+                out.append(CppToken(tok.kind, tok.val, tok.line, tok.col, True))
+            else:
+                out.append(tok)
+            i += 1
+        return out
+
+    # defines is provided (Dict[str, str])
+    stack: List[Tuple[bool, bool, bool]] = []  # (parent_active, current_branch_active, branch_taken)
+
+    def is_macro_defined(name: str) -> bool:
+        return name in defines
+
+    while i < n:
+        tok = tokens[i]
+        curr_active = all(f[1] for f in stack) if stack else True
+
+        if tok.kind == "DIRECTIVE" and tok.val in ("#ifdef", "#ifndef", "#if"):
+            dir_name = tok.val
+            dir_line = tok.line
+            i += 1
+            dir_line_tokens: List[CppToken] = []
+            while i < n and tokens[i].line == dir_line:
+                dir_line_tokens.append(tokens[i])
+                i += 1
+
+            cond_val = False
+            if curr_active:
+                if dir_name == "#ifdef":
+                    macro_name = dir_line_tokens[0].val if dir_line_tokens else ""
+                    cond_val = is_macro_defined(macro_name)
+                elif dir_name == "#ifndef":
+                    macro_name = dir_line_tokens[0].val if dir_line_tokens else ""
+                    cond_val = not is_macro_defined(macro_name)
+                elif dir_name == "#if":
+                    names = [t.val for t in dir_line_tokens if t.kind == "IDENT" and t.val != "defined"]
+                    if "1" in [t.val for t in dir_line_tokens]:
+                        cond_val = True
+                    elif "0" in [t.val for t in dir_line_tokens]:
+                        cond_val = False
+                    elif names:
+                        cond_val = any(is_macro_defined(name) for name in names)
+
+            stack.append((curr_active, curr_active and cond_val, cond_val))
+            continue
+
+        elif tok.kind == "DIRECTIVE" and tok.val == "#elif":
+            dir_line = tok.line
+            dir_line_tokens = []
+            i += 1
+            while i < n and tokens[i].line == dir_line:
+                dir_line_tokens.append(tokens[i])
+                i += 1
+            if stack:
+                parent_active, _, branch_taken = stack[-1]
+                if parent_active and not branch_taken:
+                    names = [t.val for t in dir_line_tokens if t.kind == "IDENT" and t.val != "defined"]
+                    cond_val = any(is_macro_defined(name) for name in names) if names else False
+                    stack[-1] = (parent_active, cond_val, cond_val)
+                else:
+                    stack[-1] = (parent_active, False, branch_taken)
+            continue
+
+        elif tok.kind == "DIRECTIVE" and tok.val == "#else":
+            dir_line = tok.line
+            i += 1
+            while i < n and tokens[i].line == dir_line:
+                i += 1
+            if stack:
+                parent_active, _, branch_taken = stack[-1]
+                stack[-1] = (parent_active, parent_active and not branch_taken, True)
+            continue
+
+        elif tok.kind == "DIRECTIVE" and tok.val == "#endif":
+            dir_line = tok.line
+            i += 1
+            while i < n and tokens[i].line == dir_line:
+                i += 1
+            if stack:
+                stack.pop()
+            continue
+
+        if curr_active:
+            out.append(tok)
+        i += 1
+
+    return out
+
+
 # ---------------------------------------------------------------------------
 # C++ AST Models
 # ---------------------------------------------------------------------------
@@ -411,6 +528,7 @@ class CppCallSite:
     line: int
     is_pointer_call: bool = False
     is_dynamic: bool = False
+    is_conditional: bool = False
     arg_count: Optional[int] = None
     arg_types: List[Optional[str]] = field(default_factory=list)
 
@@ -483,11 +601,13 @@ class CppCompilationDatabase:
             args=args,
         )
 
-    def get_definitions(self, rel_or_abs: str) -> Dict[str, str]:
+    def get_definitions(self, rel_or_abs: str) -> Optional[Dict[str, str]]:
+        if not self.entries:
+            return None
         cmd_info = self.get_command(rel_or_abs)
         if not cmd_info:
-            return dict(self.defines)
-        defs = dict(self.defines)
+            return None
+        defs: Dict[str, str] = {}
         for m in re.finditer(r"-D([A-Za-z0-9_]+)(?:=([^\s]+))?", cmd_info.command):
             defs[m.group(1)] = m.group(2) or "1"
         return defs
@@ -507,15 +627,169 @@ class CppCompilationDatabase:
 
 
 # ---------------------------------------------------------------------------
+# Clang AST-Backed Compiler Oracle
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ClangResolvedCall:
+    caller_name: str
+    callee_name: str
+    callee_signature: str
+    line: int
+    is_member_call: bool
+    receiver_type: Optional[str] = None
+    is_ambiguous: bool = False
+
+
+class ClangASTResolver:
+    """Clang AST-backed compiler oracle for validating C++ call resolution, overloads, and templates."""
+
+    def __init__(self, clang_bin: str = "clang++") -> None:
+        self.clang_bin = clang_bin
+
+    def is_available(self) -> bool:
+        try:
+            res = subprocess.run([self.clang_bin, "--version"], capture_output=True, text=True, timeout=5)
+            return res.returncode == 0
+        except Exception:
+            return False
+
+    def dump_ast_json(
+        self,
+        source_or_file: str,
+        is_file: bool = False,
+        extra_args: Optional[List[str]] = None,
+    ) -> Tuple[Optional[Dict[str, Any]], str, int]:
+        cmd = [self.clang_bin, "-Xclang", "-ast-dump=json", "-fsyntax-only", "-std=c++17"]
+        if extra_args:
+            cmd.extend(extra_args)
+
+        if is_file:
+            cmd.append(source_or_file)
+            res = subprocess.run(cmd, capture_output=True, text=True)
+        else:
+            cmd.extend(["-x", "c++", "-"])
+            res = subprocess.run(cmd, input=source_or_file, capture_output=True, text=True)
+
+        if "is ambiguous" in res.stderr:
+            return None, res.stderr, res.returncode
+
+        try:
+            data = json.loads(res.stdout)
+            return data, res.stderr, res.returncode
+        except Exception:
+            return None, res.stderr, res.returncode
+
+    def resolve_calls(
+        self,
+        source_or_file: str,
+        is_file: bool = False,
+        extra_args: Optional[List[str]] = None,
+    ) -> List[ClangResolvedCall]:
+        data, stderr, code = self.dump_ast_json(source_or_file, is_file, extra_args)
+        if "is ambiguous" in stderr:
+            return [
+                ClangResolvedCall(
+                    caller_name="",
+                    callee_name="",
+                    callee_signature="",
+                    line=0,
+                    is_member_call=False,
+                    is_ambiguous=True,
+                )
+            ]
+        if not data:
+            return []
+
+        id_map: Dict[str, Dict[str, Any]] = {}
+
+        def _index(node: Any) -> None:
+            if isinstance(node, dict):
+                if "id" in node:
+                    id_map[node["id"]] = node
+                for child in node.get("inner", []):
+                    _index(child)
+
+        _index(data)
+        resolved: List[ClangResolvedCall] = []
+
+        def _walk(node: Any, curr_func: str) -> None:
+            if not isinstance(node, dict):
+                return
+            k = node.get("kind")
+            fn_name = curr_func
+            if k in ("FunctionDecl", "CXXMethodDecl"):
+                fn_name = node.get("name", curr_func)
+
+            line = 0
+            loc = node.get("loc") or node.get("range", {}).get("begin", {})
+            if isinstance(loc, dict):
+                line = loc.get("line", 0)
+
+            if k == "CXXMemberCallExpr":
+                for child in node.get("inner", []):
+                    if child.get("kind") == "MemberExpr":
+                        callee = child.get("name", "")
+                        decl_id = child.get("referencedMemberDecl")
+                        target_decl = id_map.get(decl_id, {})
+                        sig = target_decl.get("type", {}).get("qualType", "")
+                        rec_type = None
+                        for sub in child.get("inner", []):
+                            if sub.get("type", {}).get("qualType"):
+                                rec_type = sub.get("type", {}).get("qualType")
+                                break
+                        resolved.append(
+                            ClangResolvedCall(
+                                caller_name=fn_name,
+                                callee_name=callee,
+                                callee_signature=sig,
+                                line=line,
+                                is_member_call=True,
+                                receiver_type=rec_type,
+                            )
+                        )
+            elif k == "CallExpr":
+                for child in node.get("inner", []):
+                    if child.get("kind") == "ImplicitCastExpr":
+                        for sub in child.get("inner", []):
+                            if sub.get("kind") == "DeclRefExpr":
+                                ref_decl = sub.get("referencedDecl", {})
+                                callee = ref_decl.get("name", "")
+                                sig = ref_decl.get("type", {}).get("qualType", "")
+                                resolved.append(
+                                    ClangResolvedCall(
+                                        caller_name=fn_name,
+                                        callee_name=callee,
+                                        callee_signature=sig,
+                                        line=line,
+                                        is_member_call=False,
+                                    )
+                                )
+
+            for child in node.get("inner", []):
+                _walk(child, fn_name)
+
+        _walk(data, "")
+        return resolved
+
+
+# ---------------------------------------------------------------------------
 # C++ AST Parser
 # ---------------------------------------------------------------------------
 
 class CppASTParser:
     """Deterministic C++ AST parser extracting declarations, namespaces, classes, and types."""
 
-    def __init__(self, tokens: List[CppToken], file_rel: str) -> None:
-        self.tokens = [t for t in tokens if t.kind not in ("WS", "COMMENT")]
+    def __init__(
+        self,
+        tokens: List[CppToken],
+        file_rel: str,
+        defines: Optional[Dict[str, str]] = None,
+    ) -> None:
+        filtered = filter_conditional_tokens(tokens, defines)
+        self.tokens = [t for t in filtered if t.kind not in ("WS", "COMMENT")]
         self.file_rel = file_rel
+        self.defines = defines
         self.pos = 0
         self.n = len(self.tokens)
 
@@ -1144,8 +1418,8 @@ class CppCallSiteAnalyzer:
         while i < m:
             tok = tokens[i]
 
-            # Member call: receiver.method(...) or pointer receiver->method(...)
-            if tok.val in (".", "->") and i + 1 < m:
+            # Member call or namespace-qualified call: receiver.method(...) or receiver->method(...) or ns::method(...)
+            if tok.val in (".", "->", "::") and i + 1 < m:
                 op_val = tok.val
                 method_tok = tokens[i + 1]
 
@@ -1210,25 +1484,70 @@ class CppCallSiteAnalyzer:
                             method_name=method_name,
                             line=tok.line,
                             is_pointer_call=(op_val == "->"),
+                            is_conditional=(tok.is_conditional or method_tok.is_conditional),
                             arg_count=len(raw_args),
                             arg_types=arg_types,
                         )
                     )
 
-            # Dynamic function pointer call: fn(target, orderId)
-            if tok.kind == "IDENT" and i + 1 < m and tokens[i + 1].val == "(":
+            # Direct unqualified call: process(100) or dynamic function pointer call: fn(target, orderId)
+            elif tok.kind == "IDENT" and i + 1 < m and tokens[i + 1].val == "(":
                 fn_name = tok.val
-                # If fn_name is a parameter of function pointer type or variable 'fn'
-                if fn_name == "fn" or "func" in fn_name.lower():
-                    callsites.append(
-                        CppCallSite(
-                            caller_method=self.func.name,
-                            receiver_expr="",
-                            method_name=fn_name,
-                            line=tok.line,
-                            is_dynamic=True,
+                is_after_op = (i > 0 and tokens[i - 1].val in (".", "->", "::"))
+                is_after_type_kw = (i > 0 and tokens[i - 1].kind == "KW" and tokens[i - 1].val in ("void", "int", "bool", "auto", "double", "float", "char"))
+
+                if not is_after_op and not is_after_type_kw and fn_name not in CPP_KEYWORDS:
+                    if fn_name == "fn" or "func" in fn_name.lower():
+                        callsites.append(
+                            CppCallSite(
+                                caller_method=self.func.name,
+                                receiver_expr="",
+                                method_name=fn_name,
+                                line=tok.line,
+                                is_dynamic=True,
+                                is_conditional=tok.is_conditional,
+                            )
                         )
-                    )
+                    else:
+                        arg_idx = i + 2
+                        paren_depth = 1
+                        raw_args_unq: List[List[CppToken]] = []
+                        curr_arg_unq: List[CppToken] = []
+
+                        while arg_idx < m and paren_depth > 0:
+                            t_arg = tokens[arg_idx]
+                            if t_arg.val == "(":
+                                paren_depth += 1
+                                curr_arg_unq.append(t_arg)
+                            elif t_arg.val == ")":
+                                paren_depth -= 1
+                                if paren_depth == 0:
+                                    break
+                                curr_arg_unq.append(t_arg)
+                            elif paren_depth == 1 and t_arg.val == ",":
+                                if curr_arg_unq:
+                                    raw_args_unq.append(curr_arg_unq)
+                                    curr_arg_unq = []
+                            elif t_arg.kind not in ("WS", "COMMENT"):
+                                curr_arg_unq.append(t_arg)
+                            arg_idx += 1
+
+                        if curr_arg_unq:
+                            raw_args_unq.append(curr_arg_unq)
+
+                        arg_types_unq: List[Optional[str]] = [self._infer_arg_type(a) for a in raw_args_unq]
+
+                        callsites.append(
+                            CppCallSite(
+                                caller_method=self.func.name,
+                                receiver_expr="",
+                                method_name=fn_name,
+                                line=tok.line,
+                                is_conditional=tok.is_conditional,
+                                arg_count=len(raw_args_unq),
+                                arg_types=arg_types_unq,
+                            )
+                        )
 
             i += 1
 
@@ -1277,7 +1596,8 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
             return True
         if norm_p in ("string", "basic_string") and norm_a in ("string", "basic_string", "char"):
             return True
-        if norm_p in ("int", "long", "short", "size_t") and norm_a in ("int", "long", "short", "size_t"):
+        numeric_types = {"int", "long", "short", "size_t", "double", "float"}
+        if norm_p in numeric_types and norm_a in numeric_types:
             return True
         # Inheritance check
         if norm_a in self._all_classes:
@@ -1424,6 +1744,46 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
                             },
                         )
                     )
+
+        for fn_obj in tree.free_functions:
+            fn_name = fn_obj.name
+            ns_key = fn_obj.qualified_name.rsplit("::", 1)[0] if "::" in fn_obj.qualified_name else (fn_obj.container_name or "global")
+            fq_fn = fn_obj.qualified_name or (f"{ns_key}::{fn_name}" if ns_key != "global" else fn_name)
+            if not query_set or fn_name in query_set or fq_fn in query_set or (ns_key in query_set):
+                sym_label = f"symbol:{fq_fn}@{rel_path}"
+                if sym_label in seen_entity_ids:
+                    continue
+                seen_entity_ids.add(sym_label)
+                if fn_name not in candidate_targets:
+                    candidate_targets.append(fn_name)
+                target_types.add(ns_key)
+                if ns_key not in container_methods:
+                    container_methods[ns_key] = set()
+                container_methods[ns_key].add(fn_name)
+
+                entities.append(
+                    ImpactedEntity(
+                        id=sym_label,
+                        name=fq_fn,
+                        entity_type="symbol",
+                        path=rel_path,
+                        confidence=1.0,
+                        tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                        severity=ImpactSeverity.CRITICAL.value,
+                        reason=f"C++ free function declaration {fn_name} in {ns_key}",
+                        evidence=f"Defined at line {fn_obj.line}",
+                        classification="target_definition",
+                        direct_or_transitive="direct",
+                        hop_distance=0,
+                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                        metadata={
+                            "container": ns_key,
+                            "fqcn": fq_fn,
+                            "namespace": ns_key,
+                            "line": fn_obj.line,
+                        },
+                    )
+                )
 
         return entities, candidate_targets, target_types, container_methods
 
@@ -1599,7 +1959,8 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
                 cf_rel = cf.relative_to(root).as_posix()
                 code = cf.read_text(encoding="utf-8", errors="ignore")
                 tokens = tokenize_cpp(code)
-                parser = CppASTParser(tokens, file_rel=cf_rel)
+                defs = self._compilation_db.get_definitions(cf_rel) if self._compilation_db else None
+                parser = CppASTParser(tokens, file_rel=cf_rel, defines=defs)
                 tree = parser.parse_file()
                 file_trees[cf_rel] = tree
                 for c_name, c_obj in tree.classes.items():
@@ -1714,6 +2075,9 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
                                 container_to_use = resolved_container
                         elif rec_clean == primary_target_type or (receiver_type and receiver_type in target_types):
                             is_concrete_target = True
+                        elif cs.receiver_expr and cs.receiver_expr in target_types:
+                            is_concrete_target = True
+                            container_to_use = cs.receiver_expr
 
                     if is_concrete_target:
                         target_endpoint = f"symbol:{container_to_use}::{cs.method_name}@{target_rel_file}" if target_rel_file else f"symbol:{container_to_use}::{cs.method_name}"
@@ -1756,6 +2120,49 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
                                     hop_distance=1,
                                     resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
                                     metadata={"target_symbol": cs.method_name, "receiver": cs.receiver_expr, "line": cs.line},
+                                )
+                            )
+                            continue
+
+                        if cs.is_conditional:
+                            edge_attrs = {
+                                "container_class": container_to_use,
+                                "receiver": cs.receiver_expr,
+                                "declaration_container": container_to_use,
+                                "line_number": cs.line,
+                                "is_conditional": True,
+                                "is_test": False,
+                            }
+                            edge = UnifiedImpactEdge(
+                                source=caller_id,
+                                target=target_endpoint,
+                                relationship=EdgeRelationship.CALLS.value,
+                                confidence=0.60,
+                                tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                severity=ImpactSeverity.MEDIUM.value,
+                                evidence=f"Conditional compilation branch invocation ({cs.receiver_expr}.{cs.method_name}) under unresolved preprocessor configuration",
+                                classification="conditional_compilation_candidate",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                                attributes=edge_attrs,
+                            )
+                            result.edges.append(edge)
+                            result.entities.append(
+                                ImpactedEntity(
+                                    id=caller_id,
+                                    entity_type="symbol",
+                                    name=caller_label,
+                                    path=cf_rel,
+                                    confidence=0.60,
+                                    tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                    severity=ImpactSeverity.MEDIUM.value,
+                                    reason=f"Conditional call to {container_to_use}::{cs.method_name}",
+                                    evidence=f"Callsite at line {cs.line}",
+                                    classification="conditional_compilation_candidate",
+                                    direct_or_transitive="direct",
+                                    hop_distance=1,
+                                    resolution_evidence=ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                                    metadata={"target_symbol": cs.method_name, "receiver": cs.receiver_expr, "line": cs.line, "is_conditional": True},
                                 )
                             )
                             continue
