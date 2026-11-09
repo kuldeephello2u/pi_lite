@@ -11,6 +11,7 @@ from .php import PhpSemanticAdapter
 from .dart import DartSemanticAdapter
 from .kotlin import KotlinSemanticAdapter
 from .csharp import CSharpSemanticAdapter
+from .cpp import CppSemanticAdapter
 
 __all__ = [
     "LanguageSemanticAdapter",
@@ -24,5 +25,6 @@ __all__ = [
     "DartSemanticAdapter",
     "KotlinSemanticAdapter",
     "CSharpSemanticAdapter",
+    "CppSemanticAdapter",
 ]
 

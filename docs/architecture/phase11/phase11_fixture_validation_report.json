@@ -1,6 +1,6 @@
 {
   "milestone": "Phase 11A.2 \u2014 Multi-Language Fixture Toolchain Validation",
-  "timestamp": "2026-11-09T15:51:51Z",
+  "timestamp": "2026-11-09T16:43:05Z",
   "summary": {
     "total_fixtures": 11,
     "validated_passed": 11,
@@ -14,7 +14,7 @@
       "command": "python3 -m py_compile /home/kuldeep/Desktop/code/pi_lite/tests/fixtures/phase11/python/src/order_service.py ...",
       "exit_code": 0,
       "error": null,
-      "duration_ms": 41.47
+      "duration_ms": 54.24
     },
     "rust": {
       "status": "VALIDATED_PASSED",
@@ -22,7 +22,7 @@
       "command": "cargo check && cargo test",
       "exit_code": 0,
       "error": null,
-      "duration_ms": 506.19
+      "duration_ms": 328.73
     },
     "go": {
       "status": "VALIDATED_PASSED",
@@ -30,7 +30,7 @@
       "command": "go test ./...",
       "exit_code": 0,
       "error": null,
-      "duration_ms": 120.63
+      "duration_ms": 70.84
     },
     "javascript": {
       "status": "VALIDATED_PASSED",
@@ -38,7 +38,7 @@
       "command": "node --test ...",
       "exit_code": 0,
       "error": null,
-      "duration_ms": 148.73
+      "duration_ms": 109.59
     },
     "typescript": {
       "status": "VALIDATED_PASSED",
@@ -46,7 +46,7 @@
       "command": "tsc --noEmit -p tsconfig.json",
       "exit_code": 0,
       "error": null,
-      "duration_ms": 822.97
+      "duration_ms": 544.59
     },
     "java": {
       "status": "VALIDATED_PASSED",
@@ -54,7 +54,7 @@
       "command": "javac -d <tmp> src/**/*.java",
       "exit_code": 0,
       "error": null,
-      "duration_ms": 587.87
+      "duration_ms": 716.92
     },
     "php": {
       "status": "VALIDATED_PASSED",
@@ -62,7 +62,7 @@
       "command": "docker run ... php:8.3-cli php -l <files>",
       "exit_code": 0,
       "error": null,
-      "duration_ms": 2555.01
+      "duration_ms": 2240.39
     },
     "dart_flutter": {
       "status": "VALIDATED_PASSED",
@@ -70,7 +70,7 @@
       "command": "dart analyze lib/",
       "exit_code": 0,
       "error": null,
-      "duration_ms": 653.12
+      "duration_ms": 770.79
     },
     "kotlin": {
       "status": "VALIDATED_PASSED",
@@ -78,7 +78,7 @@
       "command": "kotlinc -d <tmp> src/**/*.kt",
       "exit_code": 0,
       "error": null,
-      "duration_ms": 5302.59
+      "duration_ms": 4863.41
     },
     "csharp": {
       "status": "VALIDATED_PASSED",
@@ -86,7 +86,7 @@
       "command": "dotnet build Phase11Fixture.csproj",
       "exit_code": 0,
       "error": null,
-      "duration_ms": 2303.59
+      "duration_ms": 2115.77
     },
     "cpp": {
       "status": "VALIDATED_PASSED",
@@ -94,7 +94,7 @@
       "command": "/usr/bin/g++ -std=c++17 -Iinclude src/*.cpp tests/*.cpp",
       "exit_code": 0,
       "error": null,
-      "duration_ms": 1493.92
+      "duration_ms": 1460.67
     }
   }
 }

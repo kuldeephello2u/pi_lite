@@ -100,26 +100,13 @@ async def test_phase11_evaluator_metrics_qualification_dev() -> None:
     assert ledger["total_languages"] == 11
     lang_map = {l["language"]: l for l in ledger["languages"]}
 
-    # Actively resolved languages: Python, Rust (Phase 11C.1), Go (Phase 11C.2), JavaScript (Phase 11C.3), TypeScript (Phase 11C.4), Java (Phase 11C.5), C# (Phase 11C.9)
-    for lang in ["python", "rust", "go", "javascript", "typescript", "java", "csharp"]:
+    # Actively resolved languages: Python, Rust (Phase 11C.1), Go (Phase 11C.2), JavaScript (Phase 11C.3), TypeScript (Phase 11C.4), Java (Phase 11C.5), PHP (Phase 11C.6), Dart (Phase 11C.7), Kotlin (Phase 11C.8), C# (Phase 11C.9), C++ (Phase 11C.10)
+    for lang in ["python", "rust", "go", "javascript", "typescript", "java", "php", "dart", "kotlin", "csharp", "cpp"]:
         data = lang_map[lang]
         assert data["metrics"]["direct_invocation_recall"] == 1.0
         assert data["metrics"]["direct_caller_precision"] == 1.0
         assert data["metrics"]["is_negative_rejection_vacuous"] is False
         assert data["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
-
-    # Baseline languages without adapters yet
-    for lang in ["cpp"]:
-        data = lang_map[lang]
-        preds = data["prediction_counts"]["total_predictions"]
-        assert preds == 0, f"Expected 0 predictions on baseline for {lang}, got {preds}"
-        assert data["metrics"]["direct_caller_precision"] is None, (
-            f"Expected undefined precision (None) for {lang} when TP+FP=0, got {data['metrics']['direct_caller_precision']}"
-        )
-        assert data["metrics"]["is_negative_rejection_vacuous"] is True, (
-            f"Expected is_negative_rejection_vacuous=True for {lang}"
-        )
-        assert data["metrics"]["negative_control_status"] == "VACUOUS_PASS (0 predictions)"
 
 
 @pytest.mark.asyncio
@@ -174,6 +161,12 @@ async def test_phase11_evaluator_semantic_holdout_execution() -> None:
     assert csharp["metrics"]["is_negative_rejection_vacuous"] is False
     assert csharp["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
 
+    cpp = lang_map["cpp"]
+    assert cpp["metrics"]["direct_invocation_recall"] == 1.0
+    assert cpp["metrics"]["direct_caller_precision"] == 1.0
+    assert cpp["metrics"]["is_negative_rejection_vacuous"] is False
+    assert cpp["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
+
 
 @pytest.mark.asyncio
 async def test_phase11_evaluator_blind_generalization_execution() -> None:
@@ -221,6 +214,11 @@ async def test_phase11_evaluator_blind_generalization_execution() -> None:
     assert csharp["metrics"]["direct_invocation_recall"] == 1.0
     assert csharp["metrics"]["direct_caller_precision"] == 1.0
     assert csharp["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
+
+    cpp = lang_map["cpp"]
+    assert cpp["metrics"]["direct_invocation_recall"] == 1.0
+    assert cpp["metrics"]["direct_caller_precision"] == 1.0
+    assert cpp["metrics"]["negative_control_status"] == "VERIFIED_DISCRIMINATING"
 
 
 def test_fixture_toolchain_validations() -> None:
