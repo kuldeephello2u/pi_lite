@@ -167,6 +167,12 @@ def main() -> None:
             "files": ["src/services/billingService.ts"],
             "symbols": ["processPayment"],
         },
+        "typescript_blind": {
+            "name": "TypeScript Blind Generalization (MetricEmitter.ts)",
+            "workspace": os.path.join(feature_root, "tests/fixtures/phase11_blind_generalization/typescript"),
+            "files": ["src/emitters/MetricEmitter.ts"],
+            "symbols": ["emitEvent"],
+        },
         "javascript_order_service": {
             "name": "JavaScript (orderService.js::processOrder)",
             "workspace": os.path.join(feature_root, "tests/fixtures/phase11/javascript"),

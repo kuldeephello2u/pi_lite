@@ -1160,17 +1160,19 @@ class TypeScriptASTParser:
                 # If constructor, adopt parameter properties as fields and constructor assignments
                 if method_name == "constructor":
                     for p_prop_name, p_prop_data in param_props.items():
+                        is_param_def = p_prop_data.get("default") is not None
                         class_info["fields"][p_prop_name] = {
                             "type": p_prop_data["type"],
                             "is_static": False,
+                            "is_parameter_default": is_param_def,
                             "line": method_line,
                         }
                         class_info["constructor_assignments"][p_prop_name] = {
                             "type": p_prop_data["type"],
                             "assigned_param": p_prop_name,
-                            "is_conditional": False,
+                            "is_conditional": is_param_def,
                             "is_fallback": False,
-                            "is_parameter_default": p_prop_data.get("default") is not None,
+                            "is_parameter_default": is_param_def,
                             "is_unconstrained": False,
                             "has_mutating_reassignment": False,
                             "line": method_line,
@@ -1372,23 +1374,32 @@ class TypeScriptASTParser:
                     bound_type = instantiated_type
 
                 is_parameter_default = bool(assigned_param and assigned_param in param_defaults)
-
-                # In TypeScript, if both the parameter and the fallback/field are statically typed,
-                # receiver is NOT an unconstrained dynamic object
-                is_unconstrained = bool(assigned_param and not bound_type and not is_fallback)
                 has_mutating_reassignment = field_name in assignments
+
+                # In TypeScript, a constructor parameter default or fallback is conditional by syntax.
+                is_conditional = (
+                    is_fallback
+                    or is_parameter_default
+                    or has_mutating_reassignment
+                )
+                is_unconstrained = bool(assigned_param and not bound_type and not is_fallback)
 
                 assignments[field_name] = {
                     "type": bound_type,
                     "instantiated_type": instantiated_type,
                     "assigned_param": assigned_param,
-                    "is_conditional": (is_fallback and not bound_type) or has_mutating_reassignment,
+                    "is_conditional": is_conditional,
                     "is_fallback": is_fallback,
                     "is_parameter_default": is_parameter_default,
                     "is_unconstrained": is_unconstrained,
                     "has_mutating_reassignment": has_mutating_reassignment,
                     "line": tok.line,
                 }
+                if field_name in fields:
+                    if is_parameter_default:
+                        fields[field_name]["is_parameter_default"] = True
+                    if is_fallback:
+                        fields[field_name]["is_fallback"] = True
 
     def _parse_function_declaration(
         self, result: Dict[str, Any], is_exported: bool = False, is_default: bool = False
@@ -1663,25 +1674,32 @@ class TypeScriptASTParser:
 
                 # Determine receiver's resolved type
                 resolved_rec_type: Optional[str] = None
+                is_param_default_rec = False
                 clean_rec = receiver_str.replace("?.", ".").strip()
 
                 if clean_rec.startswith("this."):
                     field = clean_rec[5:]
                     if field in constructor_fields and constructor_fields[field].get("type"):
                         resolved_rec_type = constructor_fields[field]["type"]
+                        if constructor_fields[field].get("is_parameter_default"):
+                            is_param_default_rec = True
                     elif field in class_fields and class_fields[field].get("type"):
                         resolved_rec_type = class_fields[field]["type"]
+                        if class_fields[field].get("is_parameter_default"):
+                            is_param_default_rec = True
                 elif clean_rec in local_var_types:
                     resolved_rec_type = local_var_types[clean_rec]
                 elif clean_rec in param_types:
                     resolved_rec_type = param_types[clean_rec]
                 elif clean_rec in param_defaults:
                     resolved_rec_type = param_defaults[clean_rec]
+                    is_param_default_rec = True
 
                 callsites_out.append({
                     "callee": f"{receiver_str}.{method_tok.val}",
                     "receiver": receiver_str,
                     "receiver_bound_type": resolved_rec_type,
+                    "is_parameter_default": is_param_default_rec,
                     "method": method_tok.val,
                     "is_computed": False,
                     "is_literal_property": True,
@@ -1749,6 +1767,71 @@ class TypeScriptASTParser:
 # TypeScript Semantic Adapter Implementation
 # ---------------------------------------------------------------------------
 
+def check_method_signature_compatibility(
+    iface_method: Dict[str, Any],
+    cls_method: Dict[str, Any],
+    iface_type_map: Optional[Dict[str, str]] = None,
+    cls_type_map: Optional[Dict[str, str]] = None,
+) -> bool:
+    """Check structural signature compatibility between an interface method and a class method.
+    
+    Fails closed when method names differ, class method is static, return types conflict,
+    required parameter counts conflict, or parameter types conflict.
+    """
+    if iface_method.get("name") != cls_method.get("name"):
+        return False
+    if cls_method.get("is_static", False):
+        return False
+
+    iface_type_map = iface_type_map or {}
+    cls_type_map = cls_type_map or {}
+
+    def normalize_type(t: Optional[str], mapping: Dict[str, str]) -> Optional[str]:
+        if not t:
+            return None
+        t_clean = t.strip().rstrip(";").rstrip("?").strip()
+        return mapping.get(t_clean, t_clean)
+
+    iface_ret = normalize_type(iface_method.get("return_type"), iface_type_map)
+    cls_ret = normalize_type(cls_method.get("return_type"), cls_type_map)
+
+    # 1. Return type compatibility
+    # In TypeScript, void in interface signature allows any return type in implementation
+    if iface_ret and iface_ret != "void" and cls_ret:
+        if iface_ret != "any" and cls_ret != "any":
+            if iface_ret != cls_ret:
+                return False
+
+    # 2. Parameter compatibility
+    iface_params = iface_method.get("params", [])
+    iface_param_types = iface_method.get("param_types", {})
+    cls_params = cls_method.get("params", [])
+    cls_param_types = cls_method.get("param_types", {})
+    cls_param_defaults = cls_method.get("param_defaults", {})
+
+    # An implementation can take fewer parameters than declared in the interface,
+    # but cannot require more parameters than the interface declares.
+    if len(cls_params) > len(iface_params):
+        for idx in range(len(iface_params), len(cls_params)):
+            p_name = cls_params[idx]
+            if p_name not in cls_param_defaults:
+                return False
+
+    # Check types of overlapping parameters
+    for idx in range(min(len(cls_params), len(iface_params))):
+        cp_name = cls_params[idx]
+        ip_name = iface_params[idx]
+        cp_type = normalize_type(cls_param_types.get(cp_name), cls_type_map)
+        ip_type = normalize_type(iface_param_types.get(ip_name), iface_type_map)
+
+        if cp_type and ip_type:
+            if cp_type != "any" and ip_type != "any":
+                if cp_type != ip_type:
+                    return False
+
+    return True
+
+
 class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
     """Adapter for TypeScript dependency analysis, concrete calls, interface dispatch, and evaluation."""
 
@@ -1758,6 +1841,8 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
         self._target_interfaces: Set[str] = set()
         self._interface_definitions: Dict[str, Tuple[Path, str, Dict[str, Any]]] = {}
         self._class_definitions: Dict[str, Tuple[Path, str, Dict[str, Any]]] = {}
+        self._target_tree: Optional[Dict[str, Any]] = None
+        self._target_file_path: Optional[Path] = None
 
     @property
     def language(self) -> str:
@@ -1788,6 +1873,8 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
         tokens = tokenize_ts(code)
         parser = TypeScriptASTParser(tokens)
         tree = parser.parse_file()
+        self._target_tree = tree
+        self._target_file_path = abs_path
 
         # Parse classes
         for cls_name, cls_info in tree["classes"].items():
@@ -2091,6 +2178,9 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
                 elif target_rel_file:
                     interface_to_implementor_files.setdefault(iface, set()).add(target_rel_file)
 
+        if self._target_file_path and self._target_tree:
+            trees[self._target_file_path] = self._target_tree
+
         for cf in sorted(candidate_files):
             try:
                 code = cf.read_text(encoding="utf-8")
@@ -2301,12 +2391,50 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
                         )
                     )
 
+                    # Find structural implementors with signature compatibility
+                    compatible_implementors: List[Tuple[str, str]] = []
+                    if is_interface_type or (bound_type and bound_type in interface_definitions):
+                        iface_info = interface_definitions[bound_type][2] if bound_type in interface_definitions else None
+                        iface_m = iface_info.get("methods", {}).get(method_name) if iface_info else None
+                        if not iface_m and iface_info:
+                            for ext in iface_info.get("extends", []):
+                                if ext in interface_definitions:
+                                    ext_m = interface_definitions[ext][2].get("methods", {}).get(method_name)
+                                    if ext_m:
+                                        iface_m = ext_m
+                                        break
+
+                        iface_path = interface_definitions[bound_type][0] if bound_type in interface_definitions else None
+                        iface_type_map: Dict[str, str] = {}
+                        if iface_path and iface_path in trees:
+                            for imp in trees[iface_path].get("imports", []) + trees[iface_path].get("type_imports", []):
+                                for loc, orig in imp.get("named_imports", {}).items():
+                                    iface_type_map[loc] = orig
+
+                        for cls_name, (cls_path, cls_rel, cls_info) in class_definitions.items():
+                            cls_m = cls_info.get("methods", {}).get(method_name)
+                            if not cls_m:
+                                continue
+                            cls_type_map: Dict[str, str] = {}
+                            if cls_path in trees:
+                                for imp in trees[cls_path].get("imports", []) + trees[cls_path].get("type_imports", []):
+                                    for loc, orig in imp.get("named_imports", {}).items():
+                                        cls_type_map[loc] = orig
+
+                            # Signature compatibility check
+                            if iface_m:
+                                if check_method_signature_compatibility(iface_m, cls_m, iface_type_map, cls_type_map):
+                                    compatible_implementors.append((cls_name, cls_rel))
+                            elif bound_type in cls_info.get("implements", []):
+                                compatible_implementors.append((cls_name, cls_rel))
+
                     # Sub-case C2: Interface Contract Dispatch on implemented interface (e.g. IOrderService, IInventoryService)
                     is_interface_target = bool(
                         bound_type
                         and not is_concrete_target
                         and (
                             is_interface_type
+                            or bool(compatible_implementors)
                             or (
                                 bound_type in interface_to_implementors
                                 and any(impl in self._target_classes or impl in target_types for impl in interface_to_implementors[bound_type])
@@ -2314,32 +2442,44 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
                         )
                     )
 
-                    # Sub-case C3: Same-name method on unrelated class (Negative Control)
+                    # Sub-case C3: Same-name method on unrelated or signature-incompatible class (Negative Control)
                     # When receiver is bound to a completely unrelated type (e.g. AuditLogger, AuditMetricsStore)
                     if bound_type and not is_concrete_target and not is_interface_target:
                         logger.debug(
-                            f"Rejected negative control invocation on unrelated type '{bound_type}' in {cf_rel}"
+                            f"Rejected negative control invocation on unrelated or signature-incompatible type '{bound_type}' in {cf_rel}"
                         )
                         continue
 
                     # Check for conditional safeguards on concrete target
+                    # Invariant: A constructor default is conditional by syntax. No scan of observed callers
+                    # can turn it into unconditional proof of concrete receiver identity.
                     is_conditional_target = False
                     conditional_reason = None
-                    if is_concrete_target and field_info:
-                        if field_info.get("has_mutating_reassignment"):
+                    if is_concrete_target:
+                        if field_info:
+                            if field_info.get("is_parameter_default"):
+                                is_conditional_target = True
+                                conditional_reason = "constructor parameter default (conditional by syntax)"
+                            elif field_info.get("is_fallback"):
+                                is_conditional_target = True
+                                conditional_reason = "conditional fallback default (|| / ??)"
+                            elif field_info.get("has_mutating_reassignment"):
+                                is_conditional_target = True
+                                conditional_reason = "mutating reassignment outside constructor"
+                            elif enclosing_container and enclosing_container in class_injected_param_types:
+                                c_params = tree["classes"][enclosing_container].get("constructor_params", [])
+                                assigned_p = field_info.get("assigned_param")
+                                if assigned_p and assigned_p in c_params:
+                                    p_idx = c_params.index(assigned_p)
+                                    injected = class_injected_param_types[enclosing_container].get(p_idx, set())
+                                    if injected:
+                                        # Overriding argument passed
+                                        if any(inj != primary_target_type and inj not in self._target_classes for inj in injected):
+                                            is_conditional_target = True
+                                            conditional_reason = f"constructor parameter default overridden by argument ({', '.join(sorted(injected))})"
+                        if not is_conditional_target and cs.get("is_parameter_default"):
                             is_conditional_target = True
-                            conditional_reason = "mutating reassignment outside constructor"
-                        elif enclosing_container and enclosing_container in class_injected_param_types:
-                            c_params = tree["classes"][enclosing_container].get("constructor_params", [])
-                            assigned_p = field_info.get("assigned_param")
-                            if assigned_p and assigned_p in c_params:
-                                p_idx = c_params.index(assigned_p)
-                                injected = class_injected_param_types[enclosing_container].get(p_idx, set())
-                                if injected:
-                                    # Overriding argument passed
-                                    if any(inj != primary_target_type and inj not in self._target_classes for inj in injected):
-                                        is_conditional_target = True
-                                        conditional_reason = f"constructor parameter default overridden by argument ({', '.join(sorted(injected))})"
+                            conditional_reason = "parameter default (conditional by syntax)"
 
                     # Execute Sub-case C1: Concrete Direct Call / Test Coverage / Conditional Candidate
                     if is_concrete_target:
@@ -2481,11 +2621,15 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
                                             break
 
                             iface_target = f"symbol:{bound_type}::{method_name}@{iface_rel_file}"
-                            implementors = sorted(list(interface_to_implementors.get(bound_type, set())))
-                            implementor_files = sorted(list(interface_to_implementor_files.get(bound_type, set())))
-                            if not implementors and primary_target_type:
-                                implementors = [primary_target_type]
-                                implementor_files = [target_rel_file]
+                            implementors = sorted(list(set([c for c, _ in compatible_implementors])))
+                            implementor_files = sorted(list(set([f for _, f in compatible_implementors])))
+                            if not implementors and primary_target_type in class_definitions:
+                                tgt_cls_m = class_definitions[primary_target_type][2].get("methods", {}).get(method_name)
+                                iface_info = interface_definitions[bound_type][2] if bound_type in interface_definitions else None
+                                iface_m = iface_info.get("methods", {}).get(method_name) if iface_info else None
+                                if (not iface_m or check_method_signature_compatibility(iface_m, tgt_cls_m)):
+                                    implementors = [primary_target_type]
+                                    implementor_files = [target_rel_file]
 
                             edge = UnifiedImpactEdge.create_indirect_dispatch(
                                 source=caller_id,
@@ -2506,11 +2650,8 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
                             )
                             result.edges.append(edge)
 
-                            # Emit structural implements edges
-                            for impl_name in implementors:
-                                impl_file = target_rel_file
-                                if impl_name in class_definitions:
-                                    impl_file = class_definitions[impl_name][1]
+                            # Emit structural implements edges ONLY for verified signature-compatible implementors
+                            for impl_name, impl_file in compatible_implementors:
                                 impl_sym = f"symbol:{impl_name}::{method_name}@{impl_file}"
                                 impl_key = (impl_sym, iface_target)
                                 if impl_key not in seen_implements_edges:
@@ -2520,11 +2661,12 @@ class TypeScriptSemanticAdapter(LanguageSemanticAdapter):
                                             source=impl_sym,
                                             target=iface_target,
                                             confidence=1.0,
-                                            evidence=f"Class '{impl_name}' implements interface '{bound_type}'",
+                                            evidence=f"Class '{impl_name}' structurally implements interface '{bound_type}.{method_name}'",
                                             attributes={
                                                 "implementing_class": impl_name,
                                                 "interface": bound_type,
                                                 "method": method_name,
+                                                "structural_satisfaction": True,
                                             },
                                         )
                                     )

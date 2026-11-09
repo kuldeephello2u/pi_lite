@@ -746,3 +746,180 @@ def test_export_type_and_barrel_segregation():
         assert len(type_edges) == 1
         assert "ConfigOptions" in type_edges[0].source
         assert type_edges[0].confidence == 0.60
+
+
+def test_constructor_default_unconditionally_conditional_without_overrides():
+    """Verify constructor default parameter (service: BillingService = new BillingService())
+    is conditional by syntax, even when NO overrides are observed in the workspace.
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        (root / "src").mkdir()
+
+        target_file = root / "src" / "BillingService.ts"
+        target_file.write_text("""
+        export class BillingService {
+          public processPayment(): boolean { return true; }
+        }
+        """)
+
+        gateway_file = root / "src" / "Gateway.ts"
+        gateway_file.write_text("""
+        import { BillingService } from "./BillingService";
+
+        export class Gateway {
+          constructor(
+            private service: BillingService = new BillingService()
+          ) {}
+
+          public run(): boolean {
+            return this.service.processPayment();
+          }
+        }
+        """)
+
+        adapter = TypeScriptSemanticAdapter()
+        entities, targets, target_types, class_to_methods = adapter.extract_definitions(
+            target_file, "src/BillingService.ts", ["processPayment"]
+        )
+        cand_files, _, _ = adapter.discover_candidates(
+            root, set(targets), {"BillingService"}, target_types, {target_file}
+        )
+        res = adapter.analyze_candidates(
+            cand_files, root, set(targets), target_types, {"BillingService"}, "src/BillingService.ts", class_to_methods
+        )
+
+        # 1. Gateway::run must NOT be in direct_callers
+        assert not any("Gateway::run" in c for c in res.direct_callers)
+        assert len(res.direct_callers) == 0
+
+        # 2. Must be classified as conditional candidate with connects_to and confidence=0.50
+        cond_edges = [
+            e for e in res.edges
+            if e.relationship == EdgeRelationship.CONNECTS_TO.value and e.classification == "conditional_target_candidate"
+        ]
+        assert len(cond_edges) == 1
+        assert "Gateway::run" in cond_edges[0].source
+        assert cond_edges[0].confidence == 0.50
+        assert "constructor parameter default" in cond_edges[0].evidence
+
+
+def test_structural_interface_satisfaction_signature_compatibility():
+    """Verify structural interface satisfaction requires signature compatibility:
+    - A compatible class without explicit 'implements' receives verified structural implements edge.
+    - An incompatible class with conflicting parameter types receives NO implements edge and is rejected.
+    - An incompatible class with conflicting return type receives NO implements edge.
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        (root / "src").mkdir()
+
+        target_file = root / "src" / "IBillingService.ts"
+        target_file.write_text("""
+        export interface PaymentReceipt {
+          id: string;
+          success: boolean;
+        }
+
+        export interface IBillingService {
+          processPayment(orderId: string, amount: number): PaymentReceipt;
+        }
+        """)
+
+        # 1. Structurally compatible class (no explicit implements)
+        compat_file = root / "src" / "CompatibleBillingService.ts"
+        compat_file.write_text("""
+        import { PaymentReceipt } from "./IBillingService";
+
+        export class CompatibleBillingService {
+          public processPayment(orderId: string, amount: number): PaymentReceipt {
+            return { id: orderId, success: true };
+          }
+        }
+        """)
+
+        # 2. Incompatible parameter types (number vs string, boolean vs number)
+        incompat_params_file = root / "src" / "IncompatibleParamsService.ts"
+        incompat_params_file.write_text("""
+        import { PaymentReceipt } from "./IBillingService";
+
+        export class IncompatibleParamsService {
+          public processPayment(orderId: number, amount: boolean): PaymentReceipt {
+            return { id: String(orderId), success: amount };
+          }
+        }
+        """)
+
+        # 3. Incompatible return type (boolean vs PaymentReceipt)
+        incompat_ret_file = root / "src" / "IncompatibleReturnService.ts"
+        incompat_ret_file.write_text("""
+        export class IncompatibleReturnService {
+          public processPayment(orderId: string, amount: number): boolean {
+            return true;
+          }
+        }
+        """)
+
+        # 4. Consumer dispatching through interface
+        consumer_file = root / "src" / "PaymentDispatcher.ts"
+        consumer_file.write_text("""
+        import { IBillingService, PaymentReceipt } from "./IBillingService";
+
+        export class PaymentDispatcher {
+          constructor(private billing: IBillingService) {}
+
+          public dispatch(orderId: string, amount: number): PaymentReceipt {
+            return this.billing.processPayment(orderId, amount);
+          }
+        }
+        """)
+
+        # 5. Consumer calling incompatible class (negative control)
+        incompat_caller_file = root / "src" / "IncompatibleCaller.ts"
+        incompat_caller_file.write_text("""
+        import { IncompatibleParamsService } from "./IncompatibleParamsService";
+
+        export class IncompatibleCaller {
+          constructor(private svc: IncompatibleParamsService) {}
+
+          public run(): void {
+            this.svc.processPayment(123, true);
+          }
+        }
+        """)
+
+        adapter = TypeScriptSemanticAdapter()
+        entities, targets, target_types, class_to_methods = adapter.extract_definitions(
+            target_file, "src/IBillingService.ts", ["processPayment"]
+        )
+        cand_files, _, _ = adapter.discover_candidates(
+            root, set(targets), {"IBillingService"}, target_types, {target_file}
+        )
+        res = adapter.analyze_candidates(
+            cand_files, root, set(targets), target_types, {"IBillingService"}, "src/IBillingService.ts", class_to_methods
+        )
+
+        # A. Indirect dispatch edge through interface
+        indirect_edges = [e for e in res.edges if e.relationship == EdgeRelationship.DISPATCHES_INDIRECT.value]
+        assert len(indirect_edges) == 1
+        ind_edge = indirect_edges[0]
+        assert "PaymentDispatcher::dispatch" in ind_edge.source
+        assert ind_edge.target == "symbol:IBillingService::processPayment@src/IBillingService.ts"
+
+        # B. ONLY CompatibleBillingService is in implemented_by
+        implementors = set(ind_edge.attributes.get("implemented_by", []))
+        assert "CompatibleBillingService" in implementors
+        assert "IncompatibleParamsService" not in implementors
+        assert "IncompatibleReturnService" not in implementors
+
+        # C. Exactly ONE structural implements edge created, targeting CompatibleBillingService
+        implements_edges = [e for e in res.edges if e.relationship == EdgeRelationship.IMPLEMENTS.value]
+        assert len(implements_edges) == 1
+        impl_edge = implements_edges[0]
+        assert "CompatibleBillingService::processPayment" in impl_edge.source
+        assert impl_edge.target == "symbol:IBillingService::processPayment@src/IBillingService.ts"
+        assert impl_edge.attributes.get("structural_satisfaction") is True
+
+        # D. IncompatibleCaller is rejected as negative control
+        assert len(res.direct_callers) == 0
+        assert not any("IncompatibleCaller" in e.source for e in res.edges)

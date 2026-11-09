@@ -4,8 +4,8 @@ import { OrderResult } from "@interfaces/IOrderService";
 export class CheckoutController {
   private orderService: OrderService;
 
-  constructor(orderService?: OrderService) {
-    this.orderService = orderService ?? new OrderService();
+  constructor() {
+    this.orderService = new OrderService();
   }
 
   /**
@@ -16,4 +16,3 @@ export class CheckoutController {
     return this.orderService.processOrder(orderId);
   }
 }
-
