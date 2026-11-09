@@ -1,0 +1,60 @@
+{
+  "milestone": "Phase 12A.1 \u2014 Real-Repository Memory & Latency Audit",
+  "timestamp": "2026-11-09T17:53:09Z",
+  "root_cause_of_previous_anomaly": "resource.getrusage(RUSAGE_SELF).ru_maxrss is monotonically non-decreasing in a single long-lived Python process. Sequential benchmarking inherited the peak process RSS (2,050.4 MB) from earlier AST allocations across all four iterations.",
+  "methodology": "Isolated subprocess per repository execution measuring baseline proc VmRSS, post-query VmRSS, Linux ru_maxrss, indexing duration, and warm percentile latencies.",
+  "results": [
+    {
+      "baseline_rss_mb": 26.16,
+      "engine_init_rss_mb": 26.16,
+      "post_cold_rss_mb": 45.16,
+      "peak_rss_mb": 44.96,
+      "delta_rss_mb": 18.8,
+      "indexing_time_ms": 337.5,
+      "cold_latency_ms": 337.5,
+      "warm_p50_ms": 134.02,
+      "warm_p95_ms": 316.93,
+      "language": "python",
+      "repository": "pallets/click"
+    },
+    {
+      "baseline_rss_mb": 26.06,
+      "engine_init_rss_mb": 26.06,
+      "post_cold_rss_mb": 32.59,
+      "peak_rss_mb": 33.57,
+      "delta_rss_mb": 7.51,
+      "indexing_time_ms": 409.27,
+      "cold_latency_ms": 409.27,
+      "warm_p50_ms": 474.12,
+      "warm_p95_ms": 507.53,
+      "language": "typescript",
+      "repository": "colinhacks/zod"
+    },
+    {
+      "baseline_rss_mb": 26.09,
+      "engine_init_rss_mb": 26.09,
+      "post_cold_rss_mb": 29.58,
+      "peak_rss_mb": 29.94,
+      "delta_rss_mb": 3.85,
+      "indexing_time_ms": 102.0,
+      "cold_latency_ms": 102.0,
+      "warm_p50_ms": 107.79,
+      "warm_p95_ms": 127.73,
+      "language": "java",
+      "repository": "square/javapoet"
+    },
+    {
+      "baseline_rss_mb": 26.16,
+      "engine_init_rss_mb": 26.16,
+      "post_cold_rss_mb": 67.91,
+      "peak_rss_mb": 92.25,
+      "delta_rss_mb": 66.09,
+      "indexing_time_ms": 2738.53,
+      "cold_latency_ms": 2738.53,
+      "warm_p50_ms": 3165.33,
+      "warm_p95_ms": 3266.81,
+      "language": "cpp",
+      "repository": "fmtlib/fmt"
+    }
+  ]
+}
