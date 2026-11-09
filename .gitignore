@@ -175,3 +175,4 @@ build/
 *.orig
 *.rej
 tmp/
+external_eval/
