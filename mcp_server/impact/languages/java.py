@@ -1098,63 +1098,282 @@ class JavaASTParser:
 
 
 # ---------------------------------------------------------------------------
-# Java Overload Resolution Helper
+# Java Overload Resolution Engine (JLS §15.12.2 Implementation)
 # ---------------------------------------------------------------------------
+
+def is_java_subtype(sub: str, sup: str, known_subtypes: Optional[Dict[str, Set[str]]] = None) -> bool:
+    """Check if sub is a subtype of sup in Java reference type system.
+    
+    Enforces strict directionality: String is a CharSequence, but CharSequence is NOT a String.
+    """
+    sub_c = sub.split(".")[-1].replace("...", "")
+    sup_c = sup.split(".")[-1].replace("...", "")
+
+    if sub_c == sup_c:
+        return True
+
+    # Primitives do not participate in reference subtyping
+    if sub_c in PRIMITIVE_WIDENINGS or sup_c in PRIMITIVE_WIDENINGS:
+        return False
+
+    # Universal reference supertype
+    if sup_c in ("Object", "java.lang.Object"):
+        return True
+
+    # Null type is subtype of every reference type
+    if sub_c == "null":
+        return True
+
+    # String subtyping
+    if sub_c in ("String", "java.lang.String"):
+        return sup_c in ("CharSequence", "Comparable", "Serializable", "Object")
+
+    # Number boxed types
+    if sub_c in ("Byte", "Short", "Integer", "Long", "Float", "Double"):
+        return sup_c in ("Number", "Comparable", "Serializable", "Object")
+
+    # Known class/interface inheritance hierarchy in workspace
+    if known_subtypes and sub_c in known_subtypes:
+        if sup_c in known_subtypes[sub_c]:
+            return True
+
+    return False
+
+
+def is_param_more_specific(p1: str, p2: str, known_subtypes: Optional[Dict[str, Set[str]]] = None) -> bool:
+    """Check if parameter type p1 is strictly more specific than parameter type p2 (JLS §15.12.2.5)."""
+    p1_c = p1.split(".")[-1].replace("...", "")
+    p2_c = p2.split(".")[-1].replace("...", "")
+
+    if p1_c == p2_c:
+        return True
+
+    # Between primitives: p1 is more specific than p2 if p1 widens to p2
+    if p1_c in PRIMITIVE_WIDENINGS and p2_c in PRIMITIVE_WIDENINGS:
+        return p2_c in PRIMITIVE_WIDENINGS[p1_c]
+
+    # Between reference types: p1 is more specific than p2 if p1 is a subtype of p2
+    return is_java_subtype(p1, p2, known_subtypes)
+
+
+def resolve_java_overload(
+    methods: List[JavaMethod],
+    arg_types: List[str],
+    known_subtypes: Optional[Dict[str, Set[str]]] = None,
+) -> Tuple[Optional[JavaMethod], str]:
+    """Resolve method overload according to Java Language Specification (JLS §15.12.2).
+    
+    Phases:
+    - Phase 1: Identify Matching Arity Applicable Methods (Subtyping & Primitive Widening, no boxing/varargs)
+    - Phase 2: Identify Matching Arity Applicable Methods with Boxing/Unboxing
+    - Phase 3: Identify Applicable Variable Arity Methods (Varargs)
+    - Most Specific Selection: Select unique maximally specific method or FAIL CLOSED on ambiguity.
+    
+    Returns:
+        (resolved_method, status) where status is:
+        "UNIQUE_MATCH", "AMBIGUOUS_OVERLOAD", "INCOMPATIBLE", or "UNRESOLVED_ARGUMENTS"
+    """
+    if not methods:
+        return None, "INCOMPATIBLE"
+
+    # If any argument type cannot be resolved or is unknown, fail closed to candidate
+    if any(a in ("?", "unknown", "unresolved", "") for a in arg_types):
+        return None, "UNRESOLVED_ARGUMENTS"
+
+    n = len(arg_types)
+
+    # -----------------------------------------------------------------------
+    # Phase 1: Strict Invocation (Subtyping & Primitive Widening, no boxing/varargs)
+    # -----------------------------------------------------------------------
+    phase1_candidates: List[JavaMethod] = []
+    for m in methods:
+        params = m.parameters
+        # In Phase 1, varargs methods only match if arity matches fixed parameter count
+        if any(p.type_name.endswith("...") for p in params):
+            if len(params) != n:
+                continue
+        elif len(params) != n:
+            continue
+
+        applicable = True
+        for a, p in zip(arg_types, [p.type_name for p in params]):
+            a_c = a.split(".")[-1]
+            p_c = p.split(".")[-1].replace("...", "")
+
+            if a_c == "null":
+                if p_c in PRIMITIVE_WIDENINGS:
+                    applicable = False
+                    break
+                continue
+
+            if a_c in PRIMITIVE_WIDENINGS:
+                # Primitive widening only
+                if p_c == a_c or p_c in PRIMITIVE_WIDENINGS.get(a_c, set()):
+                    continue
+                else:
+                    applicable = False
+                    break
+            else:
+                # Reference subtyping only (no unboxing in Phase 1)
+                if p_c in PRIMITIVE_WIDENINGS:
+                    applicable = False
+                    break
+                if not is_java_subtype(a, p, known_subtypes):
+                    applicable = False
+                    break
+
+        if applicable:
+            phase1_candidates.append(m)
+
+    # -----------------------------------------------------------------------
+    # Phase 2: Loose Invocation (with Boxing/Unboxing, without Varargs)
+    # -----------------------------------------------------------------------
+    phase2_candidates: List[JavaMethod] = []
+    if not phase1_candidates:
+        for m in methods:
+            params = m.parameters
+            if any(p.type_name.endswith("...") for p in params) and len(params) != n:
+                continue
+            if len(params) != n:
+                continue
+
+            applicable = True
+            for a, p in zip(arg_types, [p.type_name for p in params]):
+                a_c = a.split(".")[-1]
+                p_c = p.split(".")[-1].replace("...", "")
+
+                if a_c == "null":
+                    if p_c in PRIMITIVE_WIDENINGS:
+                        applicable = False
+                        break
+                    continue
+
+                if a_c in PRIMITIVE_WIDENINGS and p_c not in PRIMITIVE_WIDENINGS:
+                    # Boxing conversion: e.g. int -> Integer -> Number -> Object
+                    boxed = BOXED_TYPES.get(a_c, "")
+                    if is_java_subtype(boxed, p, known_subtypes):
+                        continue
+                    else:
+                        applicable = False
+                        break
+                elif a_c not in PRIMITIVE_WIDENINGS and p_c in PRIMITIVE_WIDENINGS:
+                    # Unboxing conversion: e.g. Integer -> int -> long
+                    unboxed = UNBOXED_TYPES.get(a_c, "")
+                    if unboxed == p_c or p_c in PRIMITIVE_WIDENINGS.get(unboxed, set()):
+                        continue
+                    else:
+                        applicable = False
+                        break
+                elif a_c in PRIMITIVE_WIDENINGS and p_c in PRIMITIVE_WIDENINGS:
+                    if a_c == p_c or p_c in PRIMITIVE_WIDENINGS.get(a_c, set()):
+                        continue
+                    else:
+                        applicable = False
+                        break
+                else:
+                    if is_java_subtype(a, p, known_subtypes):
+                        continue
+                    else:
+                        applicable = False
+                        break
+
+            if applicable:
+                phase2_candidates.append(m)
+
+    # -----------------------------------------------------------------------
+    # Phase 3: Variable Arity Invocation (Varargs)
+    # -----------------------------------------------------------------------
+    phase3_candidates: List[JavaMethod] = []
+    if not phase1_candidates and not phase2_candidates:
+        for m in methods:
+            params = m.parameters
+            if not any(p.type_name.endswith("...") for p in params):
+                continue
+            fixed_count = len(params) - 1
+            if n < fixed_count:
+                continue
+
+            vararg_type = params[-1].type_name.replace("...", "").strip()
+            applicable = True
+            for i in range(fixed_count):
+                a_t = arg_types[i]
+                p_t = params[i].type_name
+                a_c = a_t.split(".")[-1]
+                p_c = p_t.split(".")[-1]
+                if is_java_subtype(a_t, p_t, known_subtypes) or (a_c in PRIMITIVE_WIDENINGS and p_c in PRIMITIVE_WIDENINGS.get(a_c, set())):
+                    continue
+                else:
+                    applicable = False
+                    break
+
+            if applicable:
+                for i in range(fixed_count, n):
+                    a_t = arg_types[i]
+                    a_c = a_t.split(".")[-1]
+                    v_c = vararg_type.split(".")[-1]
+                    if is_java_subtype(a_t, vararg_type, known_subtypes) or (a_c in PRIMITIVE_WIDENINGS and v_c in PRIMITIVE_WIDENINGS.get(a_c, set())):
+                        continue
+                    else:
+                        applicable = False
+                        break
+
+            if applicable:
+                phase3_candidates.append(m)
+
+    winning = phase1_candidates or phase2_candidates or phase3_candidates
+    if not winning:
+        return None, "INCOMPATIBLE"
+
+    if len(winning) == 1:
+        return winning[0], "UNIQUE_MATCH"
+
+    # -----------------------------------------------------------------------
+    # Most Specific Method Selection (JLS §15.12.2.5)
+    # -----------------------------------------------------------------------
+    strictly_most_specific: Optional[JavaMethod] = None
+    for cand in winning:
+        is_strictly_better = True
+        for other in winning:
+            if cand == other:
+                continue
+            # cand must be more specific than other for all parameter positions
+            for p_cand, p_other in zip([p.type_name for p in cand.parameters], [p.type_name for p in other.parameters]):
+                if not is_param_more_specific(p_cand, p_other, known_subtypes):
+                    is_strictly_better = False
+                    break
+            if not is_strictly_better:
+                break
+        if is_strictly_better:
+            strictly_most_specific = cand
+            break
+
+    if strictly_most_specific:
+        return strictly_most_specific, "UNIQUE_MATCH"
+    else:
+        # Ambiguous overload where neither candidate is more specific -> FAIL CLOSED
+        return None, "AMBIGUOUS_OVERLOAD"
+
 
 def check_overload_compatibility(
     param_types: List[str],
     arg_types: List[str],
 ) -> Tuple[bool, int]:
-    """Score overload compatibility between formal parameters and actual arguments.
-    
-    Returns:
-        (is_compatible, specificity_score)
-        Higher specificity score indicates more specific match.
-    """
-    if len(param_types) != len(arg_types):
-        return False, -1000
-
-    score = 0
-    for p_type, a_type in zip(param_types, arg_types):
-        p_clean = p_type.split(".")[-1]
-        a_clean = a_type.split(".")[-1]
-
-        # Null argument matches any reference type
-        if a_type == "null":
-            if p_clean in PRIMITIVE_WIDENINGS:
-                return False, -1000  # Null cannot match primitive
-            score += 1
-            continue
-
-        # Exact match
-        if p_type == a_type or p_clean == a_clean:
-            score += 10
-            continue
-
-        # Primitive widening
-        if a_clean in PRIMITIVE_WIDENINGS and p_clean in PRIMITIVE_WIDENINGS.get(a_clean, set()):
-            score += 5
-            continue
-
-        # Boxing / Unboxing
-        if BOXED_TYPES.get(a_clean) == p_clean or UNBOXED_TYPES.get(a_clean) == p_clean:
-            score += 4
-            continue
-
-        # Object / Universal match
-        if p_clean in ("Object", "Serializable", "Comparable"):
-            score += 2
-            continue
-
-        # Subtyping / String / CharSequence
-        if p_clean == "CharSequence" and a_clean == "String":
-            score += 6
-            continue
-
-        # Incompatible argument
-        return False, -1000
-
-    return True, score
+    """Legacy helper maintained for backward compatibility with existing tests."""
+    temp_m = JavaMethod(
+        name="test",
+        return_type="void",
+        parameters=[JavaParam(f"p{i}", t, []) for i, t in enumerate(param_types)],
+        modifiers=set(),
+        annotations=[],
+        line=1,
+        is_test=False,
+        throws=[],
+        signature=f"test({','.join(param_types)})",
+    )
+    res, status = resolve_java_overload([temp_m], arg_types)
+    if status == "UNIQUE_MATCH":
+        return True, 10
+    return False, -1000
 
 
 # ---------------------------------------------------------------------------
@@ -1634,30 +1853,36 @@ class JavaSemanticAdapter(LanguageSemanticAdapter):
                     ]
 
                     if target_methods:
-                        # Score overloads
-                        scored_candidates: List[Tuple[JavaMethod, int]] = []
-                        for tm in target_methods:
-                            param_types = [p.type_name for p in tm.parameters]
-                            compat, score = check_overload_compatibility(param_types, cs.inferred_arg_types)
-                            if compat:
-                                scored_candidates.append((tm, score))
-
-                        if not scored_candidates:
+                        matched_method, overload_status = resolve_java_overload(target_methods, cs.inferred_arg_types)
+                        if overload_status == "INCOMPATIBLE":
                             # Incompatible arguments for all overloads of target method -> REJECT
                             target_overload_matched = False
+                        elif overload_status in ("AMBIGUOUS_OVERLOAD", "UNRESOLVED_ARGUMENTS"):
+                            # Ambiguous overload or unresolved arguments -> FAIL CLOSED
+                            caller_label = f"{enclosing_class}::{enclosing_method}" if enclosing_class else enclosing_method
+                            cand_label = f"{cf_rel}::{caller_label} (heuristic: {overload_status.lower()}, confidence=0.50)"
+                            if cand_label not in result.heuristic_candidates:
+                                result.heuristic_candidates.append(cand_label)
+                            caller_id = f"symbol:{caller_label}@{cf_rel}"
+                            target_endpoint = f"symbol:{primary_target_type}::{m_name}@{target_rel_file}"
+                            result.edges.append(
+                                UnifiedImpactEdge(
+                                    source=caller_id,
+                                    target=target_endpoint,
+                                    relationship=EdgeRelationship.CONNECTS_TO.value,
+                                    confidence=0.50,
+                                    tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                    severity=ImpactSeverity.LOW.value,
+                                    evidence=f"Overload resolution failed closed ({overload_status.lower()}) for {m_name}",
+                                    classification=overload_status.lower(),
+                                    hop_distance=1,
+                                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                    attributes={"container_class": primary_target_type, "line_number": cs_line},
+                                )
+                            )
+                            target_overload_matched = False
                         else:
-                            scored_candidates.sort(key=lambda x: x[1], reverse=True)
-                            best_method, best_score = scored_candidates[0]
-                            # Check for ambiguity: multiple top-scoring overloads
-                            if len(scored_candidates) > 1 and scored_candidates[1][1] == best_score:
-                                # Ambiguous overload -> Fail closed to candidate
-                                caller_label = f"{enclosing_class}::{enclosing_method}"
-                                cand_label = f"{cf_rel}::{caller_label} (heuristic: ambiguous_overload, confidence=0.50)"
-                                if cand_label not in result.heuristic_candidates:
-                                    result.heuristic_candidates.append(cand_label)
-                                target_overload_matched = False
-                            else:
-                                canonical_signature = best_method.signature
+                            canonical_signature = matched_method.signature if matched_method else f"{m_name}(...)"
 
                 if not target_overload_matched:
                     continue

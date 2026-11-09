@@ -20,9 +20,13 @@ import pytest
 
 from mcp_server.impact.languages.java import (
     JavaASTParser,
+    JavaMethod,
+    JavaParam,
     JavaSemanticAdapter,
     JavaToken,
     check_overload_compatibility,
+    is_java_subtype,
+    resolve_java_overload,
     tokenize_java,
 )
 from mcp_server.impact.models import (
@@ -159,14 +163,26 @@ def test_java_overload_resolution_exact_match():
 
 
 def test_java_overload_resolution_primitive_widening():
-    """Verify overload resolution respects primitive widening hierarchy."""
-    # byte -> short -> int -> long -> float -> double
-    # Calling with int: int should match int (exact: 10), then long (widening: 5), then Object (2)
-    _, score_exact = check_overload_compatibility(["int"], ["int"])
-    _, score_widening = check_overload_compatibility(["long"], ["int"])
-    _, score_obj = check_overload_compatibility(["Object"], ["int"])
+    """Verify overload resolution respects primitive widening hierarchy and Phase 1 specificity."""
+    m_int = _make_method("compute", ["int"])
+    m_long = _make_method("compute", ["long"])
+    m_double = _make_method("compute", ["double"])
+    m_obj = _make_method("compute", ["Object"])
 
-    assert score_exact > score_widening > score_obj > 0
+    # int arg with int, long, double, Object -> selects int (exact match)
+    m_res1, status1 = resolve_java_overload([m_int, m_long, m_double, m_obj], ["int"])
+    assert status1 == "UNIQUE_MATCH"
+    assert m_res1 == m_int
+
+    # int arg with long, double, Object -> selects long (closer widening in Phase 1)
+    m_res2, status2 = resolve_java_overload([m_long, m_double, m_obj], ["int"])
+    assert status2 == "UNIQUE_MATCH"
+    assert m_res2 == m_long
+
+    # int arg with double and Object -> selects double (Phase 1 widening over Phase 2 boxing to Object)
+    m_res3, status3 = resolve_java_overload([m_double, m_obj], ["int"])
+    assert status3 == "UNIQUE_MATCH"
+    assert m_res3 == m_double
 
 
 def test_java_overload_resolution_boxing():
@@ -444,3 +460,76 @@ def test_java_canonical_symbol_id_formatting():
     canonical_id = ent.metadata.get("canonical_symbol_id", "")
     assert "com.example.orders.OrderService::processOrder" in canonical_id
     assert "String" in canonical_id or "java.lang.String" in canonical_id
+
+
+def _make_method(name: str, param_types: list[str], is_varargs: bool = False) -> JavaMethod:
+    return JavaMethod(
+        name=name,
+        return_type="void",
+        parameters=[JavaParam(f"p{i}", t, []) for i, t in enumerate(param_types)],
+        modifiers=set(),
+        annotations=[],
+        line=1,
+        is_test=False,
+        throws=[],
+        signature=f"{name}({','.join(param_types)})",
+    )
+
+
+def test_java_jls_phase1_widening_over_phase2_boxing():
+    """JLS §15.12.2: int arg with process(long) vs process(Integer) selects long (widening over boxing)."""
+    m_long = _make_method("process", ["long"])
+    m_int_box = _make_method("process", ["Integer"])
+
+    m_res, status = resolve_java_overload([m_long, m_int_box], ["int"])
+    assert status == "UNIQUE_MATCH"
+    assert m_res == m_long
+    assert m_res.signature == "process(long)"
+
+
+def test_java_jls_phase1_subtyping_most_specific_and_directionality():
+    """JLS §15.12.2: String arg with process(Object) vs process(CharSequence) selects CharSequence."""
+    m_obj = _make_method("process", ["Object"])
+    m_cseq = _make_method("process", ["CharSequence"])
+
+    # String argument: CharSequence is strictly more specific than Object
+    m_res, status = resolve_java_overload([m_obj, m_cseq], ["String"])
+    assert status == "UNIQUE_MATCH"
+    assert m_res == m_cseq
+    assert m_res.signature == "process(CharSequence)"
+
+    # Strict directionality test: CharSequence argument cannot be passed to a String parameter
+    m_str = _make_method("process", ["String"])
+    m_res2, status2 = resolve_java_overload([m_str], ["CharSequence"])
+    assert status2 == "INCOMPATIBLE"
+    assert m_res2 is None
+
+
+def test_java_jls_null_argument_ambiguous_fails_closed():
+    """JLS §15.12.2: null arg with unrelated reference types String vs Integer is ambiguous."""
+    m_str = _make_method("process", ["String"])
+    m_int = _make_method("process", ["Integer"])
+
+    m_res, status = resolve_java_overload([m_str, m_int], ["null"])
+    assert status == "AMBIGUOUS_OVERLOAD"
+    assert m_res is None
+
+
+def test_java_jls_fixed_arity_over_varargs():
+    """JLS §15.12.2: Fixed arity Phase 1 matching is preferred over Phase 3 varargs matching."""
+    m_fixed = _make_method("process", ["String", "String"])
+    m_varargs = _make_method("process", ["String..."], is_varargs=True)
+
+    m_res, status = resolve_java_overload([m_fixed, m_varargs], ["String", "String"])
+    assert status == "UNIQUE_MATCH"
+    assert m_res == m_fixed
+    assert m_res.signature == "process(String,String)"
+
+
+def test_java_jls_unresolved_argument_fails_closed():
+    """Unresolved or unknown argument type fails closed to candidate (not authoritative direct call)."""
+    m_str = _make_method("process", ["String"])
+    m_res, status = resolve_java_overload([m_str], ["?"])
+    assert status == "UNRESOLVED_ARGUMENTS"
+    assert m_res is None
+
