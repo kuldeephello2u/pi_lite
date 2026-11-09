@@ -424,6 +424,7 @@ class CSharpFileTree:
     usings: List[CSharpUsing] = field(default_factory=list)
     classes: Dict[str, CSharpClass] = field(default_factory=dict)
     extension_methods: List[CSharpFunction] = field(default_factory=list)
+    di_registrations: Dict[str, List[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -434,8 +435,12 @@ class CSharpCallSite:
     line: int
     is_safe_call: bool = False
     is_event_subscription: bool = False
+    event_handler: str = ""
+    is_lambda_callback: bool = False
     is_dynamic: bool = False
     arg_count: Optional[int] = None
+    arg_types: List[Optional[str]] = field(default_factory=list)
+    named_args: Dict[str, Optional[str]] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -509,6 +514,17 @@ class CSharpASTParser:
                 continue
 
             self._consume()
+
+        # Extract ASP.NET Core DI registrations: services.AddScoped<Interface, Impl>()
+        for idx in range(len(self.tokens) - 5):
+            t0 = self.tokens[idx]
+            if t0.kind == "IDENT" and t0.val in ("AddScoped", "AddTransient", "AddSingleton"):
+                if self.tokens[idx + 1].val == "<":
+                    t_iface = self.tokens[idx + 2]
+                    if self.tokens[idx + 3].val == ",":
+                        t_impl = self.tokens[idx + 4]
+                        if self.tokens[idx + 5].val == ">":
+                            tree.di_registrations.setdefault(t_iface.val, []).append(t_impl.val)
 
         return tree
 
@@ -1064,6 +1080,64 @@ class CSharpCallSiteAnalyzer:
         if self.func.is_extension and self.func.extension_receiver_type:
             self.local_var_types["this"] = self.func.extension_receiver_type
 
+    def _infer_arg_type(self, toks: List[CSharpToken]) -> Optional[str]:
+        cleaned = [t for t in toks if t.kind not in ("WS", "COMMENT")]
+        if not cleaned:
+            return None
+
+        # String literals
+        if len(cleaned) == 1 and cleaned[0].kind == "STR":
+            return "string"
+
+        # Number literals
+        if len(cleaned) == 1 and cleaned[0].kind == "NUM":
+            v = cleaned[0].val
+            if v.endswith(("m", "M")):
+                return "decimal"
+            if v.endswith(("f", "F")):
+                return "float"
+            if v.endswith(("d", "D")) or "." in v:
+                return "double"
+            if v.endswith(("l", "L")):
+                return "long"
+            return "int"
+
+        # Boolean literals
+        if len(cleaned) == 1 and cleaned[0].kind == "KW" and cleaned[0].val in ("true", "false"):
+            return "bool"
+
+        # null literal
+        if len(cleaned) == 1 and cleaned[0].kind == "KW" and cleaned[0].val == "null":
+            return None
+
+        # Object creation: new Foo(...)
+        if cleaned[0].kind == "KW" and cleaned[0].val == "new" and len(cleaned) > 1:
+            if cleaned[1].kind == "IDENT":
+                return cleaned[1].val
+
+        # Local variable or field lookup
+        if len(cleaned) == 1 and cleaned[0].kind == "IDENT":
+            name = cleaned[0].val
+            if name in self.local_var_types:
+                return self.local_var_types[name].strip("?")
+
+        # Member access: obj.Prop
+        if len(cleaned) >= 3 and cleaned[0].kind == "IDENT" and cleaned[1].val == "." and cleaned[2].kind == "IDENT":
+            target_var = cleaned[0].val
+            prop_name = cleaned[2].val
+            if target_var in self.local_var_types:
+                t_cls = self.local_var_types[target_var].strip("?")
+                if t_cls in self.all_classes:
+                    c_obj = self.all_classes[t_cls]
+                    if prop_name in c_obj.properties:
+                        return c_obj.properties[prop_name].type_str.strip("?")
+
+        # Cast: (string) x
+        if len(cleaned) >= 3 and cleaned[0].val == "(" and cleaned[2].val == ")":
+            return cleaned[1].val.strip("?")
+
+        return None
+
     def analyze(self) -> List[CSharpCallSite]:
         callsites: List[CSharpCallSite] = []
         tokens = self.func.body_tokens
@@ -1103,7 +1177,7 @@ class CSharpCallSiteAnalyzer:
                     rhs_idx += 1
 
             # Detect event subscription: service.ProcessStarted += HandleProcess;
-            if tok.kind == "OP" and tok.val == "+=" and i > 0:
+            if tok.kind in ("OP", "SYM") and tok.val == "+=" and i > 0:
                 k = i - 1
                 ev_name = ""
                 rec_tokens = []
@@ -1112,6 +1186,22 @@ class CSharpCallSiteAnalyzer:
                     if k >= 2 and tokens[k - 1].val in (".", "?."):
                         rec_tokens.append(tokens[k - 2].val)
                 rec_expr = "".join(rec_tokens).strip()
+
+                handler_name = ""
+                is_lambda = False
+                h_idx = i + 1
+                h_toks: List[CSharpToken] = []
+                while h_idx < m and tokens[h_idx].val != ";":
+                    h_toks.append(tokens[h_idx])
+                    h_idx += 1
+
+                if any(t.val == "=>" for t in h_toks):
+                    is_lambda = True
+                else:
+                    id_toks = [t for t in h_toks if t.kind == "IDENT"]
+                    if id_toks:
+                        handler_name = id_toks[-1].val
+
                 if rec_expr and ev_name:
                     callsites.append(
                         CSharpCallSite(
@@ -1120,6 +1210,8 @@ class CSharpCallSiteAnalyzer:
                             method_name=ev_name,
                             line=tok.line,
                             is_event_subscription=True,
+                            event_handler=handler_name,
+                            is_lambda_callback=is_lambda,
                         )
                     )
 
@@ -1143,7 +1235,7 @@ class CSharpCallSiteAnalyzer:
                                 break
                             paren_bal -= 1
                         elif paren_bal == 0 and (
-                            ptok.val in (";", "{", "}", "=", ",", "return", "!", "&&", "||", "?", ":")
+                            ptok.val in (";", "{", "}", "=", ",", "return", "!", "&&", "||", "?", ":", "=>", "+=", "-=")
                             or (ptok.kind == "KW" and ptok.val in ("if", "while", "for", "foreach", "return", "throw", "await", "yield", "var"))
                         ):
                             break
@@ -1154,24 +1246,58 @@ class CSharpCallSiteAnalyzer:
 
                     arg_idx = i + 3
                     paren_depth = 1
-                    comma_count = 0
-                    has_tokens = False
+                    raw_args: List[List[CSharpToken]] = []
+                    curr_arg: List[CSharpToken] = []
+
                     while arg_idx < m and paren_depth > 0:
                         t_arg = tokens[arg_idx]
                         if t_arg.kind == "SYM" and t_arg.val == "(":
                             paren_depth += 1
+                            curr_arg.append(t_arg)
                         elif t_arg.kind == "SYM" and t_arg.val == ")":
                             paren_depth -= 1
                             if paren_depth == 0:
                                 break
-                        elif paren_depth == 1:
-                            if t_arg.kind == "SYM" and t_arg.val == ",":
-                                comma_count += 1
-                            elif t_arg.kind not in ("WS", "COMMENT"):
-                                has_tokens = True
+                            curr_arg.append(t_arg)
+                        elif paren_depth == 1 and t_arg.kind == "SYM" and t_arg.val == ",":
+                            if curr_arg:
+                                raw_args.append(curr_arg)
+                                curr_arg = []
+                        elif t_arg.kind not in ("WS", "COMMENT"):
+                            curr_arg.append(t_arg)
                         arg_idx += 1
 
-                    call_arg_count = ((comma_count + 1) if has_tokens else 0) if paren_depth == 0 else None
+                    if curr_arg:
+                        raw_args.append(curr_arg)
+
+                    arg_types: List[Optional[str]] = []
+                    named_args: Dict[str, Optional[str]] = {}
+
+                    for arg_toks in raw_args:
+                        clean_a = [t for t in arg_toks if t.kind not in ("WS", "COMMENT")]
+                        if len(clean_a) >= 2 and clean_a[0].kind == "IDENT" and clean_a[1].val == ":":
+                            n_param = clean_a[0].val
+                            n_type = self._infer_arg_type(clean_a[2:])
+                            named_args[n_param] = n_type
+                        else:
+                            a_type = self._infer_arg_type(arg_toks)
+                            arg_types.append(a_type)
+
+                    call_arg_count = len(raw_args)
+
+                    # Check if inside a lambda callback (e.g. += (s, e) => svc.Call())
+                    is_lambda_cb = False
+                    back_idx = i - 1
+                    seen_arrow = False
+                    seen_event_assign = False
+                    while back_idx >= 0 and tokens[back_idx].val not in (";", "{", "}"):
+                        if tokens[back_idx].val == "=>":
+                            seen_arrow = True
+                        if tokens[back_idx].val in ("+=", "-="):
+                            seen_event_assign = True
+                        back_idx -= 1
+                    if seen_arrow and seen_event_assign:
+                        is_lambda_cb = True
 
                     is_dynamic = False
                     rec_clean = receiver_expr.strip("?").strip()
@@ -1187,6 +1313,9 @@ class CSharpCallSiteAnalyzer:
                             is_safe_call=(op_val == "?."),
                             is_dynamic=is_dynamic,
                             arg_count=call_arg_count,
+                            arg_types=arg_types,
+                            named_args=named_args,
+                            is_lambda_callback=is_lambda_cb,
                         )
                     )
 
@@ -1206,6 +1335,7 @@ class CSharpSemanticAdapter(LanguageSemanticAdapter):
         self._all_classes: Dict[str, CSharpClass] = {}
         self._all_file_trees: Dict[str, CSharpFileTree] = {}
         self._extension_methods: List[CSharpFunction] = []
+        self._di_registrations: Dict[str, List[str]] = {}
 
     @property
     def language(self) -> str:
@@ -1215,32 +1345,152 @@ class CSharpSemanticAdapter(LanguageSemanticAdapter):
         return (".cs",)
 
     @staticmethod
-    def _is_applicable(fn: CSharpFunction, arg_count: Optional[int]) -> bool:
-        """Check if method signature is applicable to invocation argument count."""
-        if arg_count is None:
-            return True
-        params = fn.params[1:] if fn.is_extension else fn.params
-        has_params_keyword = any(p.is_params for p in params)
-        required = sum(1 for p in params if not p.default_val and not p.is_params)
-        total = len(params)
+    def _normalize_type(t: Optional[str]) -> Optional[str]:
+        if not t:
+            return None
+        clean = t.strip("?").strip()
+        if clean.startswith("System."):
+            clean = clean[7:]
+        mapping = {
+            "Int32": "int",
+            "Int64": "long",
+            "Int16": "short",
+            "Byte": "byte",
+            "SByte": "sbyte",
+            "Single": "float",
+            "Double": "double",
+            "Decimal": "decimal",
+            "String": "string",
+            "Boolean": "bool",
+            "Object": "object",
+            "Void": "void",
+        }
+        return mapping.get(clean, clean)
 
-        if has_params_keyword:
-            return arg_count >= required
-        return required <= arg_count <= total
+    def _is_type_compatible(self, param_type_str: str, arg_type: Optional[str]) -> bool:
+        """Determine whether an argument of inferred type `arg_type` is compatible with `param_type_str`."""
+        if arg_type is None:
+            return True
+
+        norm_param = self._normalize_type(param_type_str)
+        norm_arg = self._normalize_type(arg_type)
+
+        if not norm_param or not norm_arg:
+            return True
+
+        if norm_param in ("object", "dynamic", "var"):
+            return True
+
+        if norm_param == norm_arg:
+            return True
+
+        # Numeric implicit conversions
+        numeric_ranks = {
+            "short": 1,
+            "int": 2,
+            "long": 3,
+            "float": 4,
+            "double": 5,
+            "decimal": 4.5,
+        }
+        if norm_arg in numeric_ranks and norm_param in numeric_ranks:
+            if norm_arg == "int" and norm_param in ("long", "float", "double", "decimal"):
+                return True
+            if norm_arg == "short" and norm_param in ("int", "long", "float", "double", "decimal"):
+                return True
+            if norm_arg == "long" and norm_param in ("float", "double", "decimal"):
+                return True
+            if norm_arg == "float" and norm_param == "double":
+                return True
+            return False
+
+        # Incompatible primitives
+        primitives = {"int", "long", "short", "float", "double", "decimal", "string", "bool"}
+        if norm_arg in primitives or norm_param in primitives:
+            return False
+
+        # Class inheritance & interface implementation
+        if norm_arg in self._all_classes:
+            curr = norm_arg
+            while curr and curr in self._all_classes:
+                cls_obj = self._all_classes[curr]
+                if norm_param in cls_obj.implements_interfaces:
+                    return True
+                if cls_obj.extends_class == norm_param:
+                    return True
+                curr = cls_obj.extends_class
+
+        return False
+
+    def _is_applicable(
+        self,
+        fn: CSharpFunction,
+        arg_count: Optional[int],
+        arg_types: Optional[List[Optional[str]]] = None,
+        named_args: Optional[Dict[str, Optional[str]]] = None,
+    ) -> bool:
+        """Check if method signature is applicable to invocation arity, types, and named arguments."""
+        params = fn.params[1:] if fn.is_extension else fn.params
+        param_map = {p.name: p for p in params}
+
+        # Validate named arguments first
+        matched_named: Set[str] = set()
+        if named_args:
+            for p_name, arg_t in named_args.items():
+                if p_name not in param_map:
+                    return False
+                target_param = param_map[p_name]
+                matched_named.add(p_name)
+                if arg_t and not self._is_type_compatible(target_param.type_str, arg_t):
+                    return False
+
+        positional_params = [p for p in params if p.name not in matched_named]
+        has_params_keyword = any(p.is_params for p in positional_params)
+        required_positional = sum(1 for p in positional_params if not p.default_val and not p.is_params)
+        total_positional = len(positional_params)
+
+        pos_count = len(arg_types) if arg_types is not None else (arg_count or 0)
+
+        if not has_params_keyword and pos_count > total_positional:
+            return False
+        if pos_count < required_positional:
+            return False
+
+        if arg_types:
+            for idx, a_type in enumerate(arg_types):
+                if idx < len(positional_params):
+                    param = positional_params[idx]
+                    if param.is_params:
+                        elem_type = param.type_str.replace("[]", "")
+                        if not (self._is_type_compatible(elem_type, a_type) or self._is_type_compatible(param.type_str, a_type)):
+                            return False
+                    else:
+                        if not self._is_type_compatible(param.type_str, a_type):
+                            return False
+                elif has_params_keyword and len(positional_params) > 0 and positional_params[-1].is_params:
+                    elem_type = positional_params[-1].type_str.replace("[]", "")
+                    if not (self._is_type_compatible(elem_type, a_type) or self._is_type_compatible(positional_params[-1].type_str, a_type)):
+                        return False
+                else:
+                    return False
+
+        return True
 
     def resolve_method(
         self,
         receiver_type: str,
         method_name: str,
         arg_count: Optional[int] = None,
+        arg_types: Optional[List[Optional[str]]] = None,
+        named_args: Optional[Dict[str, Optional[str]]] = None,
     ) -> Tuple[Optional[str], str]:
         """Resolve method to its declaring container in C# AST.
 
         Follows C# static method invocation rules:
         1. Class member methods (matching name and parameter applicability)
         2. Superclass hierarchy methods
-        3. Extension methods targeting receiver_type
-        4. Fails closed on ambiguous extension collisions
+        3. Extension methods targeting receiver_type (when no member is applicable)
+        4. Fails closed on ambiguous extension or overload collisions
 
         Returns:
             (container_name, resolution_type)
@@ -1261,13 +1511,25 @@ class CSharpSemanticAdapter(LanguageSemanticAdapter):
                     candidate_members = [cls_obj.methods[method_name]]
 
                 applicable_members = [
-                    m for m in candidate_members if self._is_applicable(m, arg_count)
+                    m for m in candidate_members
+                    if self._is_applicable(m, arg_count, arg_types, named_args)
                 ]
-                if applicable_members:
-                    if curr == rec_clean:
-                        return curr, "class_member"
-                    else:
-                        return curr, "superclass_member"
+                if len(applicable_members) == 1:
+                    return curr, ("class_member" if curr == rec_clean else "superclass_member")
+                elif len(applicable_members) > 1:
+                    # Specificity tie-break
+                    exact_matches = []
+                    if arg_types:
+                        for m in applicable_members:
+                            p_types = [p.type_str for p in m.params]
+                            if any(self._normalize_type(p) == self._normalize_type(a) for p, a in zip(p_types, arg_types) if a):
+                                exact_matches.append(m)
+                    if len(exact_matches) == 1:
+                        return curr, ("class_member" if curr == rec_clean else "superclass_member")
+                    return None, "ambiguous_overload"
+
+                # In C#, if members exist on the class with the method name but NONE are applicable,
+                # section 7.6.5.2 specifies searching extension methods.
                 curr = cls_obj.extends_class
 
         # 2. Extension method lookup on receiver_type
@@ -1275,7 +1537,7 @@ class CSharpSemanticAdapter(LanguageSemanticAdapter):
             ext for ext in self._extension_methods
             if ext.extension_receiver_type == rec_clean
             and ext.name == method_name
-            and self._is_applicable(ext, arg_count)
+            and self._is_applicable(ext, arg_count, arg_types, named_args)
         ]
 
         if len(matching_extensions) == 1:
@@ -1315,6 +1577,11 @@ class CSharpSemanticAdapter(LanguageSemanticAdapter):
 
         for ext in tree.extension_methods:
             self._extension_methods.append(ext)
+
+        for iface, impls in tree.di_registrations.items():
+            for impl in impls:
+                if impl not in self._di_registrations.setdefault(iface, []):
+                    self._di_registrations[iface].append(impl)
 
         query_set = set(query_symbols)
         for cls_name, cls_obj in tree.classes.items():
@@ -1532,6 +1799,10 @@ class CSharpSemanticAdapter(LanguageSemanticAdapter):
                     self._all_classes[c_obj.fqcn] = c_obj
                 for ext in tree.extension_methods:
                     self._extension_methods.append(ext)
+                for iface, impls in tree.di_registrations.items():
+                    for impl in impls:
+                        if impl not in self._di_registrations.setdefault(iface, []):
+                            self._di_registrations[iface].append(impl)
             except Exception as e:
                 logger.debug(f"Error pre-parsing C# candidate {cf}: {e}")
 
@@ -1628,29 +1899,55 @@ class CSharpSemanticAdapter(LanguageSemanticAdapter):
 
                         # Event subscription handling
                         if cs.is_event_subscription:
+                            handler_target = f"symbol:{cls_name}::{cs.event_handler}@{cf_rel}" if cs.event_handler else (f"symbol:{primary_target_type}::{cs.method_name}@{target_rel_file}" if target_rel_file else f"symbol:{primary_target_type}::{cs.method_name}")
                             result.edges.append(
                                 UnifiedImpactEdge(
                                     source=caller_id,
-                                    target=f"symbol:{primary_target_type}::{cs.method_name}@{target_rel_file}" if target_rel_file else f"symbol:{primary_target_type}::{cs.method_name}",
+                                    target=handler_target,
                                     relationship=EdgeRelationship.CONNECTS_TO.value,
-                                    confidence=0.80,
+                                    confidence=0.85,
                                     tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
                                     severity=ImpactSeverity.MEDIUM.value,
-                                    evidence=f"Event callback subscription in {caller_label} to {cs.receiver_expr}.{cs.method_name}",
+                                    evidence=f"Event callback subscription in {caller_label} on {cs.receiver_expr}.{cs.method_name}",
                                     classification="deferred_callback_registration",
                                     hop_distance=1,
                                     resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
                                     attributes={
                                         "container_class": cls_name,
                                         "receiver": cs.receiver_expr,
-                                        "is_event": True,
+                                        "event": cs.method_name,
+                                        "handler": cs.event_handler,
+                                        "synchronous": False,
+                                        "is_deferred": True,
+                                        "is_lambda": cs.is_lambda_callback,
+                                        "line_number": cs.line,
                                     },
+                                )
+                            )
+                            result.entities.append(
+                                ImpactedEntity(
+                                    id=caller_id,
+                                    entity_type="symbol",
+                                    name=caller_label,
+                                    path=cf_rel,
+                                    confidence=0.85,
+                                    tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
+                                    severity=ImpactSeverity.MEDIUM.value,
+                                    reason=f"Event subscription on {cs.receiver_expr}.{cs.method_name}",
+                                    evidence=f"Subscription at line {cs.line}",
+                                    classification="deferred_callback_caller",
+                                    direct_or_transitive="transitive",
+                                    hop_distance=1,
+                                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                    metadata={"event": cs.method_name, "handler": cs.event_handler, "receiver": cs.receiver_expr, "line": cs.line, "synchronous": False},
                                 )
                             )
                             continue
 
-                        resolved_container, resolution_type = self.resolve_method(rec_clean, cs.method_name, cs.arg_count)
-                        if resolution_type == "ambiguous_extension":
+                        resolved_container, resolution_type = self.resolve_method(
+                            rec_clean, cs.method_name, cs.arg_count, cs.arg_types, cs.named_args
+                        )
+                        if resolution_type in ("ambiguous_extension", "ambiguous_overload"):
                             continue
 
                         is_concrete_target = False
@@ -1707,6 +2004,48 @@ class CSharpSemanticAdapter(LanguageSemanticAdapter):
                                 )
                                 continue
 
+                            if cs.is_lambda_callback:
+                                edge = UnifiedImpactEdge(
+                                    source=caller_id,
+                                    target=target_endpoint,
+                                    relationship=EdgeRelationship.CONNECTS_TO.value,
+                                    confidence=0.85,
+                                    tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
+                                    severity=ImpactSeverity.MEDIUM.value,
+                                    evidence=f"Deferred lambda callback in {caller_label} invokes {container_to_use}::{cs.method_name}",
+                                    classification="deferred_callback_invocation",
+                                    hop_distance=1,
+                                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                    attributes={
+                                        "container_class": container_to_use,
+                                        "receiver": cs.receiver_expr,
+                                        "synchronous": False,
+                                        "is_deferred": True,
+                                        "is_lambda": True,
+                                        "line_number": cs.line,
+                                    },
+                                )
+                                result.edges.append(edge)
+                                result.entities.append(
+                                    ImpactedEntity(
+                                        id=caller_id,
+                                        entity_type="symbol",
+                                        name=caller_label,
+                                        path=cf_rel,
+                                        confidence=0.85,
+                                        tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
+                                        severity=ImpactSeverity.MEDIUM.value,
+                                        reason=f"Deferred lambda callback invocation of {container_to_use}::{cs.method_name}",
+                                        evidence=f"Callsite at line {cs.line}",
+                                        classification="deferred_callback_caller",
+                                        direct_or_transitive="transitive",
+                                        hop_distance=1,
+                                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                        metadata={"target_symbol": cs.method_name, "receiver": cs.receiver_expr, "line": cs.line, "is_deferred": True, "synchronous": False},
+                                    )
+                                )
+                                continue
+
                             caller_sym_str = f"{cf_rel}::{caller_label}"
                             if caller_sym_str not in result.direct_callers:
                                 result.direct_callers.append(caller_sym_str)
@@ -1728,6 +2067,23 @@ class CSharpSemanticAdapter(LanguageSemanticAdapter):
                                 edge_attrs["execution_condition"] = "nullable_receiver_access"
                                 entity_meta["conditional_execution"] = True
                                 entity_meta["execution_condition"] = "nullable_receiver_access"
+
+                            called_cls = self._all_classes.get(container_to_use)
+                            called_method = called_cls.methods.get(cs.method_name) if called_cls else None
+                            if called_method:
+                                if called_method.is_virtual:
+                                    edge_attrs["is_virtual"] = True
+                                    edge_attrs["overridden_by"] = [
+                                        sub_name for sub_name, sub_cls in self._all_classes.items()
+                                        if sub_cls.extends_class == container_to_use and cs.method_name in sub_cls.methods
+                                    ]
+                                    entity_meta["is_virtual"] = True
+                                    entity_meta["overridden_by"] = edge_attrs["overridden_by"]
+                                if called_method.is_override and called_cls.extends_class:
+                                    edge_attrs["is_override"] = True
+                                    edge_attrs["overrides"] = f"{called_cls.extends_class}::{cs.method_name}"
+                                    entity_meta["is_override"] = True
+                                    entity_meta["overrides"] = edge_attrs["overrides"]
 
                             edge = UnifiedImpactEdge.create_direct_call(
                                 source=caller_id,
@@ -1771,6 +2127,17 @@ class CSharpSemanticAdapter(LanguageSemanticAdapter):
                                 implementors.append(primary_target_type)
                             implementors = sorted(list(set(implementors)))
 
+                            registered_di = self._di_registrations.get(iface_name, [])
+                            if len(registered_di) == 1:
+                                di_binding_status = "configured_single"
+                                di_registered_impl = registered_di[0]
+                            elif len(registered_di) > 1:
+                                di_binding_status = "configured_multiple_competing"
+                                di_registered_impl = None
+                            else:
+                                di_binding_status = "undeclared_or_inferred"
+                                di_registered_impl = None
+
                             edge = UnifiedImpactEdge.create_indirect_dispatch(
                                 source=caller_id,
                                 target=target_endpoint,
@@ -1784,6 +2151,9 @@ class CSharpSemanticAdapter(LanguageSemanticAdapter):
                                     "interface": iface_name,
                                     "implemented_by": implementors,
                                     "implemented_by_files": [target_rel_file] if target_rel_file else [],
+                                    "di_binding_status": di_binding_status,
+                                    "di_registered_implementation": di_registered_impl,
+                                    "di_candidates": registered_di if len(registered_di) > 1 else [],
                                     "line_number": cs.line,
                                 },
                             )
@@ -1803,7 +2173,13 @@ class CSharpSemanticAdapter(LanguageSemanticAdapter):
                                     direct_or_transitive="transitive",
                                     hop_distance=1,
                                     resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                                    metadata={"target_symbol": cs.method_name, "interface": iface_name, "line": cs.line},
+                                    metadata={
+                                        "target_symbol": cs.method_name,
+                                        "interface": iface_name,
+                                        "di_binding_status": di_binding_status,
+                                        "di_registered_implementation": di_registered_impl,
+                                        "line": cs.line,
+                                    },
                                 )
                             )
 

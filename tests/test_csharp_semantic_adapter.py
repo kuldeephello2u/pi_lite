@@ -392,3 +392,245 @@ async def test_csharp_end_to_end_blind_generalization():
     indirect_dispatches = [e for e in edges if e.get("relationship") == EdgeRelationship.DISPATCHES_INDIRECT.value]
     assert len(indirect_dispatches) == 1
     assert "RouteProcessor" in indirect_dispatches[0].get("source", "")
+
+
+def test_csharp_type_aware_overload_vs_extension():
+    """Verify C# type-aware overload resolution: incompatible member is rejected in favor of applicable extension method."""
+    svc_code = '''
+    namespace App.Services;
+    public class PaymentService
+    {
+        public void Process(int amount) {}
+    }
+    '''
+    ext_code = '''
+    namespace App.Extensions;
+    using App.Services;
+    public static class PaymentExtensions
+    {
+        public static void Process(this PaymentService service, string invoiceId) {}
+    }
+    '''
+    adapter = CSharpSemanticAdapter()
+    t_svc = CSharpASTParser(tokenize_csharp(svc_code), "PaymentService.cs").parse_file()
+    for name, obj in t_svc.classes.items():
+        adapter._all_classes[name] = obj
+
+    t_ext = CSharpASTParser(tokenize_csharp(ext_code), "PaymentExtensions.cs").parse_file()
+    for ext in t_ext.extension_methods:
+        adapter._extension_methods.append(ext)
+
+    # 1. Calling Process with string "INV-001":
+    # Member Process(int) is inapplicable because string is incompatible with int.
+    # Extension method Process(this PaymentService, string) MUST be selected!
+    cont, res_type = adapter.resolve_method(
+        "PaymentService", "Process", arg_count=1, arg_types=["string"], named_args={}
+    )
+    assert cont == "Extension_PaymentService"
+    assert res_type == "extension_function"
+
+    # 2. Calling Process with int 500:
+    # Member Process(int) is applicable. It takes precedence over extension methods.
+    cont_member, res_type_member = adapter.resolve_method(
+        "PaymentService", "Process", arg_count=1, arg_types=["int"], named_args={}
+    )
+    assert cont_member == "PaymentService"
+    assert res_type_member == "class_member"
+
+
+def test_csharp_ambiguous_overload_fails_closed():
+    """Verify C# ambiguous overloads fail closed."""
+    svc_code = '''
+    namespace App.Services;
+    public class AmbiguousService
+    {
+        public void Execute(object a, string b) {}
+        public void Execute(string a, object b) {}
+    }
+    '''
+    adapter = CSharpSemanticAdapter()
+    t_svc = CSharpASTParser(tokenize_csharp(svc_code), "AmbiguousService.cs").parse_file()
+    for name, obj in t_svc.classes.items():
+        adapter._all_classes[name] = obj
+
+    cont, res_type = adapter.resolve_method(
+        "AmbiguousService", "Execute", arg_count=2, arg_types=["string", "string"], named_args={}
+    )
+    assert cont is None
+    assert res_type == "ambiguous_overload"
+
+
+def test_csharp_named_arguments_overload_matching():
+    """Verify C# named arguments matching and type validation."""
+    svc_code = '''
+    namespace App.Services;
+    public class OrderService
+    {
+        public void Create(string customerId, decimal total = 0, bool expedited = false) {}
+    }
+    '''
+    adapter = CSharpSemanticAdapter()
+    t_svc = CSharpASTParser(tokenize_csharp(svc_code), "OrderService.cs").parse_file()
+    for name, obj in t_svc.classes.items():
+        adapter._all_classes[name] = obj
+
+    # Call with named arguments out of order: Create(expedited: true, customerId: "C123")
+    cont, res_type = adapter.resolve_method(
+        "OrderService", "Create", arg_count=0, arg_types=[],
+        named_args={"expedited": "bool", "customerId": "string"}
+    )
+    assert cont == "OrderService"
+    assert res_type == "class_member"
+
+    # Incompatible named argument type: customerId as int
+    cont_bad, res_type_bad = adapter.resolve_method(
+        "OrderService", "Create", arg_count=0, arg_types=[],
+        named_args={"customerId": "int"}
+    )
+    assert cont_bad is None
+    assert res_type_bad == "unresolved"
+
+
+def test_csharp_di_registration_distinction(tmp_path: Path):
+    """Verify ASP.NET Core DI registrations distinguish single, multiple competing, and undeclared bindings."""
+    # 1. Single DI registration
+    code_single = '''
+    namespace App;
+    public interface IPaymentGateway { void Charge(); }
+    public class StripeGateway : IPaymentGateway { public void Charge() {} }
+    public class Startup
+    {
+        public void ConfigureServices(IServiceCollection services)
+        {
+            services.AddScoped<IPaymentGateway, StripeGateway>();
+        }
+    }
+    public class CheckoutController(IPaymentGateway gateway)
+    {
+        public void Pay() => gateway.Charge();
+    }
+    '''
+    f_single = tmp_path / "Single.cs"
+    f_single.write_text(code_single, encoding="utf-8")
+
+    adapter = CSharpSemanticAdapter()
+    t_defs, _, t_types, _ = adapter.extract_definitions(f_single, "Single.cs", ["Charge"])
+    assert "IPaymentGateway" in adapter._di_registrations
+    assert adapter._di_registrations["IPaymentGateway"] == ["StripeGateway"]
+
+    res = adapter.analyze_candidates({f_single}, tmp_path, {"Charge"}, {"StripeGateway"}, set(), "Single.cs", {})
+    indirect_edges = [e for e in res.edges if e.relationship == EdgeRelationship.DISPATCHES_INDIRECT.value]
+    assert len(indirect_edges) == 1
+    edge = indirect_edges[0]
+    assert edge.attributes["di_binding_status"] == "configured_single"
+    assert edge.attributes["di_registered_implementation"] == "StripeGateway"
+
+    # 2. Competing DI registrations
+    adapter_multi = CSharpSemanticAdapter()
+    adapter_multi._di_registrations["IPaymentGateway"] = ["StripeGateway", "PayPalGateway"]
+    res_multi = adapter_multi.analyze_candidates({f_single}, tmp_path, {"Charge"}, {"StripeGateway"}, set(), "Single.cs", {})
+    indirect_multi = [e for e in res_multi.edges if e.relationship == EdgeRelationship.DISPATCHES_INDIRECT.value]
+    assert len(indirect_multi) == 1
+    assert indirect_multi[0].attributes["di_binding_status"] == "configured_multiple_competing"
+    assert indirect_multi[0].attributes["di_candidates"] == ["StripeGateway", "PayPalGateway"]
+
+    # 3. Undeclared DI registration
+    code_undeclared = '''
+    namespace App;
+    public interface IPaymentGateway { void Charge(); }
+    public class StripeGateway : IPaymentGateway { public void Charge() {} }
+    public class CheckoutController(IPaymentGateway gateway)
+    {
+        public void Pay() => gateway.Charge();
+    }
+    '''
+    f_undeclared = tmp_path / "Undeclared.cs"
+    f_undeclared.write_text(code_undeclared, encoding="utf-8")
+    adapter_none = CSharpSemanticAdapter()
+    res_none = adapter_none.analyze_candidates({f_undeclared}, tmp_path, {"Charge"}, {"StripeGateway"}, set(), "Undeclared.cs", {})
+    indirect_none = [e for e in res_none.edges if e.relationship == EdgeRelationship.DISPATCHES_INDIRECT.value]
+    assert len(indirect_none) == 1
+    assert indirect_none[0].attributes["di_binding_status"] == "undeclared_or_inferred"
+
+
+def test_csharp_virtual_method_override_attribution(tmp_path: Path):
+    """Verify virtual method and override attribution in C# AST."""
+    code = '''
+    namespace App;
+    public class BaseProcessor
+    {
+        public virtual void Execute() {}
+    }
+    public class FastProcessor : BaseProcessor
+    {
+        public override void Execute() {}
+    }
+    public class Runner(BaseProcessor processor)
+    {
+        public void Run() => processor.Execute();
+    }
+    '''
+    f_code = tmp_path / "Virtual.cs"
+    f_code.write_text(code, encoding="utf-8")
+
+    adapter = CSharpSemanticAdapter()
+    defs, _, _, _ = adapter.extract_definitions(f_code, "Virtual.cs", ["Execute"])
+    res = adapter.analyze_candidates({f_code}, tmp_path, {"Execute"}, {"BaseProcessor"}, set(), "Virtual.cs", {})
+
+    direct_calls = [e for e in res.edges if e.relationship == EdgeRelationship.CALLS.value]
+    assert len(direct_calls) == 1
+    call_edge = direct_calls[0]
+    assert call_edge.attributes["is_virtual"] is True
+    assert "FastProcessor" in call_edge.attributes["overridden_by"]
+
+
+def test_csharp_event_callback_reachability(tmp_path: Path):
+    """Verify deferred event callback registration and reachability from target to subscription site."""
+    code = '''
+    namespace App;
+    public class OrderService
+    {
+        public void ProcessOrder(string id) {}
+    }
+    public class Button
+    {
+        public event EventHandler Click;
+    }
+    public class AppController
+    {
+        public void Setup(Button button, OrderService service)
+        {
+            button.Click += HandleClick;
+            button.Click += (s, e) => service.ProcessOrder("LAMBDA-01");
+        }
+        public void HandleClick(object sender, EventArgs e)
+        {
+            OrderService svc = new OrderService();
+            svc.ProcessOrder("ORD-001");
+        }
+    }
+    '''
+    f_code = tmp_path / "Events.cs"
+    f_code.write_text(code, encoding="utf-8")
+
+    adapter = CSharpSemanticAdapter()
+    defs, _, _, _ = adapter.extract_definitions(f_code, "Events.cs", ["ProcessOrder", "Click"])
+    res = adapter.analyze_candidates({f_code}, tmp_path, {"ProcessOrder", "Click"}, {"OrderService", "Button"}, set(), "Events.cs", {})
+
+    # 1. HandleClick calling ProcessOrder is a direct call
+    direct_calls = [e for e in res.edges if e.relationship == EdgeRelationship.CALLS.value]
+    assert any("HandleClick" in e.source and "ProcessOrder" in e.target for e in direct_calls)
+
+    # 2. Setup registering HandleClick is a deferred_callback_registration
+    deferred_regs = [e for e in res.edges if e.classification == "deferred_callback_registration"]
+    assert any("Setup" in e.source and e.attributes.get("handler") == "HandleClick" and e.attributes["synchronous"] is False for e in deferred_regs)
+
+    # 3. Setup lambda callback is a deferred_callback_invocation
+    deferred_invs = [e for e in res.edges if e.classification == "deferred_callback_invocation"]
+    assert len(deferred_invs) == 1
+    assert "Setup" in deferred_invs[0].source
+    assert "ProcessOrder" in deferred_invs[0].target
+    assert deferred_invs[0].attributes["synchronous"] is False
+
+    # 4. Crucial: deferred callbacks are NOT added to unconditional direct_callers
+    assert not any("Setup" in caller for caller in res.direct_callers)
