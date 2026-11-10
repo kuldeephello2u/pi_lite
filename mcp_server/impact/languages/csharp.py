@@ -1157,6 +1157,13 @@ class CSharpCallSiteAnalyzer:
                     if rhs_idx < m and tokens[rhs_idx].kind == "KW" and tokens[rhs_idx].val == "new":
                         if rhs_idx + 1 < m and tokens[rhs_idx + 1].kind == "IDENT":
                             rhs_type = tokens[rhs_idx + 1].val
+                    if not rhs_type:
+                        k = rhs_idx
+                        while k < m and tokens[k].val != ";":
+                            if tokens[k].val == "<" and k + 2 < m and tokens[k + 1].kind == "IDENT" and tokens[k + 2].val == ">":
+                                rhs_type = tokens[k + 1].val
+                                break
+                            k += 1
                     if not rhs_type and type_cand != "var":
                         rhs_type = type_cand
                     if rhs_type:
@@ -1172,8 +1179,9 @@ class CSharpCallSiteAnalyzer:
                         self.local_var_types[field_name] = tokens[rhs_idx + 1].val
                         break
                     if rtok.kind == "IDENT" and rtok.val in self.local_var_types:
-                        self.local_var_types[field_name] = self.local_var_types[rtok.val]
-                        break
+                        if rhs_idx + 1 < m and tokens[rhs_idx + 1].val in (";", "??", ")", ","):
+                            self.local_var_types[field_name] = self.local_var_types[rtok.val]
+                            break
                     rhs_idx += 1
 
             # Detect event subscription: service.ProcessStarted += HandleProcess;
@@ -1235,7 +1243,7 @@ class CSharpCallSiteAnalyzer:
                                 break
                             paren_bal -= 1
                         elif paren_bal == 0 and (
-                            ptok.val in (";", "{", "}", "=", ",", "return", "!", "&&", "||", "?", ":", "=>", "+=", "-=")
+                            ptok.val in (";", "{", "}", "=", ",", "return", "!", "&&", "||", "?", ":", "=>", "+=", "-=", "await")
                             or (ptok.kind == "KW" and ptok.val in ("if", "while", "for", "foreach", "return", "throw", "await", "yield", "var"))
                         ):
                             break
@@ -1243,6 +1251,8 @@ class CSharpCallSiteAnalyzer:
                         k -= 1
 
                     receiver_expr = "".join(rec_tokens).strip()
+                    if receiver_expr.startswith("await"):
+                        receiver_expr = receiver_expr[5:].strip()
 
                     arg_idx = i + 3
                     paren_depth = 1
@@ -1592,6 +1602,8 @@ class CSharpSemanticAdapter(LanguageSemanticAdapter):
                     target_types.add(cls_name)
                     if cls_obj.fqcn:
                         target_types.add(cls_obj.fqcn)
+                    for iface in cls_obj.implements_interfaces:
+                        target_types.add(iface)
 
                     if cls_name not in container_methods:
                         container_methods[cls_name] = set()
@@ -1636,7 +1648,8 @@ class CSharpSemanticAdapter(LanguageSemanticAdapter):
         """Extract public package facade/static exposures for C# (e.g. OrderFacade.DefaultService)."""
         entities: List[ImpactedEntity] = []
         edges: List[UnifiedImpactEdge] = []
-        primary_target_type = sorted(list(target_types))[0] if target_types else ""
+        concrete_targets = [t for t in target_types if not (t.startswith("I") and len(t) > 1 and t[1].isupper())]
+        primary_target_type = sorted(concrete_targets)[0] if concrete_targets else (sorted(list(target_types))[0] if target_types else "")
 
         try:
             for p in root.rglob("*.cs"):
@@ -1660,6 +1673,51 @@ class CSharpSemanticAdapter(LanguageSemanticAdapter):
                         continue
 
                 for cls_name, cls_obj in tree.classes.items():
+                    if cls_obj.is_interface:
+                        for m_name in cls_obj.methods:
+                            if m_name in candidate_targets:
+                                is_impl = (
+                                    cls_name in target_types
+                                    or any(cls_name in c.implements_interfaces for c in self._all_classes.values() if c.name in target_types)
+                                    or any(cls_name in getattr(self._all_classes.get(iface), "implements_interfaces", []) for c in self._all_classes.values() if c.name in target_types for iface in c.implements_interfaces)
+                                )
+                                if is_impl:
+                                    iface_src = f"symbol:{cls_name}::{m_name}@{p_rel}"
+                                    tgt_endpoint = f"symbol:{primary_target_type}::{m_name}@{processed_target_files[0].relative_to(root).as_posix()}" if processed_target_files else f"symbol:{primary_target_type}::{m_name}"
+                                    entities.append(
+                                        ImpactedEntity(
+                                            id=iface_src,
+                                            entity_type="symbol",
+                                            name=f"{cls_name}::{m_name}",
+                                            path=p_rel,
+                                            confidence=1.0,
+                                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                            severity=ImpactSeverity.HIGH.value,
+                                            reason=f"Interface contract: {cls_name}.{m_name} implemented by {primary_target_type}",
+                                            evidence=f"Interface declaration in {p_rel}",
+                                            classification="interface_declaration",
+                                            direct_or_transitive="direct",
+                                            hop_distance=1,
+                                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                            metadata={"interface": cls_name, "implemented_by": primary_target_type},
+                                        )
+                                    )
+                                    edges.append(
+                                        UnifiedImpactEdge.create_indirect_dispatch(
+                                            source=iface_src,
+                                            target=tgt_endpoint,
+                                            confidence=1.0,
+                                            evidence=f"Interface contract: {cls_name}.{m_name} is implemented by {primary_target_type}",
+                                            container_class=cls_name,
+                                            line_number=cls_obj.methods[m_name].line,
+                                            binding=BindingStrength.EXACT_AST_SYMBOL.value,
+                                            attributes={
+                                                "interface": cls_name,
+                                                "implemented_by": [primary_target_type],
+                                            },
+                                        )
+                                    )
+
                     for prop_name, prop in cls_obj.properties.items():
                         if not prop.is_static or "public" not in prop.modifiers:
                             continue

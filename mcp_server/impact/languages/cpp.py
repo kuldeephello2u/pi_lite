@@ -908,7 +908,7 @@ class CppASTParser:
         return t
 
     def parse_file(self) -> CppFileTree:
-        tree = CppFileTree(file_rel=self.file_rel)
+        tree = CppFileTree(file_rel=self.file_rel, preprocessor_defines=dict(self.defines or {}))
         namespace_stack: List[str] = []
 
         while self.pos < self.n:
@@ -2061,6 +2061,9 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
         edges: List[UnifiedImpactEdge] = []
         primary_target_type = sorted(list(target_types))[0] if target_types else ""
 
+        if not self._compilation_db:
+            self._compilation_db = CppCompilationDatabase(root)
+
         try:
             for ext in self.file_extensions():
                 for p in root.rglob(f"*{ext}"):
@@ -2070,7 +2073,10 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
                     if p in processed_target_files:
                         continue
 
-                    if p_rel in self._all_file_trees:
+                    defs = self._compilation_db.get_definitions(p_rel) if self._compilation_db else None
+                    defs_dict = dict(defs or {})
+
+                    if p_rel in self._all_file_trees and self._all_file_trees[p_rel].preprocessor_defines == defs_dict:
                         tree = self._all_file_trees[p_rel]
                     else:
                         try:
@@ -2079,6 +2085,7 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
                             parser = CppASTParser(
                                 tokens,
                                 file_rel=p_rel,
+                                defines=defs,
                                 workspace_root=root,
                                 inherited_macro_open=self._project_macro_open_ns,
                                 inherited_macro_close=self._project_macro_close_ns,
@@ -2222,26 +2229,33 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
         if not self._compilation_db:
             self._compilation_db = CppCompilationDatabase(root)
 
-        # Pre-parse candidate files
-        file_trees: Dict[str, CppFileTree] = dict(self._all_file_trees)
+        # Pre-parse candidate files with compilation-context-safe within-query AST reuse
+        file_trees: Dict[str, CppFileTree] = {}
         for cf in candidate_files:
             try:
                 cf_rel = cf.relative_to(root).as_posix()
-                code = cf.read_text(encoding="utf-8", errors="ignore")
-                tokens = tokenize_cpp(code)
                 defs = self._compilation_db.get_definitions(cf_rel) if self._compilation_db else None
-                parser = CppASTParser(
-                    tokens,
-                    file_rel=cf_rel,
-                    defines=defs,
-                    workspace_root=root,
-                    inherited_macro_open=self._project_macro_open_ns,
-                    inherited_macro_close=self._project_macro_close_ns,
-                )
-                tree = parser.parse_file()
+                defs_dict = dict(defs or {})
+
+                if cf_rel in self._all_file_trees and self._all_file_trees[cf_rel].preprocessor_defines == defs_dict:
+                    tree = self._all_file_trees[cf_rel]
+                else:
+                    code = cf.read_text(encoding="utf-8", errors="ignore")
+                    tokens = tokenize_cpp(code)
+                    parser = CppASTParser(
+                        tokens,
+                        file_rel=cf_rel,
+                        defines=defs,
+                        workspace_root=root,
+                        inherited_macro_open=self._project_macro_open_ns,
+                        inherited_macro_close=self._project_macro_close_ns,
+                    )
+                    tree = parser.parse_file()
+                    self._all_file_trees[cf_rel] = tree
+                    self._project_macro_open_ns.update(parser.macro_open_ns)
+                    self._project_macro_close_ns.update(parser.macro_close_ns)
+
                 file_trees[cf_rel] = tree
-                self._project_macro_open_ns.update(parser.macro_open_ns)
-                self._project_macro_close_ns.update(parser.macro_close_ns)
                 for c_name, c_obj in tree.classes.items():
                     self._all_classes[c_name] = c_obj
                     self._all_classes[c_obj.fqcn] = c_obj

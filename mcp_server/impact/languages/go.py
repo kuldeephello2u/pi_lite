@@ -700,11 +700,15 @@ class GoASTParser:
                 else:
                     self.consume()
             # Extract basic params for local vars
-            for idx, ptok in enumerate(param_tokens):
-                if ptok.kind == "IDENT" and idx + 1 < len(param_tokens):
-                    next_tok = param_tokens[idx + 1]
-                    if next_tok.kind in ("IDENT", "SYM") and next_tok.val not in (",", ")"):
-                        params[ptok.val] = next_tok.val
+            groups = split_param_groups(param_tokens)
+            last_type = ""
+            for g in reversed(groups):
+                if len(g) >= 2 and g[0].kind == "IDENT" and g[1].val != ".":
+                    type_str = "".join(t.val for t in g[1:])
+                    last_type = type_str
+                    params[g[0].val] = type_str
+                elif len(g) == 1 and g[0].kind == "IDENT" and last_type:
+                    params[g[0].val] = last_type
 
         # Return types (skip until {)
         ret_tokens: list[GoToken] = []
@@ -1292,9 +1296,12 @@ class GoSemanticAdapter(LanguageSemanticAdapter):
 
                             # 1. Concrete Direct Receiver Call
                             if is_target_type and clean_type not in interface_methods:
+                                concrete_target = f"symbol:{clean_type}::{method_name}@{target_rel_file}"
+                                if caller_id == concrete_target:
+                                    i += 3
+                                    continue
                                 if caller_id not in seen_caller_ids:
                                     seen_caller_ids.add(caller_id)
-                                    concrete_target = f"symbol:{clean_type}::{method_name}@{target_rel_file}"
                                     if is_test:
                                         result.tests_affected.append(f"{cf_rel}::{caller_label}")
                                         result.edges.append(

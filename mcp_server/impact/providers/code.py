@@ -1084,8 +1084,9 @@ class CodeImpactProvider(ImpactProvider):
                 )
 
                 # Stage 4: Semantic AST Analysis
+                scan_files = set(candidate_files_to_scan) | processed_target_files
                 adapter_res = rust_adapter.analyze_candidates(
-                    candidate_files_to_scan,
+                    scan_files,
                     root,
                     set(candidate_targets),
                     target_types,
@@ -1163,8 +1164,9 @@ class CodeImpactProvider(ImpactProvider):
                 )
 
                 # Stage 4: Semantic AST Analysis
+                scan_files = set(candidate_files_to_scan) | processed_target_files
                 adapter_res = go_adapter.analyze_candidates(
-                    candidate_files_to_scan,
+                    scan_files,
                     root,
                     set(candidate_targets),
                     target_types,
@@ -1716,8 +1718,9 @@ class CodeImpactProvider(ImpactProvider):
                 )
 
                 # Stage 4: Semantic AST Analysis
+                scan_files = set(candidate_files_to_scan) | processed_target_files
                 adapter_res = cs_adapter.analyze_candidates(
-                    candidate_files_to_scan,
+                    scan_files,
                     root,
                     set(candidate_targets),
                     target_types,

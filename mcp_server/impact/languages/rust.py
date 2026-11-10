@@ -365,7 +365,16 @@ class RustASTParser:
                 if self.match("SYM", ";"):
                     self.consume()
                 elif self.match("SYM", "{"):
-                    self._extract_block_tokens()
+                    mod_body = self._extract_block_tokens()
+                    if mod_body:
+                        inner_parser = RustASTParser(mod_body)
+                        inner_tree = inner_parser.parse_file()
+                        result["uses"].extend(inner_tree.get("uses", []))
+                        result["structs"].update(inner_tree.get("structs", {}))
+                        result["traits"].update(inner_tree.get("traits", {}))
+                        result["impls"].extend(inner_tree.get("impls", []))
+                        result["functions"].extend(inner_tree.get("functions", []))
+                        result["macro_defs"].extend(inner_tree.get("macro_defs", []))
                 is_pub = False
                 attrs = []
                 continue
@@ -969,6 +978,42 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                     line_number=u["line"],
                                 )
                             )
+
+                # Check public struct definitions directly in crate root (e.g. pub struct Error in lib.rs)
+                for s_name, s_info in tree.get("structs", {}).items():
+                    if s_info.get("is_pub") and (s_name in target_types or s_name.lower() in target_stems):
+                        pkg_id = f"file:{rf_rel}"
+                        if pkg_id not in seen_pkg_ids:
+                            seen_pkg_ids.add(pkg_id)
+                            entities.append(
+                                ImpactedEntity(
+                                    id=pkg_id,
+                                    entity_type="package_export",
+                                    name=rf.parent.name,
+                                    path=rf_rel,
+                                    confidence=1.0,
+                                    tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                    severity=ImpactSeverity.MEDIUM.value,
+                                    reason=f"Public API {rf_rel} defines and exposes {s_name}",
+                                    evidence=f"{rf_rel} defines public struct {s_name}",
+                                    classification="package_exposure",
+                                    direct_or_transitive="direct",
+                                    hop_distance=1,
+                                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                    metadata={"exposed_symbol": s_name},
+                                )
+                            )
+                            rel_target_str = target_files[0].relative_to(root).as_posix() if target_files else ""
+                            edges.append(
+                                UnifiedImpactEdge.create_package_exposure(
+                                    source=pkg_id,
+                                    target=f"symbol:{s_name}@{rel_target_str}",
+                                    exposed_symbol=s_name,
+                                    confidence=1.0,
+                                    evidence=f"Public API {rf_rel} directly defines and exposes {s_name}",
+                                    line_number=s_info.get("line", 1),
+                                )
+                            )
             except Exception as e:
                 logger.debug(f"Failed parsing Rust package exposure in {rf}: {e}")
 
@@ -1357,16 +1402,38 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                             i = close_pos + 4
                             continue
 
-                    # Static or associated call: Type::method(...)
+                    # Static or associated call: Type::method(...) or Type::method::<...>(...) or Type::method::<...>
+                    is_static_call = False
+                    turbo_end = i + 4
                     if (
                         tok.kind == "IDENT"
-                        and i + 3 < n
+                        and i + 2 < n
                         and body[i + 1].kind == "SYM"
                         and body[i + 1].val == "::"
                         and body[i + 2].kind == "IDENT"
-                        and body[i + 3].kind == "SYM"
-                        and body[i + 3].val == "("
                     ):
+                        if i + 3 < n and body[i + 3].kind == "SYM" and body[i + 3].val == "(":
+                            is_static_call = True
+                            turbo_end = i + 4
+                        elif (
+                            i + 4 < n
+                            and body[i + 3].kind == "SYM"
+                            and body[i + 3].val == "::"
+                            and body[i + 4].kind == "SYM"
+                            and body[i + 4].val == "<"
+                        ):
+                            depth = 1
+                            k = i + 5
+                            while k < n and depth > 0:
+                                if body[k].kind == "SYM" and body[k].val == "<":
+                                    depth += 1
+                                elif body[k].kind == "SYM" and body[k].val == ">":
+                                    depth -= 1
+                                k += 1
+                            turbo_end = k
+                            is_static_call = True
+
+                    if is_static_call:
                         type_name = tok.val
                         method_tok = body[i + 2]
                         method_name = method_tok.val
@@ -1480,7 +1547,7 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                 )
 
                             tokens_before_dot = []
-                            i += 4
+                            i = max(i + 4, turbo_end)
                             continue
 
                     # Method call: '.' followed by ident and '('
