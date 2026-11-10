@@ -211,13 +211,13 @@ def capture_source_snapshot(
 
     overlay_entries: list[tuple[str, str]] = []
     for rel_path, content in sorted((overlay_buffers or {}).items()):
-        norm_rel = Path(rel_path).as_posix().lstrip("./")
+        norm_rel = Path(rel_path).as_posix().lstrip("/")
         raw = content.encode("utf-8") if isinstance(content, str) else content
         overlay_entries.append((norm_rel, _sha256_bytes(raw)))
 
     generated_entries: list[tuple[str, str]] = []
     for rel_path in sorted(set(generated_paths)):
-        norm_rel = Path(rel_path).as_posix().lstrip("./")
+        norm_rel = Path(rel_path).as_posix().lstrip("/")
         abs_gen = root / norm_rel
         if abs_gen.is_file():
             try:

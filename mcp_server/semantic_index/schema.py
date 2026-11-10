@@ -8,7 +8,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Iterable
 
-SEMANTIC_INDEX_SCHEMA_VERSION = "12b1.v1"
+SEMANTIC_INDEX_SCHEMA_VERSION = "12b3.v1"
 
 REQUIRED_TABLES: tuple[str, ...] = (
     "schema_info",
@@ -18,6 +18,7 @@ REQUIRED_TABLES: tuple[str, ...] = (
     "symbol_declarations",
     "call_edges",
     "semantic_dependencies",
+    "shadow_query_snapshots",
 )
 
 LIFECYCLE_STATES: tuple[str, ...] = (
@@ -120,6 +121,26 @@ CREATE TABLE IF NOT EXISTS semantic_dependencies (
     FOREIGN KEY (generation_id, dependent_path) REFERENCES file_records(generation_id, rel_path) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS shadow_query_snapshots (
+    generation_id TEXT NOT NULL REFERENCES generations(generation_id) ON DELETE CASCADE,
+    query_key TEXT NOT NULL,
+    target_files_json TEXT NOT NULL,
+    target_symbols_json TEXT NOT NULL,
+    provider_status TEXT NOT NULL,
+    answerability TEXT NOT NULL,
+    is_partial INTEGER NOT NULL DEFAULT 0 CHECK(is_partial IN (0, 1)),
+    truncated INTEGER NOT NULL DEFAULT 0 CHECK(truncated IN (0, 1)),
+    risk_score REAL NOT NULL DEFAULT 0.0,
+    risk_level TEXT NOT NULL DEFAULT 'low',
+    entities_json TEXT NOT NULL DEFAULT '[]',
+    impacted_code_json TEXT NOT NULL DEFAULT '{}',
+    unresolved_callsites_json TEXT NOT NULL DEFAULT '[]',
+    warnings_json TEXT NOT NULL DEFAULT '[]',
+    resolution_distribution_json TEXT NOT NULL DEFAULT '{}',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (generation_id, query_key)
+);
+
 CREATE INDEX IF NOT EXISTS idx_generations_workspace_status
     ON generations(workspace_id, status, published_at);
 CREATE INDEX IF NOT EXISTS idx_symbols_rel_path
@@ -132,6 +153,8 @@ CREATE INDEX IF NOT EXISTS idx_edges_source
     ON call_edges(generation_id, source_uid);
 CREATE INDEX IF NOT EXISTS idx_deps_target
     ON semantic_dependencies(generation_id, dependency_target);
+CREATE INDEX IF NOT EXISTS idx_shadow_queries_gen
+    ON shadow_query_snapshots(generation_id, query_key);
 """
 
 

@@ -1025,7 +1025,7 @@ def _load_config_metadata(store: SemanticIndexStore, cfg_hash: str) -> Optional[
 def _normalize_overlay_copy(overlay_buffers: Optional[Mapping[str, str | bytes]]) -> dict[str, bytes]:
     copied: dict[str, bytes] = {}
     for k, v in (overlay_buffers or {}).items():
-        norm_k = Path(k).as_posix().lstrip("./")
+        norm_k = Path(k).as_posix().lstrip("/")
         copied[norm_k] = v.encode("utf-8") if isinstance(v, str) else bytes(v)
     return copied
 
@@ -1038,7 +1038,7 @@ def _capture_immutable_buffers(
     captured: dict[str, bytes] = dict(frozen_overlays)
     hashes: dict[str, str] = {}
     for rel in all_files:
-        norm = Path(rel).as_posix().lstrip("./")
+        norm = Path(rel).as_posix().lstrip("/")
         if norm in captured:
             raw = captured[norm]
         else:

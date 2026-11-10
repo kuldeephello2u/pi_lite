@@ -331,6 +331,27 @@ class IndexedDependencyRecord:
 
 
 @dataclass(frozen=True)
+class ShadowQuerySnapshotRecord:
+    """Query-level production shadow snapshot tied to an immutable semantic index generation."""
+
+    query_key: str
+    target_files: tuple[str, ...]
+    target_symbols: tuple[str, ...]
+    provider_status: str
+    answerability: str
+    is_partial: bool = False
+    truncated: bool = False
+    risk_score: float = 0.0
+    risk_level: str = "low"
+    entities: tuple[dict[str, Any], ...] = ()
+    impacted_code: dict[str, Any] = field(default_factory=dict)
+    unresolved_callsites: tuple[dict[str, Any], ...] = ()
+    warnings: tuple[dict[str, Any], ...] = ()
+    resolution_distribution: dict[str, int] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class GenerationInfo:
     generation_id: str
     workspace_id: str
@@ -615,6 +636,43 @@ class GenerationBuildSession:
                 f"Cannot stage dependency for {dep.dependent_path}: {e}"
             ) from e
         self._deps_staged += 1
+
+    def stage_shadow_query(self, record: ShadowQuerySnapshotRecord) -> None:
+        conn = self._require_conn()
+        try:
+            conn.execute(
+                """
+                INSERT INTO shadow_query_snapshots (
+                    generation_id, query_key, target_files_json, target_symbols_json,
+                    provider_status, answerability, is_partial, truncated,
+                    risk_score, risk_level, entities_json, impacted_code_json,
+                    unresolved_callsites_json, warnings_json, resolution_distribution_json,
+                    metadata_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    self.generation_id,
+                    record.query_key,
+                    json.dumps(list(record.target_files), sort_keys=True),
+                    json.dumps(list(record.target_symbols), sort_keys=True),
+                    record.provider_status,
+                    record.answerability,
+                    1 if record.is_partial else 0,
+                    1 if record.truncated else 0,
+                    float(record.risk_score),
+                    record.risk_level,
+                    json.dumps(list(record.entities), sort_keys=True),
+                    json.dumps(record.impacted_code, sort_keys=True),
+                    json.dumps(list(record.unresolved_callsites), sort_keys=True),
+                    json.dumps(list(record.warnings), sort_keys=True),
+                    json.dumps(record.resolution_distribution, sort_keys=True),
+                    json.dumps(record.metadata, sort_keys=True),
+                ),
+            )
+        except sqlite3.IntegrityError as e:
+            raise GenerationIntegrityError(
+                f"Cannot stage shadow query snapshot {record.query_key}: {e}"
+            ) from e
 
     def checkpoint_building(self) -> None:
         """Persist `BUILDING` rows to disk cleanly before final validation/publication.
@@ -1066,6 +1124,57 @@ class PinnedGenerationReader:
             )
             for r in rows
         ]
+
+    def get_shadow_queries(self) -> list[ShadowQuerySnapshotRecord]:
+        conn = self._require_open()
+        rows = conn.execute(
+            """
+            SELECT query_key, target_files_json, target_symbols_json, provider_status,
+                   answerability, is_partial, truncated, risk_score, risk_level,
+                   entities_json, impacted_code_json, unresolved_callsites_json,
+                   warnings_json, resolution_distribution_json, metadata_json
+            FROM shadow_query_snapshots
+            WHERE generation_id = ?
+            ORDER BY query_key
+            """,
+            (self.generation.generation_id,),
+        ).fetchall()
+        return [self._row_to_shadow_query(r) for r in rows]
+
+    def get_shadow_query(self, query_key: str) -> Optional[ShadowQuerySnapshotRecord]:
+        conn = self._require_open()
+        row = conn.execute(
+            """
+            SELECT query_key, target_files_json, target_symbols_json, provider_status,
+                   answerability, is_partial, truncated, risk_score, risk_level,
+                   entities_json, impacted_code_json, unresolved_callsites_json,
+                   warnings_json, resolution_distribution_json, metadata_json
+            FROM shadow_query_snapshots
+            WHERE generation_id = ? AND query_key = ?
+            """,
+            (self.generation.generation_id, query_key),
+        ).fetchone()
+        return self._row_to_shadow_query(row) if row else None
+
+    @staticmethod
+    def _row_to_shadow_query(r: tuple[Any, ...]) -> ShadowQuerySnapshotRecord:
+        return ShadowQuerySnapshotRecord(
+            query_key=r[0],
+            target_files=tuple(json.loads(r[1]) if r[1] else []),
+            target_symbols=tuple(json.loads(r[2]) if r[2] else []),
+            provider_status=r[3],
+            answerability=r[4],
+            is_partial=bool(r[5]),
+            truncated=bool(r[6]),
+            risk_score=float(r[7]),
+            risk_level=r[8],
+            entities=tuple(json.loads(r[9]) if r[9] else []),
+            impacted_code=json.loads(r[10]) if r[10] else {},
+            unresolved_callsites=tuple(json.loads(r[11]) if r[11] else []),
+            warnings=tuple(json.loads(r[12]) if r[12] else []),
+            resolution_distribution=json.loads(r[13]) if r[13] else {},
+            metadata=json.loads(r[14]) if r[14] else {},
+        )
 
     def close(self) -> None:
         if self._closed:

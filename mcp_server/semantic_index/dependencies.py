@@ -95,11 +95,11 @@ def compute_effective_file_hashes(
     root = Path(workspace_root).resolve()
     overlays: dict[str, bytes] = {}
     for k, v in (overlay_buffers or {}).items():
-        norm_k = Path(k).as_posix().lstrip("./")
+        norm_k = Path(k).as_posix().lstrip("/")
         overlays[norm_k] = v.encode("utf-8") if isinstance(v, str) else v
 
     result: dict[str, str] = {}
-    all_paths = sorted({Path(p).as_posix().lstrip("./") for p in rel_paths})
+    all_paths = sorted({Path(p).as_posix().lstrip("/") for p in rel_paths})
     for rel in all_paths:
         if rel in overlays:
             result[rel] = _sha256_bytes(overlays[rel])
@@ -153,7 +153,7 @@ def compute_source_diff(
             explicit_renames.append((old_p, new_p))
 
     overlay_paths = {p for p, _ in current_snapshot.editor_overlay_entries}
-    gen_set = {Path(p).as_posix().lstrip("./") for p in generated_paths} | {
+    gen_set = {Path(p).as_posix().lstrip("/") for p in generated_paths} | {
         p for p, _ in current_snapshot.generated_file_entries
     }
 
