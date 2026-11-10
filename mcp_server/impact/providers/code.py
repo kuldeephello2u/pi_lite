@@ -1913,70 +1913,79 @@ class CodeImpactProvider(ImpactProvider):
                         init_rel = init_path.relative_to(root).as_posix()
                         init_text = init_path.read_text(encoding="utf-8", errors="ignore")
                         init_tree = _AST_CACHE.get_or_parse(init_text, filename=init_rel)
-                        target_stem = abs_path.stem
+                    except (OSError, SyntaxError, ValueError) as init_err:
+                        logger.debug(f"Failed parsing package __init__.py {init_path}: {init_err}")
+                        continue
 
-                        for inode in ast.walk(init_tree):
-                            if isinstance(inode, ast.ImportFrom):
-                                mod = inode.module or ""
-                                if mod.endswith(f".{target_stem}") or mod == target_stem or (target_stem in mod):
-                                    for alias in inode.names:
-                                        imported_name = alias.name
-                                        is_exposed = False
-                                        matched_sym = ""
-                                        if imported_name in candidate_targets:
-                                            is_exposed = True
-                                            matched_sym = imported_name
-                                        elif imported_name in class_to_methods:
-                                            for sym in candidate_targets:
-                                                if sym in class_to_methods[imported_name]:
-                                                    is_exposed = True
-                                                    matched_sym = sym
-                                                    break
+                    target_stem = abs_path.stem
+                    staged_pkg_entities: list[ImpactedEntity] = []
+                    staged_pkg_edges: list[UnifiedImpactEdge] = []
+                    staged_pkg_seen: set[str] = set()
+                    rel_target_str = file_path.replace("\\", "/")
 
-                                        if is_exposed:
-                                            pkg_id = f"file:{init_rel}"
-                                            if pkg_id not in seen_caller_ids:
-                                                seen_caller_ids.add(pkg_id)
-                                                entities.append(
-                                                    ImpactedEntity(
-                                                        id=pkg_id,
-                                                        entity_type="package_export",
-                                                        name=abs_path.parent.name,
-                                                        path=init_rel,
-                                                        confidence=1.0,
-                                                        tier=ConfidenceTier.CONFIRMED_DIRECT.value,
-                                                        severity=ImpactSeverity.MEDIUM.value,
-                                                        reason=f"Package {init_rel} exposes {imported_name} in public API",
-                                                        evidence=f"{init_rel} re-exports {imported_name} from {target_stem}",
-                                                        classification="package_exposure",
-                                                        direct_or_transitive="direct",
-                                                        hop_distance=1,
-                                                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                                                        metadata={"exposed_symbol": imported_name, "target_symbol": matched_sym},
-                                                    )
+                    for inode in ast.walk(init_tree):
+                        if isinstance(inode, ast.ImportFrom):
+                            mod = inode.module or ""
+                            if mod.endswith(f".{target_stem}") or mod == target_stem or (target_stem in mod):
+                                for alias in inode.names:
+                                    imported_name = alias.name
+                                    is_exposed = False
+                                    matched_sym = ""
+                                    if imported_name in candidate_targets:
+                                        is_exposed = True
+                                        matched_sym = imported_name
+                                    elif imported_name in class_to_methods:
+                                        for sym in candidate_targets:
+                                            if sym in class_to_methods[imported_name]:
+                                                is_exposed = True
+                                                matched_sym = sym
+                                                break
+
+                                    if is_exposed:
+                                        pkg_id = f"file:{init_rel}"
+                                        if pkg_id not in seen_caller_ids and pkg_id not in staged_pkg_seen:
+                                            staged_pkg_seen.add(pkg_id)
+                                            staged_pkg_entities.append(
+                                                ImpactedEntity(
+                                                    id=pkg_id,
+                                                    entity_type="package_export",
+                                                    name=abs_path.parent.name,
+                                                    path=init_rel,
+                                                    confidence=1.0,
+                                                    tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                                    severity=ImpactSeverity.MEDIUM.value,
+                                                    reason=f"Package {init_rel} exposes {imported_name} in public API",
+                                                    evidence=f"{init_rel} re-exports {imported_name} from {target_stem}",
+                                                    classification="package_exposure",
+                                                    direct_or_transitive="direct",
+                                                    hop_distance=1,
+                                                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                                    metadata={"exposed_symbol": imported_name, "target_symbol": matched_sym},
                                                 )
-                                                rel_target_str = file_path.replace("\\", "/")
-                                                edges.append(
-                                                    UnifiedImpactEdge.create_package_exposure(
-                                                        source=pkg_id,
-                                                        target=f"symbol:{imported_name}@{rel_target_str}",
-                                                        exposed_symbol=imported_name,
+                                            )
+                                            staged_pkg_edges.append(
+                                                UnifiedImpactEdge.create_package_exposure(
+                                                    source=pkg_id,
+                                                    target=f"symbol:{imported_name}@{rel_target_str}",
+                                                    exposed_symbol=imported_name,
+                                                    confidence=1.0,
+                                                    evidence=f"{init_rel} re-exports {imported_name} in public API",
+                                                    line_number=getattr(inode, "lineno", None),
+                                                )
+                                            )
+                                            if matched_sym and matched_sym != imported_name:
+                                                staged_pkg_edges.append(
+                                                    UnifiedImpactEdge.create_method_declaration(
+                                                        container_class=f"symbol:{imported_name}@{rel_target_str}",
+                                                        method=f"symbol:{matched_sym}@{rel_target_str}",
                                                         confidence=1.0,
-                                                        evidence=f"{init_rel} re-exports {imported_name} in public API",
                                                         line_number=getattr(inode, "lineno", None),
                                                     )
                                                 )
-                                                if matched_sym and matched_sym != imported_name:
-                                                    edges.append(
-                                                        UnifiedImpactEdge.create_method_declaration(
-                                                            container_class=f"symbol:{imported_name}@{rel_target_str}",
-                                                            method=f"symbol:{matched_sym}@{rel_target_str}",
-                                                            confidence=1.0,
-                                                            line_number=getattr(inode, "lineno", None),
-                                                        )
-                                                    )
-                    except Exception as init_err:
-                        logger.debug(f"Failed parsing package __init__.py {init_path}: {init_err}")
+
+                    seen_caller_ids.update(staged_pkg_seen)
+                    entities.extend(staged_pkg_entities)
+                    edges.extend(staged_pkg_edges)
 
             # Candidate Discovery & Parameter-Aware Verification
             target_set = set(candidate_targets)
@@ -2196,7 +2205,8 @@ class CodeImpactProvider(ImpactProvider):
                         # Generic module-stem substring match alone is not treated as sufficient for AST queuing.
                         if matches_sym or matches_contract or matches_import:
                             candidate_files_to_scan.add(candidate_file)
-                    except Exception:
+                    except OSError as read_err:
+                        logger.debug(f"Skipping unreadable candidate file {candidate_file}: {read_err}")
                         continue
 
             if search_budget_exhausted:
@@ -2212,6 +2222,8 @@ class CodeImpactProvider(ImpactProvider):
             # Stage 4: Static AST Parameter-Aware Scan across all Discovered Candidate Files & Target Files
             scan_files = set(candidate_files_to_scan)
             scan_files.update(processed_target_files)
+            rel_target_str = query.files[0].replace("\\", "/") if query.files else ""
+
             for candidate_file in sorted(scan_files):
                 if not candidate_file.is_file():
                     continue
@@ -2219,317 +2231,350 @@ class CodeImpactProvider(ImpactProvider):
                 try:
                     cf_rel = candidate_file.relative_to(root).as_posix()
                     cf_text = candidate_file.read_text(encoding="utf-8", errors="ignore")
-
                     c_tree = _AST_CACHE.get_or_parse(cf_text, filename=cf_rel)
-                    is_test = "test" in cf_rel.lower()
-                    visitor = CallSiteVisitor(
-                        target_symbols=target_set,
-                        arg_filter=arg_filter,
-                        contract_key=contract_key,
-                        file_rel=cf_rel,
-                        is_test=is_test,
-                        target_module_stems=target_stems,
-                        target_containers=set(class_to_methods.keys()),
+                except (OSError, SyntaxError, ValueError) as parse_err:
+                    status = ProviderStatus.PARTIAL.value
+                    try:
+                        err_rel = candidate_file.relative_to(root).as_posix()
+                    except ValueError:
+                        err_rel = str(candidate_file)
+                    warnings.append(
+                        ImpactWarning(
+                            code="AST_PARSE_WARNING",
+                            message=f"Failed parsing {err_rel} for code impact: {parse_err}",
+                            severity="warning",
+                            entity_id=f"file:{err_rel}",
+                        )
                     )
-                    visitor.visit(c_tree)
+                    continue
 
-                    unresolved_callsites.extend(visitor.unresolved_callsites)
-                    warnings.extend(visitor.warnings)
+                is_test = "test" in cf_rel.lower()
+                visitor = CallSiteVisitor(
+                    target_symbols=target_set,
+                    arg_filter=arg_filter,
+                    contract_key=contract_key,
+                    file_rel=cf_rel,
+                    is_test=is_test,
+                    target_module_stems=target_stems,
+                    target_containers=set(class_to_methods.keys()),
+                )
+                visitor.visit(c_tree)
 
-                    rel_target_str = query.files[0].replace("\\", "/") if query.files else ""
+                # Stage all per-file deltas locally before committing so no partial mutation can escape.
+                file_seen_ids: set[str] = set()
+                file_direct_callers: list[str] = []
+                file_tests_affected: list[str] = []
+                file_heuristic_candidates: list[str] = []
+                file_invariant_tests: list[str] = []
+                file_entities: list[ImpactedEntity] = []
+                file_edges: list[UnifiedImpactEdge] = []
 
-                    if visitor.confirmed_calls:
-                        for call in visitor.confirmed_calls:
-                            c_name = call["caller"]
-                            c_cls = call.get("caller_cls")
-                            c_sym = call["symbol"]
-                            caller_label = c_name or cf_rel
-                            caller_id = f"symbol:{c_cls}.{c_name}@{cf_rel}" if c_cls else f"symbol:{caller_label}@{cf_rel}"
-                            target_endpoint = f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}"
-                            if caller_id == target_endpoint or (not c_cls and caller_label == c_sym and cf_rel == rel_target_str):
-                                continue
-                            if caller_id in seen_caller_ids:
-                                continue
-                            seen_caller_ids.add(caller_id)
+                if visitor.confirmed_calls:
+                    for call in visitor.confirmed_calls:
+                        c_name = call["caller"]
+                        c_cls = call.get("caller_cls")
+                        c_sym = call["symbol"]
+                        caller_label = c_name or cf_rel
+                        caller_id = f"symbol:{c_cls}.{c_name}@{cf_rel}" if c_cls else f"symbol:{caller_label}@{cf_rel}"
+                        target_endpoint = f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}"
+                        if caller_id == target_endpoint or (not c_cls and caller_label == c_sym and cf_rel == rel_target_str):
+                            continue
+                        if caller_id in seen_caller_ids or caller_id in file_seen_ids:
+                            continue
+                        file_seen_ids.add(caller_id)
 
-                            is_verified = (
-                                call.get("res_evidence") == ResolutionEvidence.STATIC_RESOLVED.value
-                                and call.get("classification") != "archived_milestone_script"
+                        is_verified = (
+                            call.get("res_evidence") == ResolutionEvidence.STATIC_RESOLVED.value
+                            and call.get("classification") != "archived_milestone_script"
+                        )
+
+                        if is_verified:
+                            if is_test:
+                                file_tests_affected.append(f"{cf_rel}::{caller_label}")
+                            elif call.get("classification") != "indirect_dispatch":
+                                file_direct_callers.append(f"{cf_rel}::{caller_label}")
+                        else:
+                            file_heuristic_candidates.append(
+                                f"{cf_rel}::{caller_label} (heuristic: {call.get('classification', 'unlinked')}, confidence={call['confidence']:.2f})"
                             )
 
-                            if is_verified:
-                                if is_test:
-                                    tests_affected.append(f"{cf_rel}::{caller_label}")
-                                elif call.get("classification") != "indirect_dispatch":
-                                    direct_callers.append(f"{cf_rel}::{caller_label}")
-                            else:
-                                heuristic_candidates.append(
-                                    f"{cf_rel}::{caller_label} (heuristic: {call.get('classification', 'unlinked')}, confidence={call['confidence']:.2f})"
-                                )
-
-                            entities.append(
-                                ImpactedEntity(
-                                    id=caller_id,
-                                    entity_type="symbol" if c_name else "file",
-                                    name=caller_label,
-                                    path=cf_rel,
-                                    confidence=call["confidence"],
-                                    tier=call["tier"],
-                                    severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
-                                    reason=f"Syntactic reference to {c_sym} from {cf_rel}",
-                                    evidence=call["evidence"],
-                                    classification=call["classification"],
-                                    direct_or_transitive="transitive" if is_test or not is_verified else "direct",
-                                    hop_distance=1,
-                                    resolution_evidence=call["res_evidence"],
-                                    metadata={"target_symbol": c_sym, "line": call["line"]},
-                                )
+                        file_entities.append(
+                            ImpactedEntity(
+                                id=caller_id,
+                                entity_type="symbol" if c_name else "file",
+                                name=caller_label,
+                                path=cf_rel,
+                                confidence=call["confidence"],
+                                tier=call["tier"],
+                                severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
+                                reason=f"Syntactic reference to {c_sym} from {cf_rel}",
+                                evidence=call["evidence"],
+                                classification=call["classification"],
+                                direct_or_transitive="transitive" if is_test or not is_verified else "direct",
+                                hop_distance=1,
+                                resolution_evidence=call["res_evidence"],
+                                metadata={"target_symbol": c_sym, "line": call["line"]},
                             )
+                        )
 
-                            if is_verified:
-                                if is_test:
-                                    edges.append(
-                                        UnifiedImpactEdge.create_test_coverage(
-                                            source=caller_id,
-                                            target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
-                                            test_intent=TestIntent.DIRECT_EXECUTION.value,
-                                            confidence=call["confidence"],
-                                            evidence=call["evidence"],
-                                            line_number=call.get("line"),
-                                        )
-                                    )
-                                elif call.get("classification") == "indirect_dispatch":
-                                    implementors = list(class_to_methods.keys())
-                                    if not implementors:
-                                        for stem in target_stems:
-                                            stem_cap = "".join(p.capitalize() for p in stem.split("_"))
-                                            implementors.append(stem_cap)
-                                    implementor_files = [rel_target_str] if rel_target_str else []
-
-                                    iface_name = call.get("container_class") or "IOrderReceiver"
-                                    edges.append(
-                                        UnifiedImpactEdge.create_indirect_dispatch(
-                                            source=caller_id,
-                                            target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
-                                            confidence=call["confidence"],
-                                            evidence=call["evidence"],
-                                            container_class=iface_name,
-                                            line_number=call.get("line"),
-                                            binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
-                                            attributes={
-                                                "container_class": iface_name,
-                                                "interface": iface_name,
-                                                "implemented_by": implementors,
-                                                "implemented_by_files": implementor_files,
-                                                "line_number": call.get("line"),
-                                            },
-                                        )
-                                    )
-                                else:
-                                    edges.append(
-                                        UnifiedImpactEdge.create_direct_call(
-                                            source=caller_id,
-                                            target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
-                                            binding=BindingStrength.EXACT_AST_SYMBOL.value,
-                                            confidence=call["confidence"],
-                                            evidence=call["evidence"],
-                                            line_number=call.get("line"),
-                                        )
-                                    )
-                            else:
-                                edges.append(
-                                    UnifiedImpactEdge(
+                        if is_verified:
+                            if is_test:
+                                file_edges.append(
+                                    UnifiedImpactEdge.create_test_coverage(
                                         source=caller_id,
-                                        target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
-                                        relationship=EdgeRelationship.MAY_CALL.value,
+                                        target=target_endpoint,
+                                        test_intent=TestIntent.DIRECT_EXECUTION.value,
                                         confidence=call["confidence"],
-                                        tier=call["tier"],
-                                        severity=ImpactSeverity.LOW.value,
                                         evidence=call["evidence"],
-                                        classification="heuristic_call_candidate",
-                                        hop_distance=1,
-                                        resolution_evidence=call["res_evidence"],
+                                        line_number=call.get("line"),
+                                    )
+                                )
+                            elif call.get("classification") == "indirect_dispatch":
+                                implementors = list(class_to_methods.keys())
+                                if not implementors:
+                                    for stem in target_stems:
+                                        stem_cap = "".join(p.capitalize() for p in stem.split("_"))
+                                        implementors.append(stem_cap)
+                                implementor_files = [rel_target_str] if rel_target_str else []
+
+                                iface_name = call.get("container_class") or "IOrderReceiver"
+                                file_edges.append(
+                                    UnifiedImpactEdge.create_indirect_dispatch(
+                                        source=caller_id,
+                                        target=target_endpoint,
+                                        confidence=call["confidence"],
+                                        evidence=call["evidence"],
+                                        container_class=iface_name,
+                                        line_number=call.get("line"),
+                                        binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
                                         attributes={
-                                            "binding_strength": BindingStrength.UNLINKED_NAME_MATCH.value,
+                                            "container_class": iface_name,
+                                            "interface": iface_name,
+                                            "implemented_by": implementors,
+                                            "implemented_by_files": implementor_files,
                                             "line_number": call.get("line"),
-                                            "candidate_classification": call.get("classification", "unlinked_method_candidate"),
                                         },
                                     )
                                 )
-
-                    if visitor.invariant_tests:
-                        for inv_test in visitor.invariant_tests:
-                            c_name = inv_test["caller"]
-                            c_sym = inv_test["symbol"]
-                            caller_label = c_name or cf_rel
-                            caller_id = f"symbol:{caller_label}@{cf_rel}"
-                            target_endpoint = f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}"
-                            if caller_id == target_endpoint or (caller_label == c_sym and cf_rel == rel_target_str):
-                                continue
-                            if caller_id in seen_caller_ids:
-                                continue
-                            seen_caller_ids.add(caller_id)
-
-                            invariant_tests_affected.append(f"{cf_rel}::{caller_label}")
-
-                            entities.append(
-                                ImpactedEntity(
-                                    id=caller_id,
-                                    entity_type="symbol" if c_name else "file",
-                                    name=caller_label,
-                                    path=cf_rel,
-                                    confidence=inv_test["confidence"],
-                                    tier=inv_test["tier"],
+                            else:
+                                file_edges.append(
+                                    UnifiedImpactEdge.create_direct_call(
+                                        source=caller_id,
+                                        target=target_endpoint,
+                                        binding=BindingStrength.EXACT_AST_SYMBOL.value,
+                                        confidence=call["confidence"],
+                                        evidence=call["evidence"],
+                                        line_number=call.get("line"),
+                                    )
+                                )
+                        else:
+                            file_edges.append(
+                                UnifiedImpactEdge(
+                                    source=caller_id,
+                                    target=target_endpoint,
+                                    relationship=EdgeRelationship.CONNECTS_TO.value,
+                                    confidence=call["confidence"],
+                                    tier=call["tier"],
                                     severity=ImpactSeverity.LOW.value,
-                                    reason=f"Invariant test relationship for {c_sym} ({inv_test['classification']})",
-                                    evidence=inv_test["evidence"],
-                                    classification=inv_test["classification"],
-                                    direct_or_transitive="transitive",
+                                    evidence=call["evidence"],
+                                    classification="heuristic_call_candidate",
                                     hop_distance=1,
-                                    resolution_evidence=inv_test["res_evidence"],
-                                    metadata={
-                                        "target_symbol": c_sym,
-                                        "line": inv_test["line"],
-                                        "test_intent": inv_test["test_intent"],
-                                        "binding_strength": inv_test.get("binding_strength", BindingStrength.DOCSTRING_ASSERTION.value),
+                                    resolution_evidence=call["res_evidence"],
+                                    attributes={
+                                        "binding_strength": BindingStrength.UNBOUND.value,
+                                        "line_number": call.get("line"),
+                                        "candidate_classification": call.get("classification", "unlinked_method_candidate"),
                                     },
                                 )
                             )
-                            edges.append(
-                                UnifiedImpactEdge.create_test_coverage(
-                                    source=caller_id,
-                                    target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
-                                    test_intent=inv_test["test_intent"],
-                                    confidence=inv_test["confidence"],
-                                    tier=inv_test["tier"],
-                                    resolution_evidence=inv_test["res_evidence"],
-                                    classification=inv_test["classification"],
-                                    binding=inv_test.get("binding_strength", BindingStrength.DOCSTRING_ASSERTION.value),
-                                    evidence=inv_test["evidence"],
-                                    line_number=inv_test["line"],
-                                )
+
+                if visitor.invariant_tests:
+                    for inv_test in visitor.invariant_tests:
+                        c_name = inv_test["caller"]
+                        c_sym = inv_test["symbol"]
+                        caller_label = c_name or cf_rel
+                        caller_id = f"symbol:{caller_label}@{cf_rel}"
+                        target_endpoint = f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}"
+                        if caller_id == target_endpoint or (caller_label == c_sym and cf_rel == rel_target_str):
+                            continue
+                        if caller_id in seen_caller_ids or caller_id in file_seen_ids:
+                            continue
+                        file_seen_ids.add(caller_id)
+
+                        file_invariant_tests.append(f"{cf_rel}::{caller_label}")
+
+                        file_entities.append(
+                            ImpactedEntity(
+                                id=caller_id,
+                                entity_type="symbol" if c_name else "file",
+                                name=caller_label,
+                                path=cf_rel,
+                                confidence=inv_test["confidence"],
+                                tier=inv_test["tier"],
+                                severity=ImpactSeverity.LOW.value,
+                                reason=f"Invariant test relationship for {c_sym} ({inv_test['classification']})",
+                                evidence=inv_test["evidence"],
+                                classification=inv_test["classification"],
+                                direct_or_transitive="transitive",
+                                hop_distance=1,
+                                resolution_evidence=inv_test["res_evidence"],
+                                metadata={
+                                    "target_symbol": c_sym,
+                                    "line": inv_test["line"],
+                                    "test_intent": inv_test["test_intent"],
+                                    "binding_strength": inv_test.get("binding_strength", BindingStrength.DOCSTRING_ASSERTION.value),
+                                },
                             )
+                        )
+                        file_edges.append(
+                            UnifiedImpactEdge.create_test_coverage(
+                                source=caller_id,
+                                target=target_endpoint,
+                                test_intent=inv_test["test_intent"],
+                                confidence=inv_test["confidence"],
+                                tier=inv_test["tier"],
+                                resolution_evidence=inv_test["res_evidence"],
+                                classification=inv_test["classification"],
+                                binding=inv_test.get("binding_strength", BindingStrength.DOCSTRING_ASSERTION.value),
+                                evidence=inv_test["evidence"],
+                                line_number=inv_test["line"],
+                            )
+                        )
 
-                    if visitor.contract_producers:
-                        for prod in visitor.contract_producers:
-                            c_name = prod["caller"]
-                            c_cls = prod.get("caller_cls")
-                            c_sym = prod["symbol"]
-                            caller_label = c_name or cf_rel
-                            caller_id = f"symbol:{c_cls}.{c_name}@{cf_rel}" if c_cls else f"symbol:{caller_label}@{cf_rel}"
-                            target_endpoint = f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}"
-                            if caller_id == target_endpoint or (not c_cls and caller_label == c_sym and cf_rel == rel_target_str):
-                                continue
-                            if caller_id in seen_caller_ids:
-                                continue
-                            seen_caller_ids.add(caller_id)
+                if visitor.contract_producers:
+                    for prod in visitor.contract_producers:
+                        c_name = prod["caller"]
+                        c_cls = prod.get("caller_cls")
+                        c_sym = prod["symbol"]
+                        caller_label = c_name or cf_rel
+                        caller_id = f"symbol:{c_cls}.{c_name}@{cf_rel}" if c_cls else f"symbol:{caller_label}@{cf_rel}"
+                        target_endpoint = f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}"
+                        if caller_id == target_endpoint or (not c_cls and caller_label == c_sym and cf_rel == rel_target_str):
+                            continue
+                        if caller_id in seen_caller_ids or caller_id in file_seen_ids:
+                            continue
+                        file_seen_ids.add(caller_id)
 
-                            is_verified = prod["res_evidence"] == ResolutionEvidence.STATIC_RESOLVED.value
-                            if is_verified:
-                                if is_test:
-                                    tests_affected.append(f"{cf_rel}::{caller_label}")
-                                else:
-                                    direct_callers.append(f"{cf_rel}::{caller_label}")
+                        is_verified = prod["res_evidence"] == ResolutionEvidence.STATIC_RESOLVED.value
+                        if is_verified:
+                            if is_test:
+                                file_tests_affected.append(f"{cf_rel}::{caller_label}")
                             else:
-                                heuristic_candidates.append(
-                                    f"{cf_rel}::{caller_label} (contract_reference, confidence={prod['confidence']:.2f})"
-                                )
-
-                            sev = ImpactSeverity.HIGH.value if is_verified else ImpactSeverity.LOW.value
-                            rel = "produces" if is_verified else "references"
-                            edge_class = "contract_edge" if is_verified else "heuristic_contract_edge"
-
-                            entities.append(
-                                ImpactedEntity(
-                                    id=caller_id,
-                                    entity_type="symbol" if c_name else "file",
-                                    name=caller_label,
-                                    path=cf_rel,
-                                    confidence=prod["confidence"],
-                                    tier=prod["tier"],
-                                    severity=sev,
-                                    reason=f"Contract key reference '{c_sym}' in {cf_rel}",
-                                    evidence=prod["evidence"],
-                                    classification=prod["classification"],
-                                    direct_or_transitive="direct" if is_verified else "transitive",
-                                    hop_distance=1 if is_verified else 2,
-                                    resolution_evidence=prod["res_evidence"],
-                                    metadata={"contract_key": c_sym, "line": prod["line"]},
-                                )
-                            )
-                            edges.append(
-                                UnifiedImpactEdge(
-                                    source=caller_id,
-                                    target=f"contract:{c_sym}",
-                                    relationship=rel,
-                                    confidence=prod["confidence"],
-                                    tier=prod["tier"],
-                                    severity=sev,
-                                    evidence=prod["evidence"],
-                                    classification=edge_class,
-                                    hop_distance=1 if is_verified else 2,
-                                    resolution_evidence=prod["res_evidence"],
-                                )
+                                file_direct_callers.append(f"{cf_rel}::{caller_label}")
+                        else:
+                            file_heuristic_candidates.append(
+                                f"{cf_rel}::{caller_label} (contract_reference, confidence={prod['confidence']:.2f})"
                             )
 
-                    if visitor.dynamic_candidates:
-                        for cand in visitor.dynamic_candidates:
-                            c_name = cand["caller"]
-                            c_sym = cand["symbol"]
-                            caller_label = c_name or cf_rel
-                            caller_id = f"symbol:{caller_label}@{cf_rel}"
-                            target_endpoint = f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}"
-                            if caller_id == target_endpoint or (caller_label == c_sym and cf_rel == rel_target_str):
-                                continue
-                            if caller_id in seen_caller_ids:
-                                continue
-                            seen_caller_ids.add(caller_id)
+                        sev = ImpactSeverity.HIGH.value if is_verified else ImpactSeverity.LOW.value
+                        rel = "produces" if is_verified else "references"
+                        edge_class = "contract_edge" if is_verified else "heuristic_contract_edge"
 
-                            is_target_call = c_sym in target_set and cand.get("classification") == "dynamic_dispatch_candidate"
-                            if is_target_call:
-                                if is_test:
-                                    tests_affected.append(f"{cf_rel}::{caller_label}")
-                                else:
-                                    direct_callers.append(f"{cf_rel}::{caller_label}")
+                        file_entities.append(
+                            ImpactedEntity(
+                                id=caller_id,
+                                entity_type="symbol" if c_name else "file",
+                                name=caller_label,
+                                path=cf_rel,
+                                confidence=prod["confidence"],
+                                tier=prod["tier"],
+                                severity=sev,
+                                reason=f"Contract key reference '{c_sym}' in {cf_rel}",
+                                evidence=prod["evidence"],
+                                classification=prod["classification"],
+                                direct_or_transitive="direct" if is_verified else "transitive",
+                                hop_distance=1 if is_verified else 2,
+                                resolution_evidence=prod["res_evidence"],
+                                metadata={"contract_key": c_sym, "line": prod["line"]},
+                            )
+                        )
+                        file_edges.append(
+                            UnifiedImpactEdge(
+                                source=caller_id,
+                                target=f"contract:{c_sym}",
+                                relationship=rel,
+                                confidence=prod["confidence"],
+                                tier=prod["tier"],
+                                severity=sev,
+                                evidence=prod["evidence"],
+                                classification=edge_class,
+                                hop_distance=1 if is_verified else 2,
+                                resolution_evidence=prod["res_evidence"],
+                            )
+                        )
+
+                if visitor.dynamic_candidates:
+                    for cand in visitor.dynamic_candidates:
+                        c_name = cand["caller"]
+                        c_sym = cand["symbol"]
+                        caller_label = c_name or cf_rel
+                        caller_id = f"symbol:{caller_label}@{cf_rel}"
+                        target_endpoint = f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}"
+                        if caller_id == target_endpoint or (caller_label == c_sym and cf_rel == rel_target_str):
+                            continue
+                        if caller_id in seen_caller_ids or caller_id in file_seen_ids:
+                            continue
+                        file_seen_ids.add(caller_id)
+
+                        is_target_call = c_sym in target_set and cand.get("classification") == "dynamic_dispatch_candidate"
+                        if is_target_call:
+                            if is_test:
+                                file_tests_affected.append(f"{cf_rel}::{caller_label}")
                             else:
-                                heuristic_candidates.append(
-                                    f"{cf_rel}::{caller_label} (dynamic_dispatch, confidence={cand['confidence']:.2f})"
-                                )
+                                file_direct_callers.append(f"{cf_rel}::{caller_label}")
+                        else:
+                            file_heuristic_candidates.append(
+                                f"{cf_rel}::{caller_label} (dynamic_dispatch, confidence={cand['confidence']:.2f})"
+                            )
 
-                            entities.append(
-                                ImpactedEntity(
-                                    id=caller_id,
-                                    entity_type="symbol" if c_name else "file",
-                                    name=caller_label,
-                                    path=cf_rel,
-                                    confidence=cand["confidence"],
-                                    tier=cand["tier"],
-                                    severity=ImpactSeverity.LOW.value,
-                                    reason=f"Unresolved dynamic dispatch callsite in {cf_rel}",
-                                    evidence=cand["evidence"],
-                                    classification=cand["classification"],
-                                    direct_or_transitive="transitive",
-                                    hop_distance=1,
-                                    resolution_evidence=cand["res_evidence"],
-                                    metadata={"target_symbol": c_sym, "line": cand["line"]},
-                                )
+                        file_entities.append(
+                            ImpactedEntity(
+                                id=caller_id,
+                                entity_type="symbol" if c_name else "file",
+                                name=caller_label,
+                                path=cf_rel,
+                                confidence=cand["confidence"],
+                                tier=cand["tier"],
+                                severity=ImpactSeverity.LOW.value,
+                                reason=f"Unresolved dynamic dispatch callsite in {cf_rel}",
+                                evidence=cand["evidence"],
+                                classification=cand["classification"],
+                                direct_or_transitive="transitive",
+                                hop_distance=1,
+                                resolution_evidence=cand["res_evidence"],
+                                metadata={"target_symbol": c_sym, "line": cand["line"]},
                             )
-                            edges.append(
-                                UnifiedImpactEdge(
-                                    source=caller_id,
-                                    target=f"symbol:{c_sym}@{rel_target_str}" if rel_target_str else f"symbol:{c_sym}",
-                                    relationship=EdgeRelationship.MAY_CALL.value,
-                                    confidence=cand["confidence"],
-                                    tier=cand["tier"],
-                                    severity=ImpactSeverity.LOW.value,
-                                    evidence=cand["evidence"],
-                                    classification="dynamic_dispatch_edge",
-                                    hop_distance=1,
-                                    resolution_evidence=cand["res_evidence"],
-                                )
+                        )
+                        file_edges.append(
+                            UnifiedImpactEdge(
+                                source=caller_id,
+                                target=target_endpoint,
+                                relationship=EdgeRelationship.CONNECTS_TO.value,
+                                confidence=cand["confidence"],
+                                tier=cand["tier"],
+                                severity=ImpactSeverity.LOW.value,
+                                evidence=cand["evidence"],
+                                classification="dynamic_dispatch_edge",
+                                hop_distance=1,
+                                resolution_evidence=cand["res_evidence"],
+                                attributes={
+                                    "binding_strength": BindingStrength.UNBOUND.value,
+                                    "line_number": cand.get("line"),
+                                    "dynamic_classification": cand.get("classification", "dynamic_dispatch_candidate"),
+                                },
                             )
-                except Exception:
-                    continue
+                        )
+
+                # Atomic commit of all validated deltas for this file
+                seen_caller_ids.update(file_seen_ids)
+                unresolved_callsites.extend(visitor.unresolved_callsites)
+                warnings.extend(visitor.warnings)
+                direct_callers.extend(file_direct_callers)
+                tests_affected.extend(file_tests_affected)
+                heuristic_candidates.extend(file_heuristic_candidates)
+                invariant_tests_affected.extend(file_invariant_tests)
+                entities.extend(file_entities)
+                edges.extend(file_edges)
 
         except Exception as top_err:
             status = ProviderStatus.FAILED.value

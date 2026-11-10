@@ -42,7 +42,7 @@ def _git_init(ws: Path) -> None:
 
 
 def test_workstream_a_production_oracle_may_call_defect_reproduction(tmp_path: Path) -> None:
-    """Reproduce silent AttributeError suppression & partial mutation in unmodified CodeImpactProvider."""
+    """Verify remediated CodeImpactProvider avoids AttributeError truncation while preserving dynamic boundaries."""
     assert not hasattr(EdgeRelationship, "MAY_CALL")
     assert not hasattr(BindingStrength, "UNLINKED_NAME_MATCH")
 
@@ -50,8 +50,7 @@ def test_workstream_a_production_oracle_may_call_defect_reproduction(tmp_path: P
     (ws / "pkg").mkdir(parents=True)
     (ws / "tests").mkdir(parents=True)
     (ws / "pkg" / "svc.py").write_text("def target_op(x: int) -> int:\n    return x + 1\n", encoding="utf-8")
-    # 1. File with multiple unlinked calls (`code.py:2344`): first call mutates heuristic_candidates,
-    # throws AttributeError on EdgeRelationship.MAY_CALL, and aborts the second call inside except Exception.
+    # 1. File with multiple unlinked calls: both must be retained as connects_to/unbound without abort.
     (ws / "tests" / "test_unlinked_abort.py").write_text(
         "def test_unlinked_first():\n"
         "    return helper1.target_op(1)\n\n"
@@ -59,8 +58,7 @@ def test_workstream_a_production_oracle_may_call_defect_reproduction(tmp_path: P
         "    return helper2.target_op(2)\n",
         encoding="utf-8",
     )
-    # 2. Linked file with dynamic getattr (`code.py:2521`): mutates heuristic_candidates & unresolved_callsites
-    # before crashing on EdgeRelationship.MAY_CALL, omitting its dynamic edge.
+    # 2. Linked file with dynamic getattr: direct call and dynamic dispatch edge must both be emitted.
     (ws / "pkg" / "dyn_caller.py").write_text(
         "from pkg.svc import target_op\n\n"
         "def call_direct(val: int) -> int:\n"
@@ -77,16 +75,17 @@ def test_workstream_a_production_oracle_may_call_defect_reproduction(tmp_path: P
             UnifiedImpactQuery(workspace_root=str(ws), files=["pkg/svc.py"], symbols=["target_op"], include_docs=False, include_db=False, include_topology=False)
         )
     )
-    # Cold oracle: first unlinked call mutated heuristic_candidates, crashed on EdgeRelationship.MAY_CALL (line 2344),
-    # and aborted `test_unlinked_second` completely; dynamic_candidates mutated heuristic_candidates & crashed at line 2521.
     heur = cold_rep.impacted_code["heuristic_candidates"]
     assert any("test_unlinked_first" in h for h in heur)
-    assert not any("test_unlinked_second" in h for h in heur)
+    assert any("test_unlinked_second" in h for h in heur)
     assert any("dispatch_dyn" in h for h in heur)
     assert cold_rep.answerability == "PARTIAL_DYNAMIC_GAP"
-    assert not any(e["relationship"] == "may_call" for e in cold_rep.graph_edges)
+    connect_sources = {e["source"] for e in cold_rep.graph_edges if e["relationship"] == EdgeRelationship.CONNECTS_TO.value}
+    assert "symbol:test_unlinked_first@tests/test_unlinked_abort.py" in connect_sources
+    assert "symbol:test_unlinked_second@tests/test_unlinked_abort.py" in connect_sources
+    assert "symbol:dispatch_dyn@pkg/dyn_caller.py" in connect_sources
 
-    # Whole-graph avoids the crash and preserves ALL valid semantic facts & edges without abort
+    # Whole-graph avoids the crash and preserves ALL valid semantic facts & edges (using historical 'may_call' label)
     store = WholeGraphIndexStore(tmp_path / "wg_oracle.db")
     WholeGraphIndexBuilder(store).build_full(ws, "python")
     wg_res = WholeGraphQueryEngine(store).query(ws, ["pkg/svc.py"], ["target_op"])
