@@ -1,0 +1,505 @@
+{
+  "all_incremental_parity_passed": true,
+  "all_isolated_parity_passed": true,
+  "isolated_repository_benchmarks": [
+    {
+      "cold_analysis_ms": 142.854,
+      "db_footprint_bytes": 143360,
+      "edges_indexed": 10,
+      "files_indexed": 35,
+      "indexed_read_ms": 6.939,
+      "isolated_readonly": {
+        "edges_loaded": 10,
+        "isolated_read_ms": 3.502,
+        "isolated_read_peak_mb": 29.66,
+        "snapshot_present": true
+      },
+      "language": "rust",
+      "memory_mb": {
+        "after_cleanup_rss_mb": 34.7,
+        "after_cold_peak_mb": 33.15,
+        "after_cold_rss_mb": 33.02,
+        "after_compare_peak_mb": 34.76,
+        "after_shadow_build_peak_mb": 34.51,
+        "after_shadow_build_rss_mb": 34.66,
+        "ast_cache_bytes": 0,
+        "startup_after_import_rss_mb": 29.16,
+        "startup_before_import_rss_mb": 14.89,
+        "startup_peak_mb": 28.9
+      },
+      "parity_compare_ms": 2.01,
+      "parity_pass": true,
+      "parity_summary": "PARITY PASS (26fac17cd3bc06279aef4b4dfdfc6a650ac014c8d24994ac1c5f8480104a733f)",
+      "pinned_commit": "8ea1819c4c7829d0eb09e54a52806f382b8d445b",
+      "repository": "dtolnay/anyhow",
+      "shadow_build_ms": 220.194,
+      "symbols_indexed": 6
+    },
+    {
+      "cold_analysis_ms": 293.579,
+      "db_footprint_bytes": 258048,
+      "edges_indexed": 28,
+      "files_indexed": 71,
+      "indexed_read_ms": 7.032,
+      "isolated_readonly": {
+        "edges_loaded": 28,
+        "isolated_read_ms": 5.129,
+        "isolated_read_peak_mb": 29.77,
+        "snapshot_present": true
+      },
+      "language": "python",
+      "memory_mb": {
+        "after_cleanup_rss_mb": 48.99,
+        "after_cold_peak_mb": 48.12,
+        "after_cold_rss_mb": 48.18,
+        "after_compare_peak_mb": 50.64,
+        "after_shadow_build_peak_mb": 50.64,
+        "after_shadow_build_rss_mb": 48.8,
+        "ast_cache_bytes": 0,
+        "startup_after_import_rss_mb": 29.29,
+        "startup_before_import_rss_mb": 15.0,
+        "startup_peak_mb": 29.19
+      },
+      "parity_compare_ms": 4.418,
+      "parity_pass": true,
+      "parity_summary": "PARITY PASS (6b83fbd0f6ea3ffda2bbf917d7f4140500a3ae5dc439e54d5caa0b23936d59aa)",
+      "pinned_commit": "874ca2bc1c30d93a4ac6e36a15ed685eafe89097",
+      "repository": "pallets/click",
+      "shadow_build_ms": 447.191,
+      "symbols_indexed": 43
+    },
+    {
+      "cold_analysis_ms": 262.868,
+      "db_footprint_bytes": 114688,
+      "edges_indexed": 4,
+      "files_indexed": 36,
+      "indexed_read_ms": 3.452,
+      "isolated_readonly": {
+        "edges_loaded": 4,
+        "isolated_read_ms": 3.336,
+        "isolated_read_peak_mb": 29.72,
+        "snapshot_present": true
+      },
+      "language": "go",
+      "memory_mb": {
+        "after_cleanup_rss_mb": 39.34,
+        "after_cold_peak_mb": 37.61,
+        "after_cold_rss_mb": 36.7,
+        "after_compare_peak_mb": 39.19,
+        "after_shadow_build_peak_mb": 38.69,
+        "after_shadow_build_rss_mb": 38.82,
+        "ast_cache_bytes": 0,
+        "startup_after_import_rss_mb": 29.15,
+        "startup_before_import_rss_mb": 14.98,
+        "startup_peak_mb": 28.94
+      },
+      "parity_compare_ms": 1.117,
+      "parity_pass": true,
+      "parity_summary": "PARITY PASS (9a48ea7ecba7ceec79394551573fa21810d3a625f7059bc6a4cd5f2698228b03)",
+      "pinned_commit": "a0a6ae020bb3899ff0276067863e50523f897370",
+      "repository": "spf13/cobra",
+      "shadow_build_ms": 404.26,
+      "symbols_indexed": 5
+    },
+    {
+      "cold_analysis_ms": 275.631,
+      "db_footprint_bytes": 225280,
+      "edges_indexed": 6,
+      "files_indexed": 152,
+      "indexed_read_ms": 4.803,
+      "isolated_readonly": {
+        "edges_loaded": 6,
+        "isolated_read_ms": 4.326,
+        "isolated_read_peak_mb": 29.88,
+        "snapshot_present": true
+      },
+      "language": "javascript",
+      "memory_mb": {
+        "after_cleanup_rss_mb": 36.62,
+        "after_cold_peak_mb": 35.09,
+        "after_cold_rss_mb": 35.23,
+        "after_compare_peak_mb": 36.43,
+        "after_shadow_build_peak_mb": 36.3,
+        "after_shadow_build_rss_mb": 36.48,
+        "ast_cache_bytes": 0,
+        "startup_after_import_rss_mb": 29.18,
+        "startup_before_import_rss_mb": 14.9,
+        "startup_peak_mb": 29.09
+      },
+      "parity_compare_ms": 2.474,
+      "parity_pass": true,
+      "parity_summary": "PARITY PASS (6dd175df8464e644e12e977121e2e2e92f75fe97f67c6a643a8dee675750e0bf)",
+      "pinned_commit": "04bc62787be974874bc1467b23606c36bc9779ba",
+      "repository": "expressjs/express",
+      "shadow_build_ms": 372.984,
+      "symbols_indexed": 7
+    },
+    {
+      "cold_analysis_ms": 2033.143,
+      "db_footprint_bytes": 151552,
+      "edges_indexed": 11,
+      "files_indexed": 76,
+      "indexed_read_ms": 3.674,
+      "isolated_readonly": {
+        "edges_loaded": 11,
+        "isolated_read_ms": 6.541,
+        "isolated_read_peak_mb": 29.66,
+        "snapshot_present": true
+      },
+      "language": "cpp",
+      "memory_mb": {
+        "after_cleanup_rss_mb": 65.5,
+        "after_cold_peak_mb": 65.99,
+        "after_cold_rss_mb": 59.57,
+        "after_compare_peak_mb": 69.58,
+        "after_shadow_build_peak_mb": 69.46,
+        "after_shadow_build_rss_mb": 67.45,
+        "ast_cache_bytes": 0,
+        "startup_after_import_rss_mb": 29.03,
+        "startup_before_import_rss_mb": 14.87,
+        "startup_peak_mb": 28.86
+      },
+      "parity_compare_ms": 2.46,
+      "parity_pass": true,
+      "parity_summary": "PARITY PASS (33c7659b72296d0b17a30fdf02875eabc901f283ae29c171fdedc6db4d928dc3)",
+      "pinned_commit": "e69e5f977d458f2650bb346dadf2ad30c5320281",
+      "repository": "fmtlib/fmt",
+      "shadow_build_ms": 2328.271,
+      "symbols_indexed": 13
+    },
+    {
+      "cold_analysis_ms": 126.944,
+      "db_footprint_bytes": 315392,
+      "edges_indexed": 52,
+      "files_indexed": 39,
+      "indexed_read_ms": 8.277,
+      "isolated_readonly": {
+        "edges_loaded": 52,
+        "isolated_read_ms": 7.575,
+        "isolated_read_peak_mb": 29.84,
+        "snapshot_present": true
+      },
+      "language": "java",
+      "memory_mb": {
+        "after_cleanup_rss_mb": 34.11,
+        "after_cold_peak_mb": 32.71,
+        "after_cold_rss_mb": 32.78,
+        "after_compare_peak_mb": 33.94,
+        "after_shadow_build_peak_mb": 33.81,
+        "after_shadow_build_rss_mb": 34.05,
+        "ast_cache_bytes": 0,
+        "startup_after_import_rss_mb": 29.19,
+        "startup_before_import_rss_mb": 14.9,
+        "startup_peak_mb": 29.09
+      },
+      "parity_compare_ms": 6.555,
+      "parity_pass": true,
+      "parity_summary": "PARITY PASS (eebf4becced8f0ea75079523b79829f2b90c573aac2506a521496b85eed9780a)",
+      "pinned_commit": "714e05ca60179285746604452324262b126dcb2d",
+      "repository": "square/javapoet",
+      "shadow_build_ms": 219.867,
+      "symbols_indexed": 53
+    },
+    {
+      "cold_analysis_ms": 475.573,
+      "db_footprint_bytes": 331776,
+      "edges_indexed": 54,
+      "files_indexed": 112,
+      "indexed_read_ms": 5.391,
+      "isolated_readonly": {
+        "edges_loaded": 54,
+        "isolated_read_ms": 5.18,
+        "isolated_read_peak_mb": 29.67,
+        "snapshot_present": true
+      },
+      "language": "csharp",
+      "memory_mb": {
+        "after_cleanup_rss_mb": 37.18,
+        "after_cold_peak_mb": 35.59,
+        "after_cold_rss_mb": 35.75,
+        "after_compare_peak_mb": 36.93,
+        "after_shadow_build_peak_mb": 36.93,
+        "after_shadow_build_rss_mb": 37.17,
+        "ast_cache_bytes": 0,
+        "startup_after_import_rss_mb": 29.19,
+        "startup_before_import_rss_mb": 14.9,
+        "startup_peak_mb": 29.09
+      },
+      "parity_compare_ms": 6.936,
+      "parity_pass": true,
+      "parity_summary": "PARITY PASS (9998b4ee988cc986a843e97a206076c5de2ffa526e52e4fb296ce6760fcf3879)",
+      "pinned_commit": "6baaeef7a16ca75cb905829f870f79c6334ef40e",
+      "repository": "jbogard/MediatR",
+      "shadow_build_ms": 633.3,
+      "symbols_indexed": 55
+    },
+    {
+      "cold_analysis_ms": 176.515,
+      "db_footprint_bytes": 458752,
+      "edges_indexed": 16,
+      "files_indexed": 214,
+      "indexed_read_ms": 4.842,
+      "isolated_readonly": {
+        "edges_loaded": 16,
+        "isolated_read_ms": 4.19,
+        "isolated_read_peak_mb": 30.1,
+        "snapshot_present": true
+      },
+      "language": "php",
+      "memory_mb": {
+        "after_cleanup_rss_mb": 34.53,
+        "after_cold_peak_mb": 32.29,
+        "after_cold_rss_mb": 32.45,
+        "after_compare_peak_mb": 34.25,
+        "after_shadow_build_peak_mb": 34.25,
+        "after_shadow_build_rss_mb": 34.44,
+        "ast_cache_bytes": 0,
+        "startup_after_import_rss_mb": 29.15,
+        "startup_before_import_rss_mb": 14.86,
+        "startup_peak_mb": 29.04
+      },
+      "parity_compare_ms": 3.764,
+      "parity_pass": true,
+      "parity_summary": "PARITY PASS (d872ea7ce5db895abd2765e49ca12ade42d304664d9e37e000a3ed3403e26d20)",
+      "pinned_commit": "c915e2634718dbc8a4a15c61b0e62e7a44e14448",
+      "repository": "Seldaek/monolog",
+      "shadow_build_ms": 287.923,
+      "symbols_indexed": 17
+    },
+    {
+      "cold_analysis_ms": 2006.028,
+      "db_footprint_bytes": 1007616,
+      "edges_indexed": 129,
+      "files_indexed": 327,
+      "indexed_read_ms": 10.891,
+      "isolated_readonly": {
+        "edges_loaded": 129,
+        "isolated_read_ms": 9.725,
+        "isolated_read_peak_mb": 30.52,
+        "snapshot_present": true
+      },
+      "language": "kotlin",
+      "memory_mb": {
+        "after_cleanup_rss_mb": 45.74,
+        "after_cold_peak_mb": 42.45,
+        "after_cold_rss_mb": 42.54,
+        "after_compare_peak_mb": 45.39,
+        "after_shadow_build_peak_mb": 45.39,
+        "after_shadow_build_rss_mb": 45.66,
+        "ast_cache_bytes": 0,
+        "startup_after_import_rss_mb": 29.17,
+        "startup_before_import_rss_mb": 14.88,
+        "startup_peak_mb": 29.07
+      },
+      "parity_compare_ms": 15.006,
+      "parity_pass": true,
+      "parity_summary": "PARITY PASS (db2fd668f005603e0caee4bf1ce815c8caf84eb8e57510e386505307e69135f6)",
+      "pinned_commit": "d6c38c257c79974ac7e6d77b84ce2eeefc1b92b0",
+      "repository": "square/okio",
+      "shadow_build_ms": 2192.849,
+      "symbols_indexed": 130
+    },
+    {
+      "cold_analysis_ms": 1222.943,
+      "db_footprint_bytes": 270336,
+      "edges_indexed": 4,
+      "files_indexed": 187,
+      "indexed_read_ms": 5.109,
+      "isolated_readonly": {
+        "edges_loaded": 4,
+        "isolated_read_ms": 3.529,
+        "isolated_read_peak_mb": 29.76,
+        "snapshot_present": true
+      },
+      "language": "dart",
+      "memory_mb": {
+        "after_cleanup_rss_mb": 37.46,
+        "after_cold_peak_mb": 35.8,
+        "after_cold_rss_mb": 35.91,
+        "after_compare_peak_mb": 37.29,
+        "after_shadow_build_peak_mb": 37.29,
+        "after_shadow_build_rss_mb": 37.41,
+        "ast_cache_bytes": 0,
+        "startup_after_import_rss_mb": 29.09,
+        "startup_before_import_rss_mb": 14.93,
+        "startup_peak_mb": 28.89
+      },
+      "parity_compare_ms": 2.654,
+      "parity_pass": true,
+      "parity_summary": "PARITY PASS (585655643f6a30440886e935c311b7132f00f6e9bf2f3f0f30d8a81f9aeb61c0)",
+      "pinned_commit": "3d1b6c06427ad6bff5961c3b576644b3b876d187",
+      "repository": "ReactiveX/rxdart",
+      "shadow_build_ms": 1299.706,
+      "symbols_indexed": 4
+    },
+    {
+      "cold_analysis_ms": 656.317,
+      "db_footprint_bytes": 1875968,
+      "edges_indexed": 500,
+      "files_indexed": 162,
+      "indexed_read_ms": 18.878,
+      "isolated_readonly": {
+        "edges_loaded": 500,
+        "isolated_read_ms": 14.473,
+        "isolated_read_peak_mb": 31.77,
+        "snapshot_present": true
+      },
+      "language": "typescript",
+      "memory_mb": {
+        "after_cleanup_rss_mb": 43.25,
+        "after_cold_peak_mb": 39.26,
+        "after_cold_rss_mb": 39.65,
+        "after_compare_peak_mb": 44.11,
+        "after_shadow_build_peak_mb": 44.11,
+        "after_shadow_build_rss_mb": 43.0,
+        "ast_cache_bytes": 0,
+        "startup_after_import_rss_mb": 29.17,
+        "startup_before_import_rss_mb": 14.87,
+        "startup_peak_mb": 29.07
+      },
+      "parity_compare_ms": 38.824,
+      "parity_pass": true,
+      "parity_summary": "PARITY PASS (ff580faf3c4bcf56c6209cafb9a84de0a76de5f6eecdb8dcc27fca259e40720b)",
+      "pinned_commit": "e7a9b9b3033991be6b4225f1be21da39c250bbb0",
+      "repository": "colinhacks/zod",
+      "shadow_build_ms": 1047.925,
+      "symbols_indexed": 517
+    }
+  ],
+  "phase": "12B.3a",
+  "real_repo_incremental_mutations": [
+    {
+      "baseline_build": {
+        "edges": 28,
+        "mode": "full",
+        "parity_pass": true
+      },
+      "caller_addition": {
+        "edges": 29,
+        "files_rebuilt": 1,
+        "files_reused": 71,
+        "mode": "incremental",
+        "parity_pass": true,
+        "queries_rebuilt": 1,
+        "queries_reused": 0
+      },
+      "config_change_fallback": {
+        "mode": "fallback_full",
+        "parity_pass": true,
+        "reason": "CONFIG_FINGERPRINT_CHANGED"
+      },
+      "language": "python",
+      "pinned_commit": "874ca2bc1c30d93a4ac6e36a15ed685eafe89097",
+      "repository": "pallets/click",
+      "unrelated_edit": {
+        "edges": 28,
+        "files_rebuilt": 1,
+        "files_reused": 70,
+        "mode": "incremental",
+        "parity_pass": true,
+        "queries_rebuilt": 1,
+        "queries_reused": 0
+      }
+    },
+    {
+      "baseline_build": {
+        "edges": 500,
+        "mode": "full",
+        "parity_pass": true
+      },
+      "caller_addition": {
+        "edges": 500,
+        "files_rebuilt": 1,
+        "files_reused": 162,
+        "mode": "incremental",
+        "parity_pass": true,
+        "queries_rebuilt": 1,
+        "queries_reused": 0
+      },
+      "config_change_fallback": {
+        "mode": "fallback_full",
+        "parity_pass": true,
+        "reason": "CONFIG_FINGERPRINT_CHANGED"
+      },
+      "language": "typescript",
+      "pinned_commit": "e7a9b9b3033991be6b4225f1be21da39c250bbb0",
+      "repository": "colinhacks/zod",
+      "unrelated_edit": {
+        "edges": 500,
+        "files_rebuilt": 114,
+        "files_reused": 48,
+        "mode": "incremental",
+        "parity_pass": true,
+        "queries_rebuilt": 1,
+        "queries_reused": 0
+      }
+    },
+    {
+      "baseline_build": {
+        "edges": 4,
+        "mode": "full",
+        "parity_pass": true
+      },
+      "caller_addition": {
+        "edges": 5,
+        "files_rebuilt": 1,
+        "files_reused": 36,
+        "mode": "incremental",
+        "parity_pass": true,
+        "queries_rebuilt": 1,
+        "queries_reused": 0
+      },
+      "config_change_fallback": {
+        "mode": "fallback_full",
+        "parity_pass": true,
+        "reason": "CONFIG_FINGERPRINT_CHANGED"
+      },
+      "language": "go",
+      "pinned_commit": "a0a6ae020bb3899ff0276067863e50523f897370",
+      "repository": "spf13/cobra",
+      "unrelated_edit": {
+        "edges": 4,
+        "files_rebuilt": 1,
+        "files_reused": 35,
+        "mode": "incremental",
+        "parity_pass": true,
+        "queries_rebuilt": 1,
+        "queries_reused": 0
+      }
+    },
+    {
+      "baseline_build": {
+        "edges": 52,
+        "mode": "full",
+        "parity_pass": true
+      },
+      "caller_addition": {
+        "edges": 53,
+        "files_rebuilt": 1,
+        "files_reused": 39,
+        "mode": "incremental",
+        "parity_pass": true,
+        "queries_rebuilt": 1,
+        "queries_reused": 0
+      },
+      "config_change_fallback": {
+        "mode": "fallback_full",
+        "parity_pass": true,
+        "reason": "CONFIG_FINGERPRINT_CHANGED"
+      },
+      "language": "java",
+      "pinned_commit": "714e05ca60179285746604452324262b126dcb2d",
+      "repository": "square/javapoet",
+      "unrelated_edit": {
+        "edges": 52,
+        "files_rebuilt": 1,
+        "files_reused": 38,
+        "mode": "incremental",
+        "parity_pass": true,
+        "queries_rebuilt": 1,
+        "queries_reused": 0
+      }
+    }
+  ],
+  "title": "Independent Shadow Parity, Schema Compatibility & Isolated Resource Audit"
+}

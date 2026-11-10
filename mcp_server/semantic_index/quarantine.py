@@ -268,6 +268,15 @@ def verify_schema_and_integrity(
                 )
             raise IndexCorruptionError(f"SQLite integrity check failed for {p}: {qc_vals}")
 
+        observed_ver: Optional[str] = None
+        try:
+            row = conn.execute(
+                "SELECT value FROM schema_info WHERE key = 'schema_version'"
+            ).fetchone()
+            observed_ver = row[0] if row else None
+        except sqlite3.DatabaseError:
+            observed_ver = None
+
         missing = get_missing_tables(conn)
         if missing:
             if auto_quarantine:
@@ -275,15 +284,15 @@ def verify_schema_and_integrity(
                     p,
                     reason="MISSING_REQUIRED_SCHEMA_TABLES",
                     quarantine_dir=quarantine_dir,
+                    observed_schema_version=observed_ver,
                     integrity_errors=tuple(f"missing_table:{t}" for t in missing),
                     max_snapshots=max_quarantine_snapshots,
                 )
-            raise SchemaMismatchError(f"Missing required tables in {p}: {missing}")
+            raise SchemaMismatchError(
+                f"Missing required tables in {p} (observed={observed_ver!r}, "
+                f"expected={SEMANTIC_INDEX_SCHEMA_VERSION!r}): {missing}"
+            )
 
-        row = conn.execute(
-            "SELECT value FROM schema_info WHERE key = 'schema_version'"
-        ).fetchone()
-        observed_ver = row[0] if row else None
         if observed_ver != SEMANTIC_INDEX_SCHEMA_VERSION:
             if auto_quarantine:
                 quarantine_database(

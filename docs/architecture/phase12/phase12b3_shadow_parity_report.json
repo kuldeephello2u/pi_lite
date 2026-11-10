@@ -22,13 +22,13 @@
       "language": "rust",
       "manifest": "manifest_anyhow_rust.json",
       "metrics": {
-        "cold_analysis_ms": 116.797,
+        "cold_analysis_ms": 111.838,
         "db_footprint_bytes": 143360,
-        "incremental_update_ms": 16.019,
-        "indexed_read_ms": 2.922,
-        "parity_compare_ms": 0.824,
+        "incremental_update_ms": 15.281,
+        "indexed_read_ms": 3.224,
+        "parity_compare_ms": 1.066,
         "peak_rss_mb": 2529.65,
-        "shadow_build_ms": 725.506
+        "shadow_build_ms": 155.952
       },
       "parity": {
         "edge_mismatches": 0,
@@ -70,13 +70,13 @@
       "language": "python",
       "manifest": "manifest_click_python.json",
       "metrics": {
-        "cold_analysis_ms": 123.781,
+        "cold_analysis_ms": 148.461,
         "db_footprint_bytes": 258048,
-        "incremental_update_ms": 38.622,
-        "indexed_read_ms": 4.1,
-        "parity_compare_ms": 2.925,
+        "incremental_update_ms": 30.578,
+        "indexed_read_ms": 6.094,
+        "parity_compare_ms": 4.793,
         "peak_rss_mb": 2529.65,
-        "shadow_build_ms": 326.568
+        "shadow_build_ms": 391.855
       },
       "parity": {
         "edge_mismatches": 0,
@@ -118,13 +118,13 @@
       "language": "go",
       "manifest": "manifest_cobra_go.json",
       "metrics": {
-        "cold_analysis_ms": 362.097,
+        "cold_analysis_ms": 415.902,
         "db_footprint_bytes": 114688,
-        "incremental_update_ms": 16.468,
-        "indexed_read_ms": 2.846,
-        "parity_compare_ms": 0.688,
+        "incremental_update_ms": 31.348,
+        "indexed_read_ms": 2.805,
+        "parity_compare_ms": 0.789,
         "peak_rss_mb": 2529.65,
-        "shadow_build_ms": 648.505
+        "shadow_build_ms": 530.563
       },
       "parity": {
         "edge_mismatches": 0,
@@ -166,13 +166,13 @@
       "language": "javascript",
       "manifest": "manifest_express_javascript.json",
       "metrics": {
-        "cold_analysis_ms": 271.628,
+        "cold_analysis_ms": 352.586,
         "db_footprint_bytes": 225280,
-        "incremental_update_ms": 31.893,
-        "indexed_read_ms": 3.569,
-        "parity_compare_ms": 1.796,
+        "incremental_update_ms": 45.975,
+        "indexed_read_ms": 5.641,
+        "parity_compare_ms": 2.245,
         "peak_rss_mb": 2529.65,
-        "shadow_build_ms": 628.343
+        "shadow_build_ms": 528.05
       },
       "parity": {
         "edge_mismatches": 0,
@@ -214,13 +214,13 @@
       "language": "cpp",
       "manifest": "manifest_fmt_cpp.json",
       "metrics": {
-        "cold_analysis_ms": 1920.451,
+        "cold_analysis_ms": 2227.25,
         "db_footprint_bytes": 151552,
-        "incremental_update_ms": 27.925,
-        "indexed_read_ms": 3.502,
-        "parity_compare_ms": 1.457,
+        "incremental_update_ms": 27.322,
+        "indexed_read_ms": 3.105,
+        "parity_compare_ms": 1.683,
         "peak_rss_mb": 2529.65,
-        "shadow_build_ms": 2599.204
+        "shadow_build_ms": 2584.577
       },
       "parity": {
         "edge_mismatches": 0,
@@ -262,13 +262,13 @@
       "language": "java",
       "manifest": "manifest_javapoet_java.json",
       "metrics": {
-        "cold_analysis_ms": 106.55,
+        "cold_analysis_ms": 158.03,
         "db_footprint_bytes": 315392,
-        "incremental_update_ms": 18.688,
-        "indexed_read_ms": 4.373,
-        "parity_compare_ms": 3.745,
+        "incremental_update_ms": 28.198,
+        "indexed_read_ms": 8.031,
+        "parity_compare_ms": 7.774,
         "peak_rss_mb": 2529.65,
-        "shadow_build_ms": 208.938
+        "shadow_build_ms": 222.278
       },
       "parity": {
         "edge_mismatches": 0,
@@ -310,13 +310,13 @@
       "language": "csharp",
       "manifest": "manifest_mediatr_csharp.json",
       "metrics": {
-        "cold_analysis_ms": 485.103,
+        "cold_analysis_ms": 549.094,
         "db_footprint_bytes": 331776,
-        "incremental_update_ms": 25.639,
-        "indexed_read_ms": 4.949,
-        "parity_compare_ms": 4.398,
+        "incremental_update_ms": 40.204,
+        "indexed_read_ms": 5.196,
+        "parity_compare_ms": 5.152,
         "peak_rss_mb": 2529.65,
-        "shadow_build_ms": 537.133
+        "shadow_build_ms": 697.708
       },
       "parity": {
         "edge_mismatches": 0,
@@ -358,13 +358,13 @@
       "language": "php",
       "manifest": "manifest_monolog_php.json",
       "metrics": {
-        "cold_analysis_ms": 283.011,
+        "cold_analysis_ms": 268.343,
         "db_footprint_bytes": 458752,
-        "incremental_update_ms": 49.316,
-        "indexed_read_ms": 6.334,
-        "parity_compare_ms": 3.677,
+        "incremental_update_ms": 44.967,
+        "indexed_read_ms": 6.205,
+        "parity_compare_ms": 4.141,
         "peak_rss_mb": 2529.65,
-        "shadow_build_ms": 452.075
+        "shadow_build_ms": 271.283
       },
       "parity": {
         "edge_mismatches": 0,
@@ -406,13 +406,13 @@
       "language": "kotlin",
       "manifest": "manifest_okio_kotlin.json",
       "metrics": {
-        "cold_analysis_ms": 2118.559,
+        "cold_analysis_ms": 2553.129,
         "db_footprint_bytes": 1007616,
-        "incremental_update_ms": 84.66,
-        "indexed_read_ms": 10.64,
-        "parity_compare_ms": 12.348,
+        "incremental_update_ms": 95.807,
+        "indexed_read_ms": 13.643,
+        "parity_compare_ms": 18.619,
         "peak_rss_mb": 2529.65,
-        "shadow_build_ms": 2677.196
+        "shadow_build_ms": 2485.387
       },
       "parity": {
         "edge_mismatches": 0,
@@ -454,13 +454,13 @@
       "language": "dart",
       "manifest": "manifest_rxdart_dart.json",
       "metrics": {
-        "cold_analysis_ms": 1208.44,
+        "cold_analysis_ms": 1167.139,
         "db_footprint_bytes": 270336,
-        "incremental_update_ms": 37.32,
-        "indexed_read_ms": 4.579,
-        "parity_compare_ms": 2.429,
+        "incremental_update_ms": 33.868,
+        "indexed_read_ms": 5.631,
+        "parity_compare_ms": 2.781,
         "peak_rss_mb": 2529.65,
-        "shadow_build_ms": 1695.369
+        "shadow_build_ms": 1248.667
       },
       "parity": {
         "edge_mismatches": 0,
@@ -502,13 +502,13 @@
       "language": "typescript",
       "manifest": "manifest_zod_typescript.json",
       "metrics": {
-        "cold_analysis_ms": 628.865,
+        "cold_analysis_ms": 485.276,
         "db_footprint_bytes": 1875968,
-        "incremental_update_ms": 64.476,
-        "indexed_read_ms": 20.106,
-        "parity_compare_ms": 29.186,
+        "incremental_update_ms": 47.183,
+        "indexed_read_ms": 21.189,
+        "parity_compare_ms": 46.709,
         "peak_rss_mb": 2529.65,
-        "shadow_build_ms": 943.302
+        "shadow_build_ms": 956.421
       },
       "parity": {
         "edge_mismatches": 0,

@@ -51,10 +51,12 @@ from .errors import (
     GenerationConflictError,
     GenerationIntegrityError,
     GenerationNotFoundError,
+    SchemaMismatchError,
     SemanticIndexError,
     SnapshotStaleError,
     UnsupportedLanguageError,
 )
+from .quarantine import RecoveryReport
 from .fingerprint import (
     ConfigFingerprint,
     SourceSnapshot,
@@ -759,10 +761,20 @@ class ProductionShadowBridge:
         store: SemanticIndexStore,
         *,
         provider_factory: Optional[Callable[[], ImpactProvider]] = None,
+        auto_quarantine_legacy_schema: bool = True,
     ) -> None:
         self.store = store
         self._discoverer = _ShadowFileDiscoverer()
         self._provider_factory = provider_factory
+        self.auto_quarantine_legacy_schema = auto_quarantine_legacy_schema
+
+    def _ensure_store_initialized(self) -> Optional[RecoveryReport]:
+        try:
+            return self.store.initialize()
+        except SchemaMismatchError:
+            if not self.auto_quarantine_legacy_schema:
+                raise
+            return self.store.initialize(quarantine_and_reset_on_corruption=True)
 
     def _make_provider(self) -> ImpactProvider:
         if self._provider_factory is not None:
@@ -810,7 +822,9 @@ class ProductionShadowBridge:
         cfg_hash = cfg.digest()
         gen_id = compute_generation_id(ws_id, snap, cfg)
 
-        self.store.initialize()
+        init_recovery = self._ensure_store_initialized()
+        if init_recovery is not None and init_recovery.fallback_to_cold and reason == "PRODUCTION_SHADOW_FULL_BUILD":
+            reason = "SCHEMA_VERSION_MISMATCH_COLD_REBUILD"
         _persist_config_metadata(self.store, cfg, cfg_hash)
 
         if fault_inject_stage == "before_analyze":
@@ -1001,8 +1015,23 @@ class ProductionShadowBridge:
         cfg_hash = cfg.digest()
         target_gen_id = compute_generation_id(ws_id, snap, cfg)
 
-        self.store.initialize()
+        init_recovery = self._ensure_store_initialized()
         _persist_config_metadata(self.store, cfg, cfg_hash)
+        if init_recovery is not None and init_recovery.fallback_to_cold:
+            if not cold_fallback_on_error:
+                raise SchemaMismatchError("Legacy/incompatible schema requires cold rebuild")
+            return self.build_full(
+                root,
+                queries,
+                overlay_buffers=frozen_overlays,
+                generated_paths=generated_paths,
+                config=cfg,
+                allow_non_git_walk=allow_non_git_walk,
+                fail_on_truncation=fail_on_truncation,
+                mode_label="fallback_full",
+                reason="SCHEMA_VERSION_MISMATCH_COLD_REBUILD",
+                on_stage_hook=on_stage_hook,
+            )
 
         try:
             with self.store.open_pinned_read_session(ws_id) as reader:
@@ -1591,7 +1620,9 @@ class ShadowParityComparator:
             gen_info = reader.generation
             idx_files = {f.rel_path: f for f in reader.get_files()}
             idx_symbols = {s.symbol_uid: s for s in reader.get_symbols()}
-            idx_edge_records = {eid: edge for eid, edge, _ in reader.get_edge_records()}
+            raw_edge_records = reader.get_edge_records()
+            idx_edge_records = {eid: edge for eid, edge, _ in raw_edge_records}
+            idx_edge_provs = {eid: prov for eid, _, prov in raw_edge_records}
             idx_snap = reader.get_shadow_query(query.canonical_key())
         indexed_read_ms = (time.perf_counter() - t_read0) * 1000.0
 
@@ -1648,34 +1679,78 @@ class ShadowParityComparator:
                     symbol_mismatches.append(
                         f"{sid}: cold={json.dumps(c_norm, sort_keys=True)} indexed={json.dumps(i_norm, sort_keys=True)}"
                     )
-                # Cross-check relational symbol_declarations row when entity points to an indexed workspace file
+                # Cross-check relational symbol_declarations row independently against cold_entities
                 epath = _norm_rel_path(str(c_e.get("path", "")))
                 if epath in expected_file_set:
                     s_row = idx_symbols.get(sid)
                     if s_row is None:
                         missing_symbols.append(f"symbol_declarations:{sid}")
                     else:
-                        exp_line = _extract_line_start(c_e.get("metadata", {}))
-                        if s_row.rel_path != epath or s_row.name != c_e.get("name") or s_row.line_start != exp_line:
+                        c_meta = c_e.get("metadata") or {}
+                        exp_line = _extract_line_start(c_meta)
+                        exp_container = c_meta.get("container") or c_meta.get("class_name")
+                        rel_sym_indexed = {
+                            "rel_path": s_row.rel_path,
+                            "name": s_row.name,
+                            "kind": s_row.kind,
+                            "container": s_row.container,
+                            "line_start": s_row.line_start,
+                            "confidence": round(float(s_row.metadata.get("confidence", 1.0)), 6),
+                            "tier": s_row.metadata.get("tier"),
+                            "severity": s_row.metadata.get("severity"),
+                            "resolution_evidence": s_row.metadata.get("resolution_evidence"),
+                            "classification": s_row.metadata.get("classification"),
+                            "hop_distance": s_row.metadata.get("hop_distance"),
+                            "evidence": s_row.metadata.get("evidence"),
+                            "direct_or_transitive": s_row.metadata.get("direct_or_transitive"),
+                            "reason": s_row.metadata.get("reason"),
+                            "entity_metadata": s_row.metadata.get("entity_metadata", {}),
+                        }
+                        rel_sym_cold = {
+                            "rel_path": epath,
+                            "name": c_e.get("name"),
+                            "kind": c_e.get("entity_type"),
+                            "container": exp_container,
+                            "line_start": exp_line,
+                            "confidence": round(float(c_e.get("confidence", 1.0)), 6),
+                            "tier": c_e.get("tier"),
+                            "severity": c_e.get("severity"),
+                            "resolution_evidence": c_e.get("resolution_evidence"),
+                            "classification": c_e.get("classification"),
+                            "hop_distance": c_e.get("hop_distance"),
+                            "evidence": c_e.get("evidence"),
+                            "direct_or_transitive": c_e.get("direct_or_transitive"),
+                            "reason": c_e.get("reason"),
+                            "entity_metadata": c_meta,
+                        }
+                        if json.dumps(rel_sym_indexed, sort_keys=True) != json.dumps(rel_sym_cold, sort_keys=True):
                             symbol_mismatches.append(
-                                f"symbol_declarations:{sid}: path/name/line mismatch "
-                                f"indexed=({s_row.rel_path},{s_row.name},{s_row.line_start}) "
-                                f"cold=({epath},{c_e.get('name')},{exp_line})"
+                                f"symbol_declarations:{sid}: indexed={json.dumps(rel_sym_indexed, sort_keys=True)} "
+                                f"cold={json.dumps(rel_sym_cold, sort_keys=True)}"
                             )
 
             # Reconstruct edges directly from SQLite `call_edges` rows referenced by `idx_snap.metadata["edge_ids"]`
+            # AND cross-verify against query provenance tags in `call_edges.provenance_json`
             cold_edges_map = {
                 (d["source"], d["target"], d["relationship"]): _normalize_edge_dict_for_compare(d)
                 for d in cold_report.graph_edges
             }
+            q_key = query.canonical_key()
+            snapshot_eids = list(idx_snap.metadata.get("edge_ids", []))
+            snapshot_eid_set = set(snapshot_eids)
             idx_edges_map: dict[tuple[str, str, str], dict[str, Any]] = {}
-            for eid in idx_snap.metadata.get("edge_ids", []):
+            for eid in snapshot_eids:
                 em = idx_edge_records.get(eid)
                 if em is None:
                     missing_edges.append(f"call_edges_row_missing:{eid}")
                     continue
                 ek = (em.source, em.target, em.relationship)
                 idx_edges_map[ek] = _normalize_edge_dict_for_compare(em.to_dict())
+
+            for eid, prov in idx_edge_provs.items():
+                if q_key in prov.get("query_keys", []) and eid not in snapshot_eid_set:
+                    em = idx_edge_records[eid]
+                    extra_edges.append(f"call_edges_unreferenced_by_snapshot:{em.source}->{em.target}[{em.relationship}]")
 
             for ek in sorted(set(cold_edges_map.keys()) - set(idx_edges_map.keys())):
                 missing_edges.append(f"{ek[0]}->{ek[1]}[{ek[2]}]")

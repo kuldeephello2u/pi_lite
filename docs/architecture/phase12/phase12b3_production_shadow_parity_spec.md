@@ -54,11 +54,32 @@ Implemented in `mcp_server/semantic_index/shadow.py`:
 ### 3.2 `ShadowParityComparator`
 - Runs an independent cold `UnifiedImpactEngine` + `CodeImpactProvider` execution against the workspace/overlay snapshot.
 - Opens a lease-pinned SQLite read session checking `expected_source_snapshot_hash` and `expected_config_fingerprint`.
-- Compares every file hash/language/`is_test`, every reconciled entity & `symbol_declarations` row (including `line_start`, confidence, tier, evidence), every `call_edges` row (confidence, tier, severity, `is_conditional`, `line_number`, `resolution_evidence`, attributes), every `impacted_code` list, `unresolved_callsites`, `warnings`, `answerability`, `is_partial`, `truncated`, `risk_score`, `risk_level`, and `resolution_distribution`.
+- Compares every file hash/language/`is_test`, every reconciled entity and every column/metadata field in relational `symbol_declarations` (UID, path, name, kind, container, `line_start`, tier, confidence, severity, `resolution_evidence`, classification, hop distance, evidence, `entity_metadata`), every relational `call_edges` row (plus provenance `query_keys` consistency), and every query-level field (`impacted_code`, `unresolved_callsites`, `warnings`, `answerability`, `is_partial`, `truncated`, `risk_score`, `risk_level`, `resolution_distribution`).
 
 ---
 
-## 4. Known Scope Boundaries (Phase 12B.4 Prerequisites)
+## 4. Relational Reconstruction vs. Snapshot Serialization Scope (Phase 12B.3 Qualification Boundary)
+
+Phase 12B.3 certifies **hybrid relational graph-record fidelity + query-snapshot serialization parity for indexed queries** — it does **not** claim arbitrary unseen-query graph synthesis from SQLite without query execution (which belongs to Phase 12B.4+):
+
+| Data Domain | Source Used by `ShadowParityComparator` | Classification | Effect of Corrupting Relational Table |
+|---|---|---|---|
+| Workspace files (`rel_path`, `content_sha256`, `language`, `is_test`) | `file_records` SQLite table | **Relational Reconstruction** | Fails parity (`missing_files` / `file_mismatches`) |
+| Workspace-file entities (`id`, `path`, `name`, `entity_type`, `line_start`, `container`, `confidence`, `tier`, `severity`, `resolution_evidence`, `classification`, `hop_distance`, `evidence`, `metadata`) | **Cross-checked:** relational `symbol_declarations` AND `shadow_query_snapshots.entities_json` | **Dual Relational + Snapshot** | Fails parity even if `shadow_query_snapshots` is intact |
+| Directed edges (`source`, `target`, `relationship`, `confidence`, `tier`, `severity`, `evidence`, `classification`, `hop_distance`, `resolution_evidence`, `is_conditional`, `condition_expr`, `line_number`, `attributes`) | `call_edges` SQLite rows (scoped by `metadata["edge_ids"]` AND cross-checked against `call_edges.provenance_json["query_keys"]`) | **Relational Reconstruction** | Fails parity (`missing_edges` / `extra_edges` / `edge_mismatches`) even if `shadow_query_snapshots` is intact |
+| `impacted_code` buckets (`direct_callers`, `tests_affected`, `heuristic_candidates`, `invariant_tests`, `symbols_analyzed`), `unresolved_callsites`, `warnings`, `answerability`, `is_partial`, `truncated`, `risk_score`, `risk_level`, `resolution_distribution`, non-workspace entities | `shadow_query_snapshots` SQLite table | **Query-Snapshot Serialization Replay** | Detected if `shadow_query_snapshots` missing or altered; **cannot** be synthesized from `call_edges` alone for arbitrary un-indexed queries |
+
+---
+
+## 5. Schema Compatibility & Recovery (`12b1.v1` → `12b3.v1`)
+
+- Opening a legacy `12b1.v1` store via direct `SemanticIndexStore.initialize()` or `open_pinned_read_session()` **fails closed** with `SchemaMismatchError`, explicitly recording `observed_schema_version="12b1.v1"` and `missing=["shadow_query_snapshots"]` inside a non-destructive diagnostic quarantine artifact.
+- Under `ProductionShadowBridge(auto_quarantine_legacy_schema=True)` (default), encountering `SchemaMismatchError` invokes `quarantine_and_reset_on_corruption=True` (refusing if any active pinned reader lease exists via `GenerationPinnedError`), preserves `.db`/WAL/SHM and `diag_*.json` inside `quarantine/`, initializes a clean `12b3.v1` schema, and executes a clean cold shadow rebuild (`mode="fallback_full"`, `reason="SCHEMA_VERSION_MISMATCH_COLD_REBUILD"`).
+- Interrupting the post-quarantine rebuild prior to `publish()` leaves zero `ACTIVE` generations and transitions interrupted `BUILDING` rows to `INVALID` on next initialization, while preserving the quarantined legacy snapshot cleanly.
+
+---
+
+## 6. Known Scope Boundaries (Phase 12B.4 Prerequisites)
 
 - Production MCP/CLI callers remain on cold `UnifiedImpactEngine` until a future Phase 12B.4 shadow-canary / read-routing gate is authorized.
 - Cross-layer providers (`topology`, `database`, `documentation`) are explicitly excluded (`include_db=False`, `include_topology=False`, `include_docs=False`) in Phase 12B.3 to isolate code-adapter fidelity; multi-layer persistent caching is out of scope until Phase 12B.4+.
