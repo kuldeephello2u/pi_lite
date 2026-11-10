@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import logging
+import os
 from pathlib import Path
 import re
 import time
@@ -39,6 +40,8 @@ from .errors import (
     GenerationIntegrityError,
     GenerationNotFoundError,
     SemanticIndexError,
+    SnapshotStaleError,
+    UnsupportedLanguageError,
 )
 from .fingerprint import (
     ConfigFingerprint,
@@ -149,6 +152,17 @@ class SemanticWorkspaceExtractor(ABC):
 # Isolated Multi-Language AST / Parser Extractor for Phase 12B.2 Verification
 # ---------------------------------------------------------------------------
 
+SUPPORTED_EXTRACTOR_LANGUAGES: frozenset[str] = frozenset({
+    "python",
+    "javascript",
+    "typescript",
+    "cpp",
+    "rust",
+    "php",
+    "kotlin",
+    "dart",
+})
+
 _SUPPORTED_EXTS: dict[str, str] = {
     ".py": "python",
     ".js": "javascript",
@@ -169,9 +183,15 @@ _SUPPORTED_EXTS: dict[str, str] = {
     ".kt": "kotlin",
     ".kts": "kotlin",
     ".dart": "dart",
+}
+
+UNSUPPORTED_KNOWN_EXTENSIONS: dict[str, str] = {
     ".java": "java",
     ".go": "go",
     ".cs": "csharp",
+    ".rb": "ruby",
+    ".scala": "scala",
+    ".swift": "swift",
 }
 
 
@@ -191,11 +211,14 @@ def _read_effective_text(
 
 
 class PolyglotSemanticWorkspaceExtractor(SemanticWorkspaceExtractor):
-    """Isolated deterministic multi-language extractor for Phase 12B.2 differential tests.
+    """Isolated deterministic multi-language extractor for Phase 12B.2 verification.
 
-    Never mutates or routes through production `UnifiedImpactEngine` paths.
+    Explicitly supports 8 languages (`SUPPORTED_EXTRACTOR_LANGUAGES`) and fails closed with
+    `UnsupportedLanguageError` on unsupported languages (11-language production adapter
+    shadow parity is reserved for Phase 12B.3).
     """
 
+    EXTRACTOR_IDENTITY = "NON_PRODUCTION_REDUCED_EXTRACTOR:polyglot_8lang"
     EXCLUDED_DIRS = {".git", ".pi_lite", "__pycache__", "node_modules", ".venv", "venv", "target", "dist", "build"}
 
     def discover_workspace_files(
@@ -211,15 +234,27 @@ class PolyglotSemanticWorkspaceExtractor(SemanticWorkspaceExtractor):
             rel_parts = p.relative_to(root).parts
             if any(part in self.EXCLUDED_DIRS for part in rel_parts):
                 continue
-            if p.is_file() and p.suffix in _SUPPORTED_EXTS:
-                found.add(p.relative_to(root).as_posix())
+            if p.is_file():
+                if p.suffix in UNSUPPORTED_KNOWN_EXTENSIONS:
+                    raise UnsupportedLanguageError(
+                        f"Unsupported language {UNSUPPORTED_KNOWN_EXTENSIONS[p.suffix]!r} for file {p.relative_to(root).as_posix()} in reduced 12B.2 extractor"
+                    )
+                if p.suffix in _SUPPORTED_EXTS:
+                    found.add(p.relative_to(root).as_posix())
         for gp in generated_paths:
             norm = Path(gp).as_posix().lstrip("./")
-            if (root / norm).is_file() and Path(norm).suffix in _SUPPORTED_EXTS:
-                found.add(norm)
+            suf = Path(norm).suffix
+            if (root / norm).is_file():
+                if suf in UNSUPPORTED_KNOWN_EXTENSIONS:
+                    raise UnsupportedLanguageError(f"Unsupported generated language {UNSUPPORTED_KNOWN_EXTENSIONS[suf]!r}: {norm}")
+                if suf in _SUPPORTED_EXTS:
+                    found.add(norm)
         for ov in (overlay_buffers or {}).keys():
             norm = Path(ov).as_posix().lstrip("./")
-            if Path(norm).suffix in _SUPPORTED_EXTS:
+            suf = Path(norm).suffix
+            if suf in UNSUPPORTED_KNOWN_EXTENSIONS:
+                raise UnsupportedLanguageError(f"Unsupported overlay language {UNSUPPORTED_KNOWN_EXTENSIONS[suf]!r}: {norm}")
+            if suf in _SUPPORTED_EXTS:
                 found.add(norm)
         return sorted(found)
 
@@ -236,7 +271,14 @@ class PolyglotSemanticWorkspaceExtractor(SemanticWorkspaceExtractor):
         root = Path(workspace_root).resolve()
         norm = Path(rel_path).as_posix().lstrip("./")
         suffix = Path(norm).suffix
-        lang = _SUPPORTED_EXTS.get(suffix, "unknown")
+        if suffix not in _SUPPORTED_EXTS:
+            lang_hint = UNSUPPORTED_KNOWN_EXTENSIONS.get(suffix, suffix or "unknown")
+            raise UnsupportedLanguageError(
+                f"Cannot extract unsupported language {lang_hint!r} for {norm}; failing closed"
+            )
+        lang = _SUPPORTED_EXTS[suffix]
+        if lang not in SUPPORTED_EXTRACTOR_LANGUAGES:
+            raise UnsupportedLanguageError(f"Language {lang!r} not in SUPPORTED_EXTRACTOR_LANGUAGES")
         is_test = "test" in norm.lower() or "spec" in norm.lower()
         text, sha = _read_effective_text(root, norm, overlay_buffers)
         file_set = set(all_files)
@@ -722,7 +764,20 @@ class PolyglotSemanticWorkspaceExtractor(SemanticWorkspaceExtractor):
         edges: list[UnifiedImpactEdge],
         deps: list[IndexedDependencyRecord],
     ) -> None:
-        if (root / "composer.json").is_file():
+        has_composer = False
+        composer_text: Optional[str] = None
+        if overlays and "composer.json" in overlays:
+            has_composer = True
+            raw_c = overlays["composer.json"]
+            composer_text = raw_c.decode("utf-8", errors="replace") if isinstance(raw_c, bytes) else raw_c
+        elif (root / "composer.json").is_file():
+            has_composer = True
+            try:
+                composer_text = (root / "composer.json").read_text(encoding="utf-8")
+            except OSError:
+                composer_text = None
+
+        if has_composer:
             deps.append(IndexedDependencyRecord(rel, "config_file:composer.json", SemanticDependencyKind.CONFIGURATION_DEPENDENCY.value))
 
         ns_m = re.search(r"namespace\s+([A-Za-z_\\][A-Za-z0-9_\\]*)\s*;", text)
@@ -745,12 +800,11 @@ class PolyglotSemanticWorkspaceExtractor(SemanticWorkspaceExtractor):
             if sup_n:
                 deps.append(IndexedDependencyRecord(rel, f"type:{sup_n}", SemanticDependencyKind.TYPE_INHERITANCE.value))
 
-        # PSR-4 resolution via composer.json if present
+        # PSR-4 resolution via composer.json (from captured immutable bytes when provided)
         psr4: dict[str, str] = {}
-        comp_p = root / "composer.json"
-        if comp_p.is_file():
+        if composer_text is not None:
             try:
-                cdata = json.loads(comp_p.read_text(encoding="utf-8"))
+                cdata = json.loads(composer_text)
                 psr4 = cdata.get("autoload", {}).get("psr-4", {})
             except Exception:
                 pass
@@ -929,27 +983,126 @@ def _persist_config_metadata(store: SemanticIndexStore, cfg_hash: str, cfg: Conf
             "manifest_config_hashes": list(cfg.manifest_config_hashes),
             "extra": list(cfg.extra),
         }
-        p.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+        tmp_p = cfg_dir / f".{cfg_hash}.json.tmp.{os.getpid()}"
+        tmp_p.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+        os.replace(tmp_p, p)
+
+
+def load_and_verify_config_metadata(
+    store: SemanticIndexStore,
+    cfg_hash: str,
+) -> tuple[Optional[ConfigFingerprint], str]:
+    """Load persisted configuration metadata and cryptographically verify digest == `cfg_hash`."""
+    p = store.store_dir / "configs" / f"{cfg_hash}.json"
+    if not p.is_file():
+        return None, "MISSING"
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(d, dict):
+            return None, "INVALID_SCHEMA"
+        cfg = ConfigFingerprint(
+            engine_version=str(d["engine_version"]),
+            adapter_versions=tuple((str(k), str(v)) for k, v in d["adapter_versions"]),
+            build_flags=tuple(str(x) for x in d["build_flags"]),
+            feature_flags=tuple(str(x) for x in d["feature_flags"]),
+            compiler_macros=tuple((str(k), str(v)) for k, v in d["compiler_macros"]),
+            manifest_config_hashes=tuple((str(k), str(v)) for k, v in d["manifest_config_hashes"]),
+            extra=tuple((str(k), str(v)) for k, v in d["extra"]),
+            is_valid=True,
+        )
+        if cfg.digest() != cfg_hash:
+            return None, "HASH_MISMATCH"
+        return cfg, "OK"
+    except Exception:
+        return None, "CORRUPT_JSON"
 
 
 def _load_config_metadata(store: SemanticIndexStore, cfg_hash: str) -> Optional[ConfigFingerprint]:
-    p = store.store_dir / "configs" / f"{cfg_hash}.json"
-    if not p.is_file():
-        return None
-    try:
-        d = json.loads(p.read_text(encoding="utf-8"))
-        return ConfigFingerprint(
-            engine_version=d["engine_version"],
-            adapter_versions=tuple(tuple(x) for x in d["adapter_versions"]),
-            build_flags=tuple(d["build_flags"]),
-            feature_flags=tuple(d["feature_flags"]),
-            compiler_macros=tuple(tuple(x) for x in d["compiler_macros"]),
-            manifest_config_hashes=tuple(tuple(x) for x in d["manifest_config_hashes"]),
-            extra=tuple(tuple(x) for x in d["extra"]),
-            is_valid=True,
-        )
-    except Exception:
-        return None
+    cfg, _status = load_and_verify_config_metadata(store, cfg_hash)
+    return cfg
+
+
+def _normalize_overlay_copy(overlay_buffers: Optional[Mapping[str, str | bytes]]) -> dict[str, bytes]:
+    copied: dict[str, bytes] = {}
+    for k, v in (overlay_buffers or {}).items():
+        norm_k = Path(k).as_posix().lstrip("./")
+        copied[norm_k] = v.encode("utf-8") if isinstance(v, str) else bytes(v)
+    return copied
+
+
+def _capture_immutable_buffers(
+    root: Path,
+    all_files: Sequence[str],
+    frozen_overlays: Mapping[str, bytes],
+) -> tuple[dict[str, bytes], dict[str, str]]:
+    captured: dict[str, bytes] = dict(frozen_overlays)
+    hashes: dict[str, str] = {}
+    for rel in all_files:
+        norm = Path(rel).as_posix().lstrip("./")
+        if norm in captured:
+            raw = captured[norm]
+        else:
+            abs_p = root / norm
+            try:
+                raw = abs_p.read_bytes()
+            except OSError as e:
+                raise FingerprintUnavailableError(f"Cannot capture source bytes for {norm}: {e}") from e
+            captured[norm] = raw
+        hashes[norm] = hashlib.sha256(raw).hexdigest()
+
+    # Capture auxiliary workspace manifest config files used by extractors (e.g. composer.json)
+    comp_p = root / "composer.json"
+    if "composer.json" not in captured and comp_p.is_file():
+        try:
+            captured["composer.json"] = comp_p.read_bytes()
+        except OSError as e:
+            raise FingerprintUnavailableError(f"Cannot capture composer.json: {e}") from e
+
+    return captured, hashes
+
+
+def _verify_live_snapshot_consistency(
+    *,
+    root: Path,
+    extractor: SemanticWorkspaceExtractor,
+    all_files: Sequence[str],
+    captured_hashes: Mapping[str, str],
+    snap_hash: str,
+    cfg: ConfigFingerprint,
+    cfg_hash: str,
+    cfg_explicit: bool,
+    live_overlay_buffers: Optional[Mapping[str, str | bytes]],
+    generated_paths: Sequence[str],
+    allow_non_git_walk: bool,
+) -> None:
+    live_snap = capture_source_snapshot(
+        root,
+        overlay_buffers=live_overlay_buffers,
+        generated_paths=generated_paths,
+        allow_non_git_walk=allow_non_git_walk,
+    )
+    if not live_snap.is_valid or live_snap.digest() != snap_hash:
+        raise SnapshotStaleError("Source snapshot changed during build before publication")
+
+    live_files = extractor.discover_workspace_files(
+        root, overlay_buffers=live_overlay_buffers, generated_paths=generated_paths
+    )
+    if live_files != list(all_files):
+        raise SnapshotStaleError("Workspace file set changed during build before publication")
+
+    live_hashes, err = compute_effective_file_hashes(root, all_files, overlay_buffers=live_overlay_buffers)
+    if err is not None or live_hashes != dict(captured_hashes):
+        raise SnapshotStaleError("Source file or overlay bytes changed during build before publication")
+
+    live_disk_cfg = capture_config_fingerprint(root)
+    if not live_disk_cfg.is_valid:
+        raise SnapshotStaleError(f"Configuration became unreadable during build: {live_disk_cfg.invalid_reason}")
+    if cfg_explicit:
+        if live_disk_cfg.manifest_config_hashes != cfg.manifest_config_hashes or cfg.digest() != cfg_hash:
+            raise SnapshotStaleError("Configuration or project manifest changed during build before publication")
+    else:
+        if live_disk_cfg.digest() != cfg_hash:
+            raise SnapshotStaleError("Workspace configuration fingerprint changed during build before publication")
 
 
 def _edge_owner_file(edge: UnifiedImpactEdge, symbol_to_file: Mapping[str, str]) -> Optional[str]:
@@ -975,6 +1128,9 @@ class IncrementalIndexBuilder:
         self.store = store
         self.extractor = extractor or PolyglotSemanticWorkspaceExtractor()
 
+    def _extractor_build_reason(self) -> str:
+        return str(getattr(self.extractor, "EXTRACTOR_IDENTITY", "CUSTOM_EXTRACTOR"))
+
     def build_full_generation(
         self,
         workspace_root: Path | str,
@@ -987,14 +1143,58 @@ class IncrementalIndexBuilder:
         use_explicit_expected_active: bool = False,
         mode_label: str = "full",
         reason: str = "FULL_COLD_REBUILD",
+        max_snapshot_retries: int = 0,
+        on_stage_hook: Optional[Callable[[str], None]] = None,
+    ) -> IncrementalBuildResult:
+        last_err: Optional[SnapshotStaleError] = None
+        for attempt in range(max(0, int(max_snapshot_retries)) + 1):
+            try:
+                return self._build_full_once(
+                    workspace_root,
+                    overlay_buffers=overlay_buffers,
+                    generated_paths=generated_paths,
+                    config=config,
+                    allow_non_git_walk=allow_non_git_walk,
+                    expected_active_generation_id=expected_active_generation_id,
+                    use_explicit_expected_active=use_explicit_expected_active,
+                    mode_label=mode_label,
+                    reason=reason,
+                    on_stage_hook=on_stage_hook if attempt == 0 else None,
+                )
+            except SnapshotStaleError as exc:
+                last_err = exc
+                if attempt >= max(0, int(max_snapshot_retries)):
+                    raise
+        assert last_err is not None
+        raise last_err
+
+    def _build_full_once(
+        self,
+        workspace_root: Path | str,
+        *,
+        overlay_buffers: Optional[Mapping[str, str | bytes]] = None,
+        generated_paths: Sequence[str] = (),
+        config: Optional[ConfigFingerprint] = None,
+        allow_non_git_walk: bool = False,
+        expected_active_generation_id: Optional[str] = None,
+        use_explicit_expected_active: bool = False,
+        mode_label: str = "full",
+        reason: str = "FULL_COLD_REBUILD",
+        on_stage_hook: Optional[Callable[[str], None]] = None,
     ) -> IncrementalBuildResult:
         t0 = time.perf_counter()
         root = Path(workspace_root).resolve()
         ws_id = canonical_workspace_id(root)
 
+        frozen_overlays = _normalize_overlay_copy(overlay_buffers)
+        all_files = self.extractor.discover_workspace_files(
+            root, overlay_buffers=frozen_overlays, generated_paths=generated_paths
+        )
+        captured_buffers, captured_hashes = _capture_immutable_buffers(root, all_files, frozen_overlays)
+
         snap = capture_source_snapshot(
             root,
-            overlay_buffers=overlay_buffers,
+            overlay_buffers=frozen_overlays,
             generated_paths=generated_paths,
             allow_non_git_walk=allow_non_git_walk,
         )
@@ -1006,10 +1206,12 @@ class IncrementalIndexBuilder:
         self.store.initialize()
         _persist_config_metadata(self.store, cfg_hash, cfg)
 
-        all_files = self.extractor.discover_workspace_files(
-            root, overlay_buffers=overlay_buffers, generated_paths=generated_paths
-        )
+        if on_stage_hook is not None:
+            on_stage_hook("after_snapshot")
+        if on_stage_hook is not None:
+            on_stage_hook("before_extract")
 
+        # Extract strictly from immutable captured_buffers
         extracted: list[ExtractedFileArtifacts] = []
         for rel in all_files:
             extracted.append(
@@ -1017,11 +1219,14 @@ class IncrementalIndexBuilder:
                     root,
                     rel,
                     all_files=all_files,
-                    overlay_buffers=overlay_buffers,
+                    overlay_buffers=captured_buffers,
                     config=cfg,
                     generated_paths=generated_paths,
                 )
             )
+
+        if on_stage_hook is not None:
+            on_stage_hook("after_extract")
 
         session_kwargs: dict[str, Any] = {
             "generation_id": gen_id,
@@ -1030,6 +1235,7 @@ class IncrementalIndexBuilder:
             "config_fingerprint": cfg_hash,
             "is_ephemeral": snap.is_ephemeral,
             "replace_retired": True,
+            "build_reason": self._extractor_build_reason(),
         }
         if use_explicit_expected_active:
             session_kwargs["expected_active_generation_id"] = expected_active_generation_id
@@ -1054,6 +1260,21 @@ class IncrementalIndexBuilder:
                     dep_count += 1
             t_pub0 = time.perf_counter()
             session.validate()
+            if on_stage_hook is not None:
+                on_stage_hook("before_publish")
+            _verify_live_snapshot_consistency(
+                root=root,
+                extractor=self.extractor,
+                all_files=all_files,
+                captured_hashes=captured_hashes,
+                snap_hash=snap_hash,
+                cfg=cfg,
+                cfg_hash=cfg_hash,
+                cfg_explicit=(config is not None),
+                live_overlay_buffers=overlay_buffers,
+                generated_paths=generated_paths,
+                allow_non_git_walk=allow_non_git_walk,
+            )
             session.publish()
             pub_ms = (time.perf_counter() - t_pub0) * 1000.0
 
@@ -1088,15 +1309,55 @@ class IncrementalIndexBuilder:
         allow_non_git_walk: bool = False,
         cold_fallback_on_error: bool = True,
         fault_inject_stage: Optional[str] = None,
+        max_snapshot_retries: int = 0,
+        on_stage_hook: Optional[Callable[[str], None]] = None,
     ) -> IncrementalBuildResult:
         """Build a new immutable coherent generation by selectively carrying forward valid records."""
+        last_err: Optional[SnapshotStaleError] = None
+        for attempt in range(max(0, int(max_snapshot_retries)) + 1):
+            try:
+                return self._build_incremental_once(
+                    workspace_root,
+                    overlay_buffers=overlay_buffers,
+                    generated_paths=generated_paths,
+                    config=config,
+                    allow_non_git_walk=allow_non_git_walk,
+                    cold_fallback_on_error=cold_fallback_on_error,
+                    fault_inject_stage=fault_inject_stage if attempt == 0 else None,
+                    on_stage_hook=on_stage_hook if attempt == 0 else None,
+                )
+            except SnapshotStaleError as exc:
+                last_err = exc
+                if attempt >= max(0, int(max_snapshot_retries)):
+                    raise
+        assert last_err is not None
+        raise last_err
+
+    def _build_incremental_once(
+        self,
+        workspace_root: Path | str,
+        *,
+        overlay_buffers: Optional[Mapping[str, str | bytes]] = None,
+        generated_paths: Sequence[str] = (),
+        config: Optional[ConfigFingerprint] = None,
+        allow_non_git_walk: bool = False,
+        cold_fallback_on_error: bool = True,
+        fault_inject_stage: Optional[str] = None,
+        on_stage_hook: Optional[Callable[[str], None]] = None,
+    ) -> IncrementalBuildResult:
         t0 = time.perf_counter()
         root = Path(workspace_root).resolve()
         ws_id = canonical_workspace_id(root)
 
+        frozen_overlays = _normalize_overlay_copy(overlay_buffers)
+        all_files = self.extractor.discover_workspace_files(
+            root, overlay_buffers=frozen_overlays, generated_paths=generated_paths
+        )
+        captured_buffers, captured_hashes = _capture_immutable_buffers(root, all_files, frozen_overlays)
+
         snap = capture_source_snapshot(
             root,
-            overlay_buffers=overlay_buffers,
+            overlay_buffers=frozen_overlays,
             generated_paths=generated_paths,
             allow_non_git_walk=allow_non_git_walk,
         )
@@ -1108,11 +1369,27 @@ class IncrementalIndexBuilder:
 
         self.store.initialize()
 
+        if on_stage_hook is not None:
+            on_stage_hook("after_snapshot")
+
         # Check for existing active generation cleanly via pinned read
         try:
             with self.store.open_pinned_read_session(ws_id) as base_reader:
                 base_gen = base_reader.generation
                 if base_gen.generation_id == target_gen_id:
+                    _verify_live_snapshot_consistency(
+                        root=root,
+                        extractor=self.extractor,
+                        all_files=all_files,
+                        captured_hashes=captured_hashes,
+                        snap_hash=snap_hash,
+                        cfg=cfg,
+                        cfg_hash=cfg_hash,
+                        cfg_explicit=(config is not None),
+                        live_overlay_buffers=overlay_buffers,
+                        generated_paths=generated_paths,
+                        allow_non_git_walk=allow_non_git_walk,
+                    )
                     return IncrementalBuildResult(
                         generation_id=base_gen.generation_id,
                         base_generation_id=base_gen.generation_id,
@@ -1148,23 +1425,15 @@ class IncrementalIndexBuilder:
                 reason="NO_BASE_ACTIVE_GENERATION",
             )
 
-        # Compute current effective file hashes & source diff
-        all_files = self.extractor.discover_workspace_files(
-            root, overlay_buffers=overlay_buffers, generated_paths=generated_paths
-        )
-        curr_hashes, err = compute_effective_file_hashes(
-            root, all_files, overlay_buffers=overlay_buffers
-        )
-        if err is not None:
-            raise FingerprintUnavailableError(f"Fail-closed incremental abort: {err}")
-
         base_file_map = {f.rel_path: f for f in base_files}
         base_hashes = {f.rel_path: f.content_sha256 for f in base_files}
-        base_cfg = _load_config_metadata(self.store, base_gen.config_fingerprint)
+        base_cfg, cfg_status = load_and_verify_config_metadata(self.store, base_gen.config_fingerprint)
+        if cfg_status in ("HASH_MISMATCH", "CORRUPT_JSON", "INVALID_SCHEMA"):
+            logger.warning("Corrupted/tampered config metadata for %s (%s); failing closed to full rebuild", base_gen.config_fingerprint, cfg_status)
 
         diff = compute_source_diff(
             base_file_hashes=base_hashes,
-            current_file_hashes=curr_hashes,
+            current_file_hashes=captured_hashes,
             current_snapshot=snap,
             base_config_fingerprint_hash=base_gen.config_fingerprint,
             current_config=cfg,
@@ -1192,6 +1461,7 @@ class IncrementalIndexBuilder:
                 use_explicit_expected_active=True,
                 mode_label="fallback_full",
                 reason=closure.reason,
+                on_stage_hook=on_stage_hook,
             )
 
         reusable_set = set(closure.reusable_files)
@@ -1209,7 +1479,10 @@ class IncrementalIndexBuilder:
             if owner in reusable_set:
                 reused_edges.append((eid, edge, prov))
 
-        # Rebuild invalidated / newly added subset
+        if on_stage_hook is not None:
+            on_stage_hook("before_extract")
+
+        # Rebuild invalidated / newly added subset strictly from immutable captured_buffers
         rebuilt_artifacts: list[ExtractedFileArtifacts] = []
         try:
             if fault_inject_stage == "during_rebuild":
@@ -1220,7 +1493,7 @@ class IncrementalIndexBuilder:
                         root,
                         rel,
                         all_files=all_files,
-                        overlay_buffers=overlay_buffers,
+                        overlay_buffers=captured_buffers,
                         config=cfg,
                         generated_paths=generated_paths,
                     )
@@ -1241,6 +1514,9 @@ class IncrementalIndexBuilder:
                 reason=f"INCREMENTAL_EXTRACT_FALLBACK:{exc}",
             )
 
+        if on_stage_hook is not None:
+            on_stage_hook("after_extract")
+
         _persist_config_metadata(self.store, cfg_hash, cfg)
 
         rebuilt_sym_count = 0
@@ -1256,12 +1532,15 @@ class IncrementalIndexBuilder:
                 is_ephemeral=snap.is_ephemeral,
                 expected_active_generation_id=base_gen.generation_id,
                 replace_retired=True,
+                build_reason=self._extractor_build_reason(),
             ) as session:
                 for f in reused_files:
                     session.stage_file(f)
                 for item in rebuilt_artifacts:
                     session.stage_file(item.file_record)
 
+                if on_stage_hook is not None:
+                    on_stage_hook("during_carry_forward")
                 if fault_inject_stage == "during_carry_forward":
                     raise RuntimeError("Injected fault during selective carry-forward")
 
@@ -1288,8 +1567,25 @@ class IncrementalIndexBuilder:
 
                 t_pub0 = time.perf_counter()
                 session.validate()
+                if on_stage_hook is not None:
+                    on_stage_hook("before_publish")
                 if fault_inject_stage == "before_publish":
                     raise RuntimeError("Injected fault before atomic publication")
+
+                # Revalidate snapshot & config against live workspace right before commit
+                _verify_live_snapshot_consistency(
+                    root=root,
+                    extractor=self.extractor,
+                    all_files=all_files,
+                    captured_hashes=captured_hashes,
+                    snap_hash=snap_hash,
+                    cfg=cfg,
+                    cfg_hash=cfg_hash,
+                    cfg_explicit=(config is not None),
+                    live_overlay_buffers=overlay_buffers,
+                    generated_paths=generated_paths,
+                    allow_non_git_walk=allow_non_git_walk,
+                )
                 session.publish()
                 pub_ms = (time.perf_counter() - t_pub0) * 1000.0
         except (GenerationIntegrityError,) as exc:

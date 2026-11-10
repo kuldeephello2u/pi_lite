@@ -375,6 +375,7 @@ class GenerationBuildSession:
         strict_referential_integrity: bool = True,
         writer_timeout_sec: float = 5.0,
         replace_retired: bool = False,
+        build_reason: Optional[str] = None,
     ) -> None:
         self._store = store
         self.generation_id = generation_id
@@ -386,6 +387,7 @@ class GenerationBuildSession:
         self.strict_referential_integrity = strict_referential_integrity
         self.writer_timeout_sec = writer_timeout_sec
         self.replace_retired = replace_retired
+        self.build_reason = build_reason
 
         self._writer_lock: Optional[_WriterLock] = None
         self._conn: Optional[sqlite3.Connection] = None
@@ -541,17 +543,22 @@ class GenerationBuildSession:
             attrs["is_conditional"] = True
         cond_expr = condition_expr if condition_expr is not None else attrs.get("condition_expr") or attrs.get("conditional_reason")
 
-        if edge_id is not None:
-            eid = edge_id
-        else:
-            content_sig = f"{edge.source}|{edge.target}|{edge.relationship}|{edge.classification}|{line_num}|{edge.evidence}|{json.dumps(attrs, sort_keys=True)}"
-            occ = self._edge_occurrence_counts.get(content_sig, 0)
-            self._edge_occurrence_counts[content_sig] = occ + 1
-            eid = hashlib.sha256(f"{content_sig}|{occ}".encode("utf-8")).hexdigest()[:32]
-
         prov = dict(provenance or {})
         prov.setdefault("resolution_evidence", edge.resolution_evidence)
         prov.setdefault("tier", edge.tier)
+
+        if edge_id is not None:
+            eid = edge_id
+        else:
+            content_sig = (
+                f"{edge.source}|{edge.target}|{edge.relationship}|{edge.classification}|"
+                f"{edge.tier}|{edge.severity}|{round(float(edge.confidence), 6)}|"
+                f"{edge.resolution_evidence}|{edge.hop_distance}|{line_num}|{edge.evidence}|"
+                f"{json.dumps(attrs, sort_keys=True)}|{json.dumps(prov, sort_keys=True)}"
+            )
+            occ = self._edge_occurrence_counts.get(content_sig, 0)
+            self._edge_occurrence_counts[content_sig] = occ + 1
+            eid = hashlib.sha256(f"{content_sig}|{occ}".encode("utf-8")).hexdigest()[:32]
 
         conn.execute(
             """
@@ -754,8 +761,8 @@ class GenerationBuildSession:
             pause_before_commit_hook()
 
         conn.execute(
-            "UPDATE generations SET status = 'ACTIVE', published_at = ? WHERE generation_id = ?",
-            (now_iso, self.generation_id),
+            "UPDATE generations SET status = 'ACTIVE', published_at = ?, status_reason = COALESCE(?, status_reason) WHERE generation_id = ?",
+            (now_iso, self.build_reason, self.generation_id),
         )
         conn.execute(
             """
@@ -1257,6 +1264,7 @@ class SemanticIndexStore:
         strict_referential_integrity: bool = True,
         writer_timeout_sec: float = 5.0,
         replace_retired: bool = False,
+        build_reason: Optional[str] = None,
     ) -> GenerationBuildSession:
         """Open a staged transactional write session for a new generation."""
         if not self.db_path.exists():
@@ -1272,6 +1280,7 @@ class SemanticIndexStore:
             strict_referential_integrity=strict_referential_integrity,
             writer_timeout_sec=writer_timeout_sec,
             replace_retired=replace_retired,
+            build_reason=build_reason,
         )
         return session.open()
 

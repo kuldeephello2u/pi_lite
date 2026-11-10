@@ -48,7 +48,19 @@ Tracks all eight typed relationships in `SemanticDependencyKind`:
 
 ---
 
-## 5. Remaining Phase 12B.3 Dependencies & Limitations
+## 5. Source Snapshot Consistency & Configuration Integrity (Phase 12B.2a)
+
+1. **Immutable Captured Inputs + Pre-Publication Revalidation (`incremental.py`)**:
+   - At build start, `IncrementalIndexBuilder` captures every discovered file's raw `bytes` (applying frozen `overlay_buffers` copies) and auxiliary manifest files (`composer.json`) into immutable in-memory buffers before running extractors — extractors never read mutable workspace files from disk mid-build.
+   - Immediately before `GenerationBuildSession.publish()`, `_verify_live_snapshot_consistency()` re-validates live `SourceSnapshot.digest()`, live file discovery & hashes, and live `ConfigFingerprint` manifest hashes. Any mid-build disk, overlay, generated, or config change aborts the staging transaction cleanly with `SnapshotStaleError` (or restarts safely up to `max_snapshot_retries`).
+2. **Configuration Metadata Integrity (`load_and_verify_config_metadata`)**:
+   - Config JSON snapshots under `.pi_lite/configs/<hash>.json` are written atomically via temp file + `os.replace()` and verified on read by recomputing `cfg.digest() == expected_cfg_hash`. Missing, corrupted, truncated, or tampered configs fail closed to conservative full rebuild.
+3. **Reduced Extractor Boundary (`SUPPORTED_EXTRACTOR_LANGUAGES`)**:
+   - `PolyglotSemanticWorkspaceExtractor` supports `8` languages (`python`, `javascript`, `typescript`, `cpp`, `rust`, `php`, `kotlin`, `dart`) and tags published generations with `status_reason = "NON_PRODUCTION_REDUCED_EXTRACTOR:polyglot_8lang"`. Encountering unsupported languages (e.g. `.java`, `.go`, `.cs`) fails closed with `UnsupportedLanguageError`.
+
+---
+
+## 6. Remaining Phase 12B.3 Dependencies & Limitations
 
 1. **Adapter Shadow Parity Wiring**: Phase 12B.2 verifies multi-language parity using the isolated [`PolyglotSemanticWorkspaceExtractor`](../../../mcp_server/semantic_index/incremental.py); wiring the full 11 production adapters in `mcp_server/impact/languages/*.py` into shadow indexing parity tests belongs to **Phase 12B.3**.
 2. **Production Read-Path Enablement**: Persisted semantic index queries remain disabled in `UnifiedImpactEngine` until **Phase 12B.4** gates pass.

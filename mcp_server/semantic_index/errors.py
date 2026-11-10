@@ -45,3 +45,11 @@ class QuarantineError(SemanticIndexError):
 class FingerprintUnavailableError(SemanticIndexError):
     """Raised when VCS, config, or source state is unknown and must fail closed."""
 
+
+class SnapshotStaleError(GenerationConflictError):
+    """Raised when source inputs, overlays, or config mutated during build before publication."""
+
+
+class UnsupportedLanguageError(SemanticIndexError):
+    """Raised fail-closed when an unsupported language is encountered by a reduced extractor."""
+
