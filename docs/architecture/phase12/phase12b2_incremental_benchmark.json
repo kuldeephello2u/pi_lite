@@ -1,0 +1,40 @@
+{
+  "milestone": "Phase 12B.2 \u2014 Incremental Semantic Indexing Benchmark",
+  "production_indexed_reads_enabled": false,
+  "workload": {
+    "total_files": 81,
+    "dependency_chain_depth": 4,
+    "dirty_files_modified": 1
+  },
+  "parity_verified": true,
+  "full_cold_build": {
+    "duration_ms": 77.665,
+    "publish_ms": 2.485,
+    "files_rebuilt": 81,
+    "symbols_rebuilt": 156,
+    "edges_rebuilt": 79,
+    "db_footprint_bytes": 258048
+  },
+  "incremental_build": {
+    "mode": "incremental",
+    "reason": "INCREMENTAL_CLOSURE_COMPUTED",
+    "duration_ms": 69.055,
+    "publish_ms": 2.852,
+    "dirty_files_count": 1,
+    "transitively_invalidated_count": 3,
+    "files_reused": 77,
+    "files_rebuilt": 4,
+    "symbols_reused": 152,
+    "symbols_rebuilt": 4,
+    "edges_reused": 76,
+    "edges_rebuilt": 3,
+    "storage_before_inc_bytes": 258048,
+    "storage_after_inc_bytes": 401408,
+    "storage_growth_bytes": 143360
+  },
+  "recovery": {
+    "startup_recovery_healthy": true,
+    "recovery_ms": 2.056
+  },
+  "peak_rss_mb": 29.63
+}

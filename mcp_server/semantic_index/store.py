@@ -374,6 +374,7 @@ class GenerationBuildSession:
         expected_active_generation_id: Optional[str] | object = _UNSET,
         strict_referential_integrity: bool = True,
         writer_timeout_sec: float = 5.0,
+        replace_retired: bool = False,
     ) -> None:
         self._store = store
         self.generation_id = generation_id
@@ -384,6 +385,7 @@ class GenerationBuildSession:
         self._expected_active_arg = expected_active_generation_id
         self.strict_referential_integrity = strict_referential_integrity
         self.writer_timeout_sec = writer_timeout_sec
+        self.replace_retired = replace_retired
 
         self._writer_lock: Optional[_WriterLock] = None
         self._conn: Optional[sqlite3.Connection] = None
@@ -397,6 +399,7 @@ class GenerationBuildSession:
         self._symbols_staged = 0
         self._edges_staged = 0
         self._deps_staged = 0
+        self._edge_occurrence_counts: dict[str, int] = {}
 
     def open(self) -> GenerationBuildSession:
         self._writer_lock = _WriterLock(
@@ -440,9 +443,16 @@ class GenerationBuildSession:
                 (self.generation_id,),
             ).fetchone()
             if existing is not None:
-                raise GenerationConflictError(
-                    f"Generation {self.generation_id} already exists with status={existing[0]}"
-                )
+                if self.replace_retired and existing[0] in ("RETIRED", "INVALID"):
+                    if is_generation_pinned(self._store.leases_dir, self.generation_id):
+                        raise GenerationPinnedError(
+                            f"Cannot replace pinned generation {self.generation_id} (status={existing[0]})"
+                        )
+                    conn.execute("DELETE FROM generations WHERE generation_id = ?", (self.generation_id,))
+                else:
+                    raise GenerationConflictError(
+                        f"Generation {self.generation_id} already exists with status={existing[0]}"
+                    )
 
             conn.execute(
                 """
@@ -531,9 +541,13 @@ class GenerationBuildSession:
             attrs["is_conditional"] = True
         cond_expr = condition_expr if condition_expr is not None else attrs.get("condition_expr") or attrs.get("conditional_reason")
 
-        eid = edge_id or hashlib.sha256(
-            f"{edge.source}|{edge.target}|{edge.relationship}|{edge.classification}|{line_num}|{self._edges_staged}".encode("utf-8")
-        ).hexdigest()[:32]
+        if edge_id is not None:
+            eid = edge_id
+        else:
+            content_sig = f"{edge.source}|{edge.target}|{edge.relationship}|{edge.classification}|{line_num}|{edge.evidence}|{json.dumps(attrs, sort_keys=True)}"
+            occ = self._edge_occurrence_counts.get(content_sig, 0)
+            self._edge_occurrence_counts[content_sig] = occ + 1
+            eid = hashlib.sha256(f"{content_sig}|{occ}".encode("utf-8")).hexdigest()[:32]
 
         prov = dict(provenance or {})
         prov.setdefault("resolution_evidence", edge.resolution_evidence)
@@ -968,6 +982,51 @@ class PinnedGenerationReader:
             )
         return edges
 
+    def get_edge_records(self) -> list[tuple[str, UnifiedImpactEdge, dict[str, Any]]]:
+        """Return (edge_id, UnifiedImpactEdge, provenance_dict) ordered deterministically for carry-forward."""
+        conn = self._require_open()
+        rows = conn.execute(
+            """
+            SELECT edge_id, source_uid, target_uid, relationship, confidence, tier, severity,
+                   evidence, classification, hop_distance, resolution_evidence,
+                   is_conditional, condition_expr, line_number, provenance_json, attributes_json
+            FROM call_edges
+            WHERE generation_id = ?
+            ORDER BY source_uid, target_uid, relationship, line_number, edge_id
+            """,
+            (self.generation.generation_id,),
+        ).fetchall()
+        records: list[tuple[str, UnifiedImpactEdge, dict[str, Any]]] = []
+        for r in rows:
+            attrs = json.loads(r[15]) if r[15] else {}
+            if r[11]:
+                attrs["is_conditional"] = True
+            if r[12] is not None and "condition_expr" not in attrs and "conditional_reason" not in attrs:
+                attrs["condition_expr"] = r[12]
+            if r[13] is not None and "line_number" not in attrs:
+                attrs["line_number"] = int(r[13])
+            prov = json.loads(r[14]) if r[14] else {}
+            records.append(
+                (
+                    r[0],
+                    UnifiedImpactEdge(
+                        source=r[1],
+                        target=r[2],
+                        relationship=r[3],
+                        confidence=float(r[4]),
+                        tier=r[5],
+                        severity=r[6],
+                        evidence=r[7],
+                        classification=r[8],
+                        hop_distance=int(r[9]),
+                        resolution_evidence=r[10],
+                        attributes=attrs,
+                    ),
+                    prov,
+                )
+            )
+        return records
+
     def get_dependencies(self, dependent_path: Optional[str] = None) -> list[IndexedDependencyRecord]:
         conn = self._require_open()
         if dependent_path is not None:
@@ -1197,6 +1256,7 @@ class SemanticIndexStore:
         expected_active_generation_id: Optional[str] | object = _UNSET,
         strict_referential_integrity: bool = True,
         writer_timeout_sec: float = 5.0,
+        replace_retired: bool = False,
     ) -> GenerationBuildSession:
         """Open a staged transactional write session for a new generation."""
         if not self.db_path.exists():
@@ -1211,6 +1271,7 @@ class SemanticIndexStore:
             expected_active_generation_id=expected_active_generation_id,
             strict_referential_integrity=strict_referential_integrity,
             writer_timeout_sec=writer_timeout_sec,
+            replace_retired=replace_retired,
         )
         return session.open()
 

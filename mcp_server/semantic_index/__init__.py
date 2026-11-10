@@ -2,6 +2,12 @@
 
 Strictly isolated from CBM SQLite tables and disconnected from production impact read routing.
 """
+from .dependencies import (
+    SemanticDependencyKind,
+    SourceDiffReport,
+    compute_effective_file_hashes,
+    compute_source_diff,
+)
 from .errors import (
     FingerprintUnavailableError,
     GenerationConflictError,
@@ -24,6 +30,20 @@ from .fingerprint import (
     capture_config_fingerprint,
     capture_source_snapshot,
     compute_generation_id,
+)
+from .incremental import (
+    ExtractedFileArtifacts,
+    GraphParityReport,
+    IncrementalBuildResult,
+    IncrementalIndexBuilder,
+    PolyglotSemanticWorkspaceExtractor,
+    SemanticWorkspaceExtractor,
+    verify_generation_graph_parity,
+)
+from .invalidation import (
+    Phase12B2InvalidationEngine,
+    ReverseDependencyClosurePlan,
+    compute_reverse_invalidation_closure,
 )
 from .quarantine import (
     QuarantineRecord,
@@ -58,6 +78,7 @@ from .store import (
 __all__ = [
     "ALLOWED_STATE_TRANSITIONS",
     "ConfigFingerprint",
+    "ExtractedFileArtifacts",
     "FingerprintUnavailableError",
     "GenerationBuildSession",
     "GenerationConflictError",
@@ -68,6 +89,9 @@ __all__ = [
     "GenerationPinnedError",
     "GenerationState",
     "GenerationStateError",
+    "GraphParityReport",
+    "IncrementalBuildResult",
+    "IncrementalIndexBuilder",
     "IncrementalInvalidationHook",
     "IndexCorruptionError",
     "IndexedDependencyRecord",
@@ -75,28 +99,38 @@ __all__ = [
     "IndexedSymbolRecord",
     "InvalidationScope",
     "LIFECYCLE_STATES",
+    "Phase12B2InvalidationEngine",
     "PinnedGenerationReader",
+    "PolyglotSemanticWorkspaceExtractor",
     "PrototypeLookupResult",
     "QuarantineError",
     "QuarantineRecord",
     "REQUIRED_TABLES",
     "RecoveryReport",
+    "ReverseDependencyClosurePlan",
     "SEMANTIC_INDEX_SCHEMA_VERSION",
     "SchemaMismatchError",
+    "SemanticDependencyKind",
     "SemanticIndexError",
     "SemanticIndexPrototypeReader",
     "SemanticIndexStore",
+    "SemanticWorkspaceExtractor",
+    "SourceDiffReport",
     "SourceSnapshot",
     "WriterBusyError",
     "assert_legal_transition",
     "canonical_workspace_id",
     "capture_config_fingerprint",
     "capture_source_snapshot",
+    "compute_effective_file_hashes",
     "compute_generation_id",
+    "compute_reverse_invalidation_closure",
+    "compute_source_diff",
     "has_any_active_pin",
     "is_generation_pinned",
     "quarantine_database",
     "recover_incomplete_building_generations",
+    "verify_generation_graph_parity",
     "verify_schema_and_integrity",
 ]
 
