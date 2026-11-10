@@ -943,6 +943,12 @@ def _extract_python_workspace(
                 "metadata": cs,
             })
 
+        const_tokens = {
+            cs["value"]
+            for cs in visitor.const_strings
+            if isinstance(cs.get("value"), str) and cs["value"]
+        }
+        callee_tokens = {c["callee"] for c in visitor.calls if c.get("callee")}
         data.file_metadata[rel_path] = {
             "language": "python",
             "is_init": Path(rel_path).name == "__init__.py",
@@ -958,7 +964,7 @@ def _extract_python_workspace(
             "decorators": visitor.decorators,
             "const_strings": visitor.const_strings,
             "imported_stems": sorted(visitor.imported_stems),
-            "tokens_for_prefilter": sorted(visitor.identifiers | visitor.imported_stems),
+            "tokens_for_prefilter": sorted(visitor.identifiers | visitor.imported_stems | const_tokens | callee_tokens),
             "text_digest": sha,
         }
 
@@ -2254,8 +2260,60 @@ class WholeGraphQueryEngine:
         target_files: list[str],
         query_symbols: tuple[str, ...],
     ) -> tuple[ProviderResult, list[str]]:
-        entities: list[ImpactedEntity] = []
-        edges: list[UnifiedImpactEdge] = []
+        entities_by_id: dict[str, ImpactedEntity] = {}
+        edges_by_key: dict[tuple[str, str, str], UnifiedImpactEdge] = {}
+        edge_lines_by_key: dict[tuple[str, str, str], list[int]] = {}
+        edge_bindings_by_key: dict[tuple[str, str, str], set[str]] = {}
+        seen_cs_triples: set[tuple[str, str, str, int]] = set()
+        _ev_rank = {
+            ResolutionEvidence.STATIC_RESOLVED.value: 3,
+            ResolutionEvidence.HEURISTIC_TEXTUAL.value: 2,
+            ResolutionEvidence.UNKNOWN.value: 1,
+        }
+        _bind_rank = {
+            BindingStrength.EXACT_AST_SYMBOL.value: 5,
+            BindingStrength.RECEIVER_TYPE_RESOLVED.value: 4,
+            BindingStrength.INFERRED_CONTAINER.value: 3,
+            BindingStrength.DOCSTRING_ASSERTION.value: 2,
+            BindingStrength.UNBOUND.value: 1,
+        }
+
+        def _record_entity(ent: ImpactedEntity) -> None:
+            prev = entities_by_id.get(ent.id)
+            if prev is None:
+                entities_by_id[ent.id] = ent
+                return
+            if (_ev_rank.get(ent.resolution_evidence, 0), ent.confidence) > (
+                _ev_rank.get(prev.resolution_evidence, 0),
+                prev.confidence,
+            ):
+                entities_by_id[ent.id] = ent
+
+        def _record_edge(ed: UnifiedImpactEdge) -> None:
+            ek = (ed.source, ed.target, ed.relationship)
+            ln = int(ed.attributes.get("line_number") or 0)
+            cs_k = (ed.source, ed.target, ed.relationship, ln)
+            b_val = str(ed.attributes.get("binding_strength") or "")
+            if ek not in edges_by_key:
+                edges_by_key[ek] = ed
+                edge_lines_by_key[ek] = [ln] if ln > 0 else []
+                edge_bindings_by_key[ek] = {b_val} if b_val else set()
+                seen_cs_triples.add(cs_k)
+                return
+            if cs_k in seen_cs_triples and b_val in edge_bindings_by_key[ek]:
+                return
+            seen_cs_triples.add(cs_k)
+            if ln > 0 and ln not in edge_lines_by_key[ek]:
+                edge_lines_by_key[ek].append(ln)
+            if b_val:
+                edge_bindings_by_key[ek].add(b_val)
+            prev = edges_by_key[ek]
+            prev_b = str(prev.attributes.get("binding_strength") or "")
+            new_score = (_ev_rank.get(ed.resolution_evidence, 0), _bind_rank.get(b_val, 0))
+            old_score = (_ev_rank.get(prev.resolution_evidence, 0), _bind_rank.get(prev_b, 0))
+            if new_score > old_score:
+                edges_by_key[ek] = ed
+
         warnings: list[ImpactWarning] = []
         symbols_analyzed = list(query_symbols)
         candidate_targets = [s for s in query_symbols if s]
@@ -2264,7 +2322,6 @@ class WholeGraphQueryEngine:
         heuristic_candidates: list[str] = []
         invariant_tests: list[str] = []
         unresolved_callsites: list[dict[str, Any]] = []
-        seen_caller_ids: set[str] = set()
         class_to_methods: dict[str, set[str]] = {}
 
         file_metas = {
@@ -2289,7 +2346,7 @@ class WholeGraphQueryEngine:
                 if not query_symbols and s_name not in candidate_targets:
                     candidate_targets.append(s_name)
             for sym in candidate_targets:
-                entities.append(
+                _record_entity(
                     ImpactedEntity(
                         id=f"symbol:{sym}@{rel_path}",
                         entity_type="symbol",
@@ -2312,6 +2369,7 @@ class WholeGraphQueryEngine:
         target_stems = {Path(f).stem for f in target_files if Path(f).stem}
         rel_target_str = target_files[0] if target_files else ""
 
+        seen_pkg_ids: set[str] = set()
         for rel_path in target_files:
             parent_dir = Path(rel_path).parent.as_posix()
             init_rel = "__init__.py" if parent_dir in ("", ".") else f"{parent_dir}/__init__.py"
@@ -2336,9 +2394,9 @@ class WholeGraphQueryEngine:
                                         break
                             if is_exp:
                                 pkg_id = f"file:{init_rel}"
-                                if pkg_id not in seen_caller_ids:
-                                    seen_caller_ids.add(pkg_id)
-                                    entities.append(
+                                if pkg_id not in seen_pkg_ids:
+                                    seen_pkg_ids.add(pkg_id)
+                                    _record_entity(
                                         ImpactedEntity(
                                             id=pkg_id,
                                             entity_type="package_export",
@@ -2356,7 +2414,7 @@ class WholeGraphQueryEngine:
                                             metadata={"exposed_symbol": imp_name, "target_symbol": matched_sym},
                                         )
                                     )
-                                    edges.append(
+                                    _record_edge(
                                         UnifiedImpactEdge.create_package_exposure(
                                             source=pkg_id,
                                             target=f"symbol:{imp_name}@{rel_target_str}",
@@ -2367,7 +2425,7 @@ class WholeGraphQueryEngine:
                                         )
                                     )
                                     if matched_sym and matched_sym != imp_name:
-                                        edges.append(
+                                        _record_edge(
                                             UnifiedImpactEdge.create_method_declaration(
                                                 container_class=f"symbol:{imp_name}@{rel_target_str}",
                                                 method=f"symbol:{matched_sym}@{rel_target_str}",
@@ -2417,62 +2475,13 @@ class WholeGraphQueryEngine:
             known_protocols = set(meta.get("known_protocols", ()))
             imported_stems = set(meta.get("imported_stems", ()))
 
-            # Dynamic getattr gaps match `code.py:798`: emitted whenever `target_set` non-empty
-            if target_set:
-                for g in dyn_by_file.get(cf_rel, ()):
-                    unresolved_callsites.append(g)
-                    warnings.append(
-                        ImpactWarning(
-                            code="DYNAMIC_GETATTR_GAP",
-                            message=g["reason"],
-                            severity="warning",
-                            entity_id=f"file:{cf_rel}",
-                        )
-                    )
-                    caller = g.get("caller") or cf_rel
-                    caller_id = f"symbol:{caller}@{cf_rel}"
-                    if caller_id not in seen_caller_ids and caller_id != f"symbol:getattr@{rel_target_str}":
-                        seen_caller_ids.add(caller_id)
-                        heuristic_candidates.append(f"{cf_rel}::{caller} (dynamic_dispatch, confidence=0.20)")
-                        entities.append(
-                            ImpactedEntity(
-                                id=caller_id,
-                                entity_type="symbol" if g.get("caller") else "file",
-                                name=caller,
-                                path=cf_rel,
-                                confidence=0.20,
-                                tier=ConfidenceTier.UNRESOLVED.value,
-                                severity=ImpactSeverity.LOW.value,
-                                reason=f"Unresolved dynamic dispatch callsite in {cf_rel}",
-                                evidence=f"Dynamic reflection via getattr in {cf_rel}:{g['line']}",
-                                classification="dynamic_dispatch_candidate",
-                                direct_or_transitive="transitive",
-                                hop_distance=1,
-                                resolution_evidence=ResolutionEvidence.UNKNOWN.value,
-                                metadata={"target_symbol": "getattr", "line": g["line"]},
-                            )
-                        )
-                        edges.append(
-                            UnifiedImpactEdge(
-                                source=caller_id,
-                                target="symbol:getattr@" + rel_target_str if rel_target_str else "symbol:getattr",
-                                relationship="may_call",
-                                confidence=0.20,
-                                tier=ConfidenceTier.UNRESOLVED.value,
-                                severity=ImpactSeverity.LOW.value,
-                                evidence=f"Dynamic reflection via getattr in {cf_rel}:{g['line']}",
-                                classification="dynamic_dispatch_edge",
-                                hop_distance=1,
-                                resolution_evidence=ResolutionEvidence.UNKNOWN.value,
-                            )
-                        )
-
-            # Reconstruct aliases & tainting from persisted assign events + import_froms
+            # Reconstruct aliases & tainting interleaved by source order with import_froms + assign_events
             mod_name_aliases: dict[str, str] = {}
             local_name_aliases: dict[str, dict[str, str]] = {}
             mod_attr_aliases: dict[tuple[str, str], str] = {}
             local_attr_aliases: dict[str, dict[tuple[str, str], str]] = {}
-            tainted_aliases: set[Any] = set()
+            tainted_mod_aliases: set[Any] = set()
+            tainted_local_aliases: dict[str, set[Any]] = {}
 
             for imp in meta.get("import_froms", []):
                 mod = imp.get("module") or ""
@@ -2492,8 +2501,7 @@ class WholeGraphQueryEngine:
                             c_cls = imp.get("caller_cls")
                             caller_id = f"symbol:{c_cls}.{caller}@{cf_rel}" if c_cls else f"symbol:{caller}@{cf_rel}"
                             target_ep = f"symbol:{nm}@{rel_target_str}" if rel_target_str else f"symbol:{nm}"
-                            if caller_id != target_ep and not (not c_cls and caller == nm and cf_rel == rel_target_str) and caller_id not in seen_caller_ids:
-                                seen_caller_ids.add(caller_id)
+                            if caller_id != target_ep and not (not c_cls and caller == nm and cf_rel == rel_target_str):
                                 if is_test:
                                     tests_affected.append(f"{cf_rel}::{caller}")
                                 else:
@@ -2501,7 +2509,7 @@ class WholeGraphQueryEngine:
                                 conf = 0.85 if is_test else 1.0
                                 tier = ConfidenceTier.CONFIRMED_TRANSITIVE.value if is_test else ConfidenceTier.CONFIRMED_DIRECT.value
                                 ev = f"AST import of {nm}"
-                                entities.append(
+                                _record_entity(
                                     ImpactedEntity(
                                         id=caller_id,
                                         entity_type="symbol" if imp.get("scope") else "file",
@@ -2520,7 +2528,7 @@ class WholeGraphQueryEngine:
                                     )
                                 )
                                 if is_test:
-                                    edges.append(
+                                    _record_edge(
                                         UnifiedImpactEdge.create_test_coverage(
                                             source=caller_id,
                                             target=target_ep,
@@ -2531,7 +2539,7 @@ class WholeGraphQueryEngine:
                                         )
                                     )
                                 else:
-                                    edges.append(
+                                    _record_edge(
                                         UnifiedImpactEdge.create_direct_call(
                                             source=caller_id,
                                             target=target_ep,
@@ -2542,47 +2550,74 @@ class WholeGraphQueryEngine:
                                         )
                                     )
 
-            for ev_a in meta.get("assign_events", []):
+            def _apply_assign_event(ev_a: dict[str, Any]) -> None:
                 rhs = ev_a.get("rhs")
                 val_sym = rhs if rhs in target_set else None
                 sc = ev_a.get("scope")
                 if ev_a["kind"] == "attr":
                     key = (ev_a["obj"], ev_a["attr"])
                     if val_sym:
-                        if key in mod_attr_aliases and mod_attr_aliases[key] != val_sym:
-                            tainted_aliases.add(key)
-                            mod_attr_aliases.pop(key, None)
-                        elif sc is None:
-                            mod_attr_aliases[key] = val_sym
+                        if (sc is None and key in tainted_mod_aliases) or (sc and key in tainted_local_aliases.get(sc, ())):
+                            return
+                        if sc is None:
+                            if key in mod_attr_aliases and mod_attr_aliases[key] != val_sym:
+                                tainted_mod_aliases.add(key)
+                                mod_attr_aliases.pop(key, None)
+                            else:
+                                mod_attr_aliases[key] = val_sym
                         else:
-                            local_attr_aliases.setdefault(sc, {})[key] = val_sym
+                            loc_m = local_attr_aliases.setdefault(sc, {})
+                            if key in loc_m and loc_m[key] != val_sym:
+                                tainted_local_aliases.setdefault(sc, set()).add(key)
+                                loc_m.pop(key, None)
+                            else:
+                                loc_m[key] = val_sym
                     else:
                         if key in mod_attr_aliases:
                             mod_attr_aliases.pop(key, None)
-                            tainted_aliases.add(key)
+                            tainted_mod_aliases.add(key)
                         if sc and key in local_attr_aliases.get(sc, {}):
                             local_attr_aliases[sc].pop(key, None)
-                            tainted_aliases.add(key)
+                            tainted_local_aliases.setdefault(sc, set()).add(key)
                 else:
                     nkey = ev_a["name"]
                     if val_sym:
-                        if nkey in mod_name_aliases and mod_name_aliases[nkey] != val_sym:
-                            tainted_aliases.add(nkey)
-                            mod_name_aliases.pop(nkey, None)
-                        elif sc is None:
-                            mod_name_aliases[nkey] = val_sym
+                        if (sc is None and nkey in tainted_mod_aliases) or (sc and nkey in tainted_local_aliases.get(sc, ())):
+                            return
+                        if sc is None:
+                            if nkey in mod_name_aliases and mod_name_aliases[nkey] != val_sym:
+                                tainted_mod_aliases.add(nkey)
+                                mod_name_aliases.pop(nkey, None)
+                            else:
+                                mod_name_aliases[nkey] = val_sym
                         else:
-                            local_name_aliases.setdefault(sc, {})[nkey] = val_sym
+                            loc_m = local_name_aliases.setdefault(sc, {})
+                            if nkey in loc_m and loc_m[nkey] != val_sym:
+                                tainted_local_aliases.setdefault(sc, set()).add(nkey)
+                                loc_m.pop(nkey, None)
+                            else:
+                                loc_m[nkey] = val_sym
                     else:
                         if nkey in mod_name_aliases:
                             mod_name_aliases.pop(nkey, None)
-                            tainted_aliases.add(nkey)
+                            tainted_mod_aliases.add(nkey)
                         if sc and nkey in local_name_aliases.get(sc, {}):
                             local_name_aliases[sc].pop(nkey, None)
-                            tainted_aliases.add(nkey)
+                            tainted_local_aliases.setdefault(sc, set()).add(nkey)
 
-            # Evaluate callsites against target_set
-            for cs in calls_by_file.get(cf_rel, ()):
+            # Interleave assign_events and calls in line order (assigns before calls on equal lines)
+            timeline: list[tuple[int, int, str, dict[str, Any]]] = []
+            for idx_a, ev_a in enumerate(meta.get("assign_events", [])):
+                timeline.append((int(ev_a.get("line") or 0), 0, f"a_{idx_a:06d}", ev_a))
+            for idx_c, cs in enumerate(calls_by_file.get(cf_rel, ())):
+                timeline.append((int(cs.get("line") or 0), 1, f"c_{idx_c:06d}", cs))
+            timeline.sort(key=lambda item: (item[0], item[1], item[2]))
+
+            for _, kind_ord, _, payload in timeline:
+                if kind_ord == 0:
+                    _apply_assign_event(payload)
+                    continue
+                cs = payload
                 kind = cs.get("kind")
                 callee = cs.get("callee", "")
                 sc = cs.get("caller")
@@ -2593,6 +2628,7 @@ class WholeGraphQueryEngine:
                 line_no = int(cs.get("line") or 0)
                 target_matched = None
                 is_aliased = False
+                is_tainted_alias = False
                 alias_label = ""
 
                 if kind == "name":
@@ -2606,17 +2642,89 @@ class WholeGraphQueryEngine:
                         target_matched = mod_name_aliases[callee]
                         is_aliased = True
                         alias_label = callee
+                    elif callee in tainted_mod_aliases or (sc and callee in tainted_local_aliases.get(sc, ())):
+                        is_tainted_alias = True
+                        alias_label = callee
                 elif kind == "attr":
+                    key = (rec_name, callee) if rec_name else None
                     if callee in target_set:
                         target_matched = callee
-                    elif rec_name:
-                        key = (rec_name, callee)
-                        if not cs.get("is_shadowed") and (key in mod_attr_aliases or (sc and key in local_attr_aliases.get(sc, {}))):
-                            target_matched = local_attr_aliases[sc][key] if (sc and key in local_attr_aliases.get(sc, {})) else mod_attr_aliases[key]
-                            is_aliased = True
+                    elif key is not None:
+                        has_alias = (key in mod_attr_aliases) or bool(sc and key in local_attr_aliases.get(sc, {}))
+                        if key in tainted_mod_aliases or (sc and key in tainted_local_aliases.get(sc, ())):
+                            is_tainted_alias = True
                             alias_label = f"{rec_name}.{callee}"
+                        elif has_alias:
+                            if cs.get("is_shadowed"):
+                                is_tainted_alias = True
+                                alias_label = f"{rec_name}.{callee}"
+                            else:
+                                target_matched = local_attr_aliases[sc][key] if (sc and key in local_attr_aliases.get(sc, {})) else mod_attr_aliases[key]
+                                is_aliased = True
+                                alias_label = f"{rec_name}.{callee}"
                 elif kind == "getattr_const" and callee in target_set:
                     target_matched = callee
+
+                if is_tainted_alias:
+                    taint_reason = f"Alias '{alias_label}' was reassigned or has ambiguous identity in {cf_rel}:{line_no}."
+                    warnings.append(
+                        ImpactWarning(
+                            code="ALIAS_REASSIGNMENT_GAP",
+                            message=taint_reason,
+                            severity="warning",
+                            entity_id=f"file:{cf_rel}",
+                        )
+                    )
+                    unresolved_callsites.append({
+                        "file": cf_rel,
+                        "line": line_no,
+                        "caller": sc or cf_rel,
+                        "symbol": alias_label,
+                        "reason": taint_reason,
+                    })
+                    caller_label = sc or cf_rel
+                    caller_id = f"symbol:{caller_label}@{cf_rel}"
+                    target_ep = f"symbol:{alias_label}@{rel_target_str}" if rel_target_str else f"symbol:{alias_label}"
+                    if caller_id != target_ep and not (caller_label == alias_label and cf_rel == rel_target_str):
+                        heuristic_candidates.append(f"{cf_rel}::{caller_label} (dynamic_dispatch, confidence=0.20)")
+                        _record_entity(
+                            ImpactedEntity(
+                                id=caller_id,
+                                entity_type="symbol" if sc else "file",
+                                name=caller_label,
+                                path=cf_rel,
+                                confidence=0.20,
+                                tier=ConfidenceTier.UNRESOLVED.value,
+                                severity=ImpactSeverity.LOW.value,
+                                reason=f"Unresolved dynamic dispatch callsite in {cf_rel}",
+                                evidence=f"Reassigned alias invocation '{alias_label}' in {cf_rel}:{line_no}",
+                                classification="dynamic_dispatch_candidate",
+                                direct_or_transitive="transitive",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.UNKNOWN.value,
+                                metadata={"target_symbol": alias_label, "line": line_no},
+                            )
+                        )
+                        _record_edge(
+                            UnifiedImpactEdge(
+                                source=caller_id,
+                                target=target_ep,
+                                relationship=EdgeRelationship.CONNECTS_TO.value,
+                                confidence=0.20,
+                                tier=ConfidenceTier.UNRESOLVED.value,
+                                severity=ImpactSeverity.LOW.value,
+                                evidence=f"Reassigned alias invocation '{alias_label}' in {cf_rel}:{line_no}",
+                                classification="dynamic_dispatch_edge",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.UNKNOWN.value,
+                                attributes={
+                                    "binding_strength": BindingStrength.UNBOUND.value,
+                                    "line_number": line_no,
+                                    "dynamic_classification": "dynamic_dispatch_candidate",
+                                },
+                            )
+                        )
+                    continue
 
                 if not target_matched:
                     continue
@@ -2628,9 +2736,6 @@ class WholeGraphQueryEngine:
                 target_ep = f"symbol:{target_matched}@{rel_target_str}" if rel_target_str else f"symbol:{target_matched}"
                 if caller_id == target_ep or (not c_cls and caller_label == target_matched and cf_rel == rel_target_str):
                     continue
-                if caller_id in seen_caller_ids:
-                    continue
-                seen_caller_ids.add(caller_id)
 
                 is_concrete = bool(rec_type) and (
                     rec_type in target_containers or any(rec_type == tc or rec_type.endswith(tc) for tc in target_containers)
@@ -2685,7 +2790,7 @@ class WholeGraphQueryEngine:
                 else:
                     heuristic_candidates.append(f"{cf_rel}::{caller_label} (heuristic: {classification}, confidence={conf:.2f})")
 
-                entities.append(
+                _record_entity(
                     ImpactedEntity(
                         id=caller_id,
                         entity_type="symbol" if sc else "file",
@@ -2705,7 +2810,7 @@ class WholeGraphQueryEngine:
                 )
                 if is_verified:
                     if is_test:
-                        edges.append(
+                        _record_edge(
                             UnifiedImpactEdge.create_test_coverage(
                                 source=caller_id,
                                 target=target_ep,
@@ -2717,7 +2822,7 @@ class WholeGraphQueryEngine:
                         )
                     elif classification == "indirect_dispatch":
                         iface_name = rec_type or (c_cls if is_adapter else "IOrderReceiver")
-                        edges.append(
+                        _record_edge(
                             UnifiedImpactEdge.create_indirect_dispatch(
                                 source=caller_id,
                                 target=target_ep,
@@ -2736,7 +2841,7 @@ class WholeGraphQueryEngine:
                             )
                         )
                     else:
-                        edges.append(
+                        _record_edge(
                             UnifiedImpactEdge.create_direct_call(
                                 source=caller_id,
                                 target=target_ep,
@@ -2747,11 +2852,11 @@ class WholeGraphQueryEngine:
                             )
                         )
                 else:
-                    edges.append(
+                    _record_edge(
                         UnifiedImpactEdge(
                             source=caller_id,
                             target=target_ep,
-                            relationship="may_call",
+                            relationship=EdgeRelationship.CONNECTS_TO.value,
                             confidence=conf,
                             tier=tier,
                             severity=ImpactSeverity.LOW.value,
@@ -2787,9 +2892,8 @@ class WholeGraphQueryEngine:
                 caller_label = sc or cf_rel
                 caller_id = f"symbol:{c_cls}.{caller_label}@{cf_rel}" if c_cls else f"symbol:{caller_label}@{cf_rel}"
                 target_ep = f"symbol:{sym}@{rel_target_str}" if rel_target_str else f"symbol:{sym}"
-                if caller_id == target_ep or (not c_cls and caller_label == sym and cf_rel == rel_target_str) or caller_id in seen_caller_ids:
+                if caller_id == target_ep or (not c_cls and caller_label == sym and cf_rel == rel_target_str):
                     continue
-                seen_caller_ids.add(caller_id)
                 rec_low = ar.get("receiver_lower", "")
                 has_mod_link = (not target_stems) or (
                     any(stem in imported_stems for stem in target_stems)
@@ -2814,7 +2918,7 @@ class WholeGraphQueryEngine:
                     (tests_affected if is_test else direct_callers).append(f"{cf_rel}::{caller_label}")
                 else:
                     heuristic_candidates.append(f"{cf_rel}::{caller_label} (heuristic: {clss}, confidence={conf:.2f})")
-                entities.append(
+                _record_entity(
                     ImpactedEntity(
                         id=caller_id,
                         entity_type="symbol" if sc else "file",
@@ -2834,11 +2938,11 @@ class WholeGraphQueryEngine:
                 )
                 if is_ver:
                     if is_test:
-                        edges.append(UnifiedImpactEdge.create_test_coverage(source=caller_id, target=target_ep, test_intent=TestIntent.DIRECT_EXECUTION.value, confidence=conf, evidence=ev, line_number=line_no))
+                        _record_edge(UnifiedImpactEdge.create_test_coverage(source=caller_id, target=target_ep, test_intent=TestIntent.DIRECT_EXECUTION.value, confidence=conf, evidence=ev, line_number=line_no))
                     else:
-                        edges.append(UnifiedImpactEdge.create_direct_call(source=caller_id, target=target_ep, binding=BindingStrength.EXACT_AST_SYMBOL.value, confidence=conf, evidence=ev, line_number=line_no))
+                        _record_edge(UnifiedImpactEdge.create_direct_call(source=caller_id, target=target_ep, binding=BindingStrength.EXACT_AST_SYMBOL.value, confidence=conf, evidence=ev, line_number=line_no))
                 else:
-                    edges.append(UnifiedImpactEdge(source=caller_id, target=target_ep, relationship="may_call", confidence=conf, tier=tier, severity=ImpactSeverity.LOW.value, evidence=ev, classification="heuristic_call_candidate", hop_distance=1, resolution_evidence=res_ev, attributes={"binding_strength": BindingStrength.UNBOUND.value, "line_number": line_no, "candidate_classification": clss}))
+                    _record_edge(UnifiedImpactEdge(source=caller_id, target=target_ep, relationship=EdgeRelationship.CONNECTS_TO.value, confidence=conf, tier=tier, severity=ImpactSeverity.LOW.value, evidence=ev, classification="heuristic_call_candidate", hop_distance=1, resolution_evidence=res_ev, attributes={"binding_strength": BindingStrength.UNBOUND.value, "line_number": line_no, "candidate_classification": clss}))
 
             # Test invariant assertions (`code.py:284-363, 2360-2412`)
             if is_test and target_set:
@@ -2893,11 +2997,11 @@ class WholeGraphQueryEngine:
                             if inv_rec:
                                 caller_id = f"symbol:{node_name}@{cf_rel}"
                                 target_ep = f"symbol:{sym}@{rel_target_str}" if rel_target_str else f"symbol:{sym}"
-                                if caller_id == target_ep or (node_name == sym and cf_rel == rel_target_str) or caller_id in seen_caller_ids:
+                                if caller_id == target_ep or (node_name == sym and cf_rel == rel_target_str):
                                     continue
-                                seen_caller_ids.add(caller_id)
-                                invariant_tests.append(f"{cf_rel}::{node_name}")
-                                entities.append(
+                                if (caller_id, target_ep, EdgeRelationship.COVERS_TEST.value) not in edges_by_key:
+                                    invariant_tests.append(f"{cf_rel}::{node_name}")
+                                _record_entity(
                                     ImpactedEntity(
                                         id=caller_id,
                                         entity_type="symbol",
@@ -2920,7 +3024,7 @@ class WholeGraphQueryEngine:
                                         },
                                     )
                                 )
-                                edges.append(
+                                _record_edge(
                                     UnifiedImpactEdge.create_test_coverage(
                                         source=caller_id,
                                         target=target_ep,
@@ -2934,6 +3038,73 @@ class WholeGraphQueryEngine:
                                         line_number=inv_line,
                                     )
                                 )
+
+            # Dynamic getattr gaps match `code.py:798`: emitted whenever `target_set` non-empty
+            if target_set:
+                for g in dyn_by_file.get(cf_rel, ()):
+                    unresolved_callsites.append(g)
+                    warnings.append(
+                        ImpactWarning(
+                            code="DYNAMIC_GETATTR_GAP",
+                            message=g["reason"],
+                            severity="warning",
+                            entity_id=f"file:{cf_rel}",
+                        )
+                    )
+                    caller = g.get("caller") or cf_rel
+                    caller_id = f"symbol:{caller}@{cf_rel}"
+                    if caller_id != f"symbol:getattr@{rel_target_str}":
+                        heuristic_candidates.append(f"{cf_rel}::{caller} (dynamic_dispatch, confidence=0.20)")
+                        _record_entity(
+                            ImpactedEntity(
+                                id=caller_id,
+                                entity_type="symbol" if g.get("caller") else "file",
+                                name=caller,
+                                path=cf_rel,
+                                confidence=0.20,
+                                tier=ConfidenceTier.UNRESOLVED.value,
+                                severity=ImpactSeverity.LOW.value,
+                                reason=f"Unresolved dynamic dispatch callsite in {cf_rel}",
+                                evidence=f"Dynamic reflection via getattr in {cf_rel}:{g['line']}",
+                                classification="dynamic_dispatch_candidate",
+                                direct_or_transitive="transitive",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.UNKNOWN.value,
+                                metadata={"target_symbol": "getattr", "line": g["line"]},
+                            )
+                        )
+                        _record_edge(
+                            UnifiedImpactEdge(
+                                source=caller_id,
+                                target="symbol:getattr@" + rel_target_str if rel_target_str else "symbol:getattr",
+                                relationship=EdgeRelationship.CONNECTS_TO.value,
+                                confidence=0.20,
+                                tier=ConfidenceTier.UNRESOLVED.value,
+                                severity=ImpactSeverity.LOW.value,
+                                evidence=f"Dynamic reflection via getattr in {cf_rel}:{g['line']}",
+                                classification="dynamic_dispatch_edge",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.UNKNOWN.value,
+                                attributes={
+                                    "binding_strength": BindingStrength.UNBOUND.value,
+                                    "line_number": g["line"],
+                                    "dynamic_classification": "dynamic_dispatch_candidate",
+                                },
+                            )
+                        )
+
+        entities = list(entities_by_id.values())
+        edges = []
+        for ek, ed in edges_by_key.items():
+            lines_all = sorted(edge_lines_by_key[ek])
+            if lines_all:
+                ed.attributes["callsite_lines"] = lines_all
+                ed.attributes["callsite_count"] = len(lines_all)
+                if not ed.attributes.get("line_number"):
+                    ed.attributes["line_number"] = lines_all[0]
+            if len(edge_bindings_by_key[ek]) > 1:
+                ed.attributes["conflicting_bindings"] = sorted(edge_bindings_by_key[ek])
+            edges.append(ed)
 
         return (
             ProviderResult(

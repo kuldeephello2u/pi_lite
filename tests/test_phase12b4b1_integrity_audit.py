@@ -85,7 +85,7 @@ def test_workstream_a_production_oracle_may_call_defect_reproduction(tmp_path: P
     assert "symbol:test_unlinked_second@tests/test_unlinked_abort.py" in connect_sources
     assert "symbol:dispatch_dyn@pkg/dyn_caller.py" in connect_sources
 
-    # Whole-graph avoids the crash and preserves ALL valid semantic facts & edges (using historical 'may_call' label)
+    # Whole-graph reconciles Python parity: preserves ALL valid semantic facts & edges with canonical connects_to
     store = WholeGraphIndexStore(tmp_path / "wg_oracle.db")
     WholeGraphIndexBuilder(store).build_full(ws, "python")
     wg_res = WholeGraphQueryEngine(store).query(ws, ["pkg/svc.py"], ["target_op"])
@@ -95,9 +95,10 @@ def test_workstream_a_production_oracle_may_call_defect_reproduction(tmp_path: P
     assert any("test_unlinked_first" in h for h in wg_heur)
     assert any("test_unlinked_second" in h for h in wg_heur)
     assert any("dispatch_dyn" in h for h in wg_heur)
-    may_sources = {e["source"] for e in wg_res.report.graph_edges if e["relationship"] == "may_call"}
-    assert "symbol:test_unlinked_first@tests/test_unlinked_abort.py" in may_sources
-    assert "symbol:test_unlinked_second@tests/test_unlinked_abort.py" in may_sources
+    wg_conn = {e["source"] for e in wg_res.report.graph_edges if e["relationship"] == EdgeRelationship.CONNECTS_TO.value}
+    assert "symbol:test_unlinked_first@tests/test_unlinked_abort.py" in wg_conn
+    assert "symbol:test_unlinked_second@tests/test_unlinked_abort.py" in wg_conn
+    assert "symbol:dispatch_dyn@pkg/dyn_caller.py" in wg_conn
     assert wg_res.report.answerability == "PARTIAL_DYNAMIC_GAP"
     # Under strict dynamic guard, dynamic gap fails closed cleanly
     wg_strict = WholeGraphQueryEngine(store).query(ws, ["pkg/svc.py"], ["target_op"], strict_dynamic_rejection=True)
