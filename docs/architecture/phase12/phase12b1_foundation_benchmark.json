@@ -1,0 +1,26 @@
+{
+  "milestone": "Phase 12B.1 \u2014 Semantic Index Foundation Benchmark",
+  "production_indexed_reads_enabled": false,
+  "workload": {
+    "files": 100,
+    "symbols": 500,
+    "edges": 1000,
+    "read_iterations": 25
+  },
+  "measurements": {
+    "store_initialize_ms": 9.387,
+    "index_staging_ms": 33.949,
+    "validate_and_publish_ms": 4.874,
+    "total_creation_ms": 38.823,
+    "pinned_read_p50_ms": 6.819,
+    "pinned_read_p95_ms": 7.806,
+    "storage_footprint_bytes": 761856,
+    "storage_footprint_kb": 744.0,
+    "building_recovery_ms": 5.798,
+    "recovered_building_count": 1,
+    "quarantine_recovery_ms": 13.305,
+    "quarantine_fallback_to_cold": true,
+    "peak_rss_mb": 30.19,
+    "current_rss_mb": 29.62
+  }
+}
