@@ -195,7 +195,10 @@ def test_completeness_levels_enforced(tmp_path: Path) -> None:
     # Missing symbol in covered file fails closed
     r_missing = ro_c.reconstruct(ws, ShadowQuerySpec(files=("pkg/core.py",), symbols=("no_such_symbol_xyz",)))
     assert r_missing.status == ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value
-    assert "TARGET_SYMBOL_NOT_FOUND_IN_INDEX" in r_missing.reason
+    assert (
+        "TARGET_SYMBOL_NOT_CERTIFIED_IN_FILE_COVERAGE" in r_missing.reason
+        or "TARGET_SYMBOL_NOT_FOUND_IN_INDEX" in r_missing.reason
+    )
 
     from mcp_server.semantic_index.incremental import _capture_immutable_buffers
     from mcp_server.semantic_index.shadow import _ShadowFileDiscoverer

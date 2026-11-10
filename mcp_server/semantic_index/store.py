@@ -1330,18 +1330,18 @@ class SemanticIndexStore:
         self.leases_dir.mkdir(parents=True, exist_ok=True)
         self.quarantine_dir.mkdir(parents=True, exist_ok=True)
 
-        if self.db_path.exists():
-            try:
-                verify_schema_and_integrity(
-                    self.db_path,
-                    quarantine_dir=self.quarantine_dir,
-                    max_quarantine_snapshots=self.max_quarantine_snapshots,
-                    auto_quarantine=not quarantine_and_reset_on_corruption,
-                )
-            except (SchemaMismatchError, IndexCorruptionError) as exc:
-                if not quarantine_and_reset_on_corruption:
-                    raise
-                with _WriterLock(self.writer_lock_path, timeout_sec=self.busy_timeout_ms / 1000.0):
+        with _WriterLock(self.writer_lock_path, timeout_sec=self.busy_timeout_ms / 1000.0):
+            if self.db_path.exists():
+                try:
+                    verify_schema_and_integrity(
+                        self.db_path,
+                        quarantine_dir=self.quarantine_dir,
+                        max_quarantine_snapshots=self.max_quarantine_snapshots,
+                        auto_quarantine=not quarantine_and_reset_on_corruption,
+                    )
+                except (SchemaMismatchError, IndexCorruptionError) as exc:
+                    if not quarantine_and_reset_on_corruption:
+                        raise
                     # Preserve non-destructive diagnostic evidence first
                     if has_any_active_pin(self.leases_dir):
                         quarantine_database(
@@ -1362,15 +1362,14 @@ class SemanticIndexStore:
                         move_corrupt_source=True,
                     )
                     self._create_fresh_db()
-                return RecoveryReport(
-                    healthy=True,
-                    fallback_to_cold=True,
-                    quarantine_record=qrec,
-                    reason=f"Quarantined corrupted/incompatible index and initialized fresh store ({type(exc).__name__})",
-                    warnings=("SEMANTIC_INDEX_QUARANTINED_COLD_FALLBACK",),
-                )
+                    return RecoveryReport(
+                        healthy=True,
+                        fallback_to_cold=True,
+                        quarantine_record=qrec,
+                        reason=f"Quarantined corrupted/incompatible index and initialized fresh store ({type(exc).__name__})",
+                        warnings=("SEMANTIC_INDEX_QUARANTINED_COLD_FALLBACK",),
+                    )
 
-            with _WriterLock(self.writer_lock_path, timeout_sec=self.busy_timeout_ms / 1000.0):
                 conn = sqlite3.connect(
                     str(self.db_path),
                     timeout=self.busy_timeout_ms / 1000.0,
@@ -1386,15 +1385,13 @@ class SemanticIndexStore:
                     recovered = recover_incomplete_building_generations(conn)
                 finally:
                     conn.close()
-            return RecoveryReport(
-                healthy=True,
-                fallback_to_cold=False,
-                recovered_building_generations=recovered,
-            )
+                return RecoveryReport(
+                    healthy=True,
+                    fallback_to_cold=False,
+                    recovered_building_generations=recovered,
+                )
 
-        with _WriterLock(self.writer_lock_path, timeout_sec=self.busy_timeout_ms / 1000.0):
-            if not self.db_path.exists():
-                self._create_fresh_db()
+            self._create_fresh_db()
         return RecoveryReport(healthy=True, fallback_to_cold=False)
 
     def _create_fresh_db(self) -> None:

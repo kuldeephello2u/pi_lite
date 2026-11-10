@@ -312,6 +312,10 @@ class ProductionShadowBuildResult:
     peak_rss_mb: float
     source_snapshot_hash: str = ""
     config_fingerprint: str = ""
+    production_scan_count: int = 0
+    queried_targets_log: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = ()
+    pre_fanout_discovery_scans: int = 0
+    adapter_execution_ms: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -1027,6 +1031,9 @@ class ProductionShadowBridge:
         replace_retired: bool = True,
         store_snapshots: bool = True,
         explicit_covered_files: Sequence[str] = (),
+        coverage_certificate_meta: Optional[Mapping[str, Any]] = None,
+        extra_scan_count: int = 0,
+        extra_queried_targets: Sequence[tuple[tuple[str, ...], tuple[str, ...]]] = (),
     ) -> ProductionShadowBuildResult:
         """Execute cold production adapters across all queries and publish atomically."""
         t0 = time.perf_counter()
@@ -1060,6 +1067,7 @@ class ProductionShadowBridge:
             raise RuntimeError("Injected fault before production adapter execution")
 
         # Execute production adapters cleanly (isolated overlay workspace only when overlays non-empty)
+        t_exec0 = time.perf_counter()
         per_query_outputs: list[tuple[ShadowQuerySpec, ProviderResult, UnifiedImpactReport, list[ImpactedEntity]]] = []
         if frozen_overlays:
             with TemporaryDirectory(prefix="pi_shadow_overlay_") as tmp_dir:
@@ -1077,6 +1085,7 @@ class ProductionShadowBridge:
                 )
                 _assert_provider_healthy(prov_res, report, fail_on_truncation=fail_on_truncation)
                 per_query_outputs.append((q, prov_res, report, rec_ents))
+        adapter_exec_ms = (time.perf_counter() - t_exec0) * 1000.0
 
         # Assemble unique generation records cleanly
         file_records = self._build_file_records(all_files, captured_hashes)
@@ -1129,6 +1138,7 @@ class ProductionShadowBridge:
                 queries=queries,
                 per_query_outputs=per_query_outputs,
                 explicit_covered_files=explicit_covered_files,
+                coverage_certificate_meta=coverage_certificate_meta,
             )
             session.stage_coverage(cov_rec)
 
@@ -1154,6 +1164,7 @@ class ProductionShadowBridge:
             session.publish()
             pub_ms = (time.perf_counter() - t_pub0) * 1000.0
 
+        all_queried_log = tuple(extra_queried_targets) + tuple((q.files, q.symbols) for q in queries)
         return ProductionShadowBuildResult(
             generation_id=gen_id,
             base_generation_id=None,
@@ -1177,6 +1188,10 @@ class ProductionShadowBridge:
             peak_rss_mb=_peak_rss_mb(),
             source_snapshot_hash=snap_hash,
             config_fingerprint=cfg_hash,
+            production_scan_count=len(queries) + int(extra_scan_count),
+            queried_targets_log=all_queried_log,
+            pre_fanout_discovery_scans=int(extra_scan_count),
+            adapter_execution_ms=round(adapter_exec_ms, 3),
         )
 
     def build_incremental(
@@ -1658,6 +1673,8 @@ class ProductionShadowBridge:
             peak_rss_mb=_peak_rss_mb(),
             source_snapshot_hash=snap_hash,
             config_fingerprint=cfg_hash,
+            production_scan_count=len(dirty_queries),
+            queried_targets_log=tuple((q.files, q.symbols) for q in dirty_queries),
         )
 
     @staticmethod
@@ -1915,49 +1932,115 @@ class ProductionShadowBridge:
         queries: Sequence[ShadowQuerySpec],
         per_query_outputs: Sequence[tuple[ShadowQuerySpec, ProviderResult, UnifiedImpactReport, list[ImpactedEntity]]],
         explicit_covered_files: Sequence[str] = (),
+        coverage_certificate_meta: Optional[Mapping[str, Any]] = None,
     ) -> IndexCoverageRecord:
-        whole_file_covered = {
+        cert_extra = dict(coverage_certificate_meta or {})
+        fanout_truncated = {_norm_rel_path(f) for f in (cert_extra.get("fanout_truncated_files") or ())}
+        analyzed_by_file: dict[str, set[str]] = {}
+        whole_file_queried: set[str] = set()
+        for q in queries:
+            if q.argument_filter is not None:
+                continue
+            if not q.symbols:
+                for f in q.files:
+                    whole_file_queried.add(_norm_rel_path(f))
+            else:
+                for f in q.files:
+                    analyzed_by_file.setdefault(_norm_rel_path(f), set()).update(q.symbols)
+
+        explicit_set = {_norm_rel_path(f) for f in explicit_covered_files}
+        # FILE_SCOPED requires verified full-symbol fanout; truncated or non-fanned files stay QUERY_SCOPED only
+        clean_covered_files = {
             f
-            for q in queries
-            if not q.symbols and q.argument_filter is None
-            for f in q.files
+            for f in explicit_set
+            if f not in fanout_truncated
         }
-        covered_files_set = {_norm_rel_path(f) for f in explicit_covered_files} | whole_file_covered
         all_source_files = {f.rel_path for f in file_records}
         is_trunc = any(rep.truncated for _, _, rep, _ in per_query_outputs)
         has_partial = any(
             (prov.status != ProviderStatus.SUCCESS.value) or bool(rep.providers_failed)
             for _, prov, rep, _ in per_query_outputs
         )
-        if all_source_files and all_source_files <= covered_files_set and not is_trunc and not has_partial:
+        if all_source_files and all_source_files <= clean_covered_files and not is_trunc and not has_partial and not fanout_truncated:
             level = IndexCompletenessLevel.REPOSITORY_COMPLETE.value
-        elif covered_files_set:
+        elif clean_covered_files:
             level = IndexCompletenessLevel.FILE_SCOPED.value
         else:
             level = IndexCompletenessLevel.QUERY_SCOPED.value
 
         dyn_files: set[str] = set()
         for q_spec, _prov_res, rep, _ents in per_query_outputs:
-            has_gap = bool(rep.unresolved_callsites) or rep.answerability != "COMPLETE"
+            edge_srcs = {str(ed.get("source", "")) for ed in rep.graph_edges}
+            has_unedged_caller = any(
+                ent.hop_distance > 0 and ent.id not in edge_srcs
+                for ent in _ents
+            )
+            has_gap = bool(rep.unresolved_callsites) or rep.answerability != "COMPLETE" or has_unedged_caller
             if has_gap and q_spec.symbols:
                 for tf in q_spec.files:
                     ntf = _norm_rel_path(tf)
                     for sym in q_spec.symbols:
                         dyn_files.add(f"{ntf}::{sym}")
+            elif has_gap:
+                for tf in q_spec.files:
+                    dyn_files.add(_norm_rel_path(tf))
             for item in rep.unresolved_callsites:
                 if isinstance(item, Mapping) and item.get("file"):
                     dyn_files.add(_norm_rel_path(str(item["file"])))
 
         covered_targets = tuple((q.files, q.symbols, q.argument_filter) for q in queries)
         langs = tuple(sorted({f.language for f in file_records if f.language != "unknown"}))
+        # Build explicit certificate metadata only when `coverage_certificate_meta` was requested (or fanout ran)
+        meta_payload: dict[str, Any] = {}
+        if coverage_certificate_meta is not None or explicit_set:
+            zero_ref_map = {
+                _norm_rel_path(k): sorted(set(v))
+                for k, v in (cert_extra.get("zero_external_ref_symbols_by_file") or {}).items()
+            }
+            analyzed_serialized = {
+                k: sorted(v) for k, v in sorted(analyzed_by_file.items())
+            }
+            meta_payload = {
+                "coverage_certificate_version": "12b4a1.v1",
+                "analyzed_symbols_by_file": analyzed_serialized,
+                "zero_external_ref_symbols_by_file": zero_ref_map,
+                "whole_file_queried_files": sorted(whole_file_queried),
+                "fanout_truncated_files": sorted(fanout_truncated),
+                "discovered_candidates_count_by_file": dict(cert_extra.get("discovered_candidates_count_by_file") or {}),
+                "scanned_workspace_files_count": len(file_records),
+                "excluded_dirs_configured": sorted(SHADOW_EXCLUDED_DIRS),
+                "external_callers_enumerated": bool(
+                    clean_covered_files and not has_partial and not is_trunc and not fanout_truncated
+                ),
+                "supports_unqueried_targets": False,
+                "precomputed_target_fanout_used": bool(analyzed_serialized),
+                "complete_relationship_kinds": [
+                    EdgeRelationship.CALLS.value,
+                    EdgeRelationship.CALLS_DIRECT.value,
+                    EdgeRelationship.COVERS_TEST.value,
+                    EdgeRelationship.DISPATCHES_INDIRECT.value,
+                    EdgeRelationship.EXPOSES_PACKAGE.value,
+                    EdgeRelationship.DECLARES_METHOD.value,
+                    EdgeRelationship.CONNECTS_TO.value,
+                    EdgeRelationship.IMPLEMENTS.value,
+                    EdgeRelationship.REFERENCES_TYPE.value,
+                ],
+                "incomplete_provider_layers": [
+                    "impacted_services",
+                    "impacted_routes",
+                    "impacted_databases",
+                    "impacted_docs",
+                ],
+            }
         return IndexCoverageRecord(
             completeness_level=level,
-            covered_files=tuple(sorted(covered_files_set)),
+            covered_files=tuple(sorted(clean_covered_files)),
             covered_targets=covered_targets,
             languages_covered=langs,
             is_truncated=is_trunc,
             has_partial_provider=has_partial,
             dynamic_gap_files=tuple(sorted(dyn_files)),
+            metadata=meta_payload,
         )
 
     def build_file_scoped(
@@ -1984,6 +2067,11 @@ class ProductionShadowBridge:
         frozen_overlays = _normalize_overlay_copy(overlay_buffers)
         queries: list[ShadowQuerySpec] = []
         seen_specs: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
+        extra_scans = 0
+        extra_queried_targets: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+        fanout_truncated_files: set[str] = set()
+        zero_ref_by_file: dict[str, list[str]] = {}
+        discovered_counts: dict[str, int] = {}
 
         def _add_spec(fs: tuple[str, ...], syms: tuple[str, ...]) -> None:
             k = (fs, syms)
@@ -2001,7 +2089,9 @@ class ProductionShadowBridge:
         for tf in norm_targets:
             _add_spec((tf,), ())
 
-        if include_per_symbol_fanout:
+        if not include_per_symbol_fanout:
+            fanout_truncated_files.update(norm_targets)
+        else:
             for tf in norm_targets:
                 whole_q = ShadowQuerySpec(
                     files=(tf,),
@@ -2009,6 +2099,8 @@ class ProductionShadowBridge:
                     max_entities=indexing_max_entities,
                     max_edges=indexing_max_edges,
                 )
+                extra_scans += 1
+                extra_queried_targets.append((whole_q.files, whole_q.symbols))
                 if frozen_overlays:
                     all_files = self._discoverer.discover_workspace_files(
                         root, overlay_buffers=frozen_overlays, generated_paths=generated_paths
@@ -2039,6 +2131,7 @@ class ProductionShadowBridge:
                     except OSError:
                         src_bytes = None
                 extra_verified: list[str] = []
+                extra_cands_truncated = False
                 if src_bytes is not None:
                     extra_cands = [
                         c
@@ -2048,6 +2141,8 @@ class ProductionShadowBridge:
                         )
                         if c not in discovered_syms and _VALID_SYMBOL_IDENT_RE.match(c)
                     ]
+                    if len(extra_cands) > 150:
+                        extra_cands_truncated = True
                     if extra_cands:
                         batch_q = ShadowQuerySpec(
                             files=(tf,),
@@ -2055,6 +2150,8 @@ class ProductionShadowBridge:
                             max_entities=indexing_max_entities,
                             max_edges=indexing_max_edges,
                         )
+                        extra_scans += 1
+                        extra_queried_targets.append((batch_q.files, batch_q.symbols))
                         if frozen_overlays:
                             with TemporaryDirectory(prefix="pi_shadow_batch_") as tmp_dir2:
                                 aroot2 = _materialize_overlay_workspace(root, bufs, Path(tmp_dir2))
@@ -2071,11 +2168,13 @@ class ProductionShadowBridge:
                                 bare = ent.name.split("::")[-1].split(".")[-1]
                                 if bare:
                                     batch_analyzed.add(bare)
-                        extra_verified = [c for c in extra_cands if c in batch_analyzed]
+                        extra_verified = [c for c in extra_cands[:150] if c in batch_analyzed]
 
                 all_cands = discovered_syms + extra_verified
+                discovered_counts[tf] = len(all_cands)
                 # When a file has many symbols (>30), skip redundant single-symbol scans for symbols with
                 # zero occurrences in all other workspace files and no edges in `rep`
+                zero_ref_for_tf: list[str] = []
                 if len(all_cands) > 30:
                     all_ws_files = self._discoverer.discover_workspace_files(
                         root, overlay_buffers=frozen_overlays, generated_paths=generated_paths
@@ -2106,10 +2205,21 @@ class ProductionShadowBridge:
                         pat = re.compile(rf"\b{re.escape(sym)}\b")
                         if pat.search(other_blob) or len(pat.findall(self_text)) >= 2:
                             filtered_cands.append(sym)
+                        else:
+                            zero_ref_for_tf.append(sym)
                     all_cands = filtered_cands
+                if zero_ref_for_tf:
+                    zero_ref_by_file[tf] = sorted(zero_ref_for_tf)
+                if extra_cands_truncated or len(all_cands) > max_symbols_per_file:
+                    fanout_truncated_files.add(tf)
                 for sym in all_cands[:max_symbols_per_file]:
                     _add_spec((tf,), (sym,))
 
+        cert_meta = {
+            "fanout_truncated_files": sorted(fanout_truncated_files),
+            "zero_external_ref_symbols_by_file": zero_ref_by_file,
+            "discovered_candidates_count_by_file": discovered_counts,
+        }
         return self.build_full(
             root,
             queries,
@@ -2120,6 +2230,9 @@ class ProductionShadowBridge:
             store_snapshots=store_snapshots,
             explicit_covered_files=norm_targets,
             reason="PRODUCTION_FILE_SCOPED_RELATIONAL_BUILD",
+            coverage_certificate_meta=cert_meta,
+            extra_scan_count=extra_scans,
+            extra_queried_targets=extra_queried_targets,
         )
 
     def build_repository_complete(

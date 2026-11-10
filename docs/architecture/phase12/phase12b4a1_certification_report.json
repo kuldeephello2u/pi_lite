@@ -1,0 +1,747 @@
+{
+  "all_zero_snapshots": true,
+  "nofan_demoted_to_query_scoped": true,
+  "phase": "12B.4a-1",
+  "production_indexed_reads_enabled": false,
+  "repositories_evaluated": 11,
+  "results": [
+    {
+      "covered_files": [
+        "build/probe.rs",
+        "src/error.rs"
+      ],
+      "language": "rust",
+      "parity": {
+        "primary_pass": true,
+        "primary_status": "PASS",
+        "primary_summary": "PASS",
+        "unseen_pass": true,
+        "unseen_status": "PASS",
+        "unseen_summary": "PASS"
+      },
+      "repository": "dtolnay/anyhow",
+      "shadow_query_snapshots_rows": 0,
+      "workstream_b_independence": {
+        "analyzed_symbols_count_by_file": {
+          "build/probe.rs": 4,
+          "src/error.rs": 62
+        },
+        "build_full_scans": 68,
+        "discovered_candidates_by_file": {
+          "build/probe.rs": 4,
+          "src/error.rs": 64
+        },
+        "pre_fanout_discovery_scans": 4,
+        "primary_explicitly_analyzed_during_build": true,
+        "primary_target": "src/error.rs::msg",
+        "production_scan_count": 72,
+        "query_scoped_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "supports_unqueried_targets_flag": false,
+        "unseen_classification": "PRECOMPUTED_TARGET_EVIDENCE_RELATIONAL_RECONSTRUCTION",
+        "unseen_explicitly_analyzed_during_build": true,
+        "unseen_target": "build/probe.rs::fmt",
+        "whole_only_nofan_completeness": "QUERY_SCOPED",
+        "whole_only_nofan_rejects_unseen_reason": "UNCOVERED_QUERY_TARGET_IN_QUERY_SCOPED_INDEX",
+        "whole_only_nofan_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "zero_external_ref_skipped_by_file": {
+          "src/error.rs": 2
+        }
+      },
+      "workstream_d_scalability": {
+        "adapter_execution_ms": 9316.708,
+        "break_even_queries_primary": 80,
+        "break_even_queries_unseen": 93,
+        "cold_build_ms": 9983.013,
+        "db_footprint_bytes": 573440,
+        "incremental_single_edit": {
+          "dirty_file_adapter_exec_ms": 8107.378,
+          "dirty_file_production_scans": 65,
+          "incremental_break_even_queries": 69,
+          "measured": true,
+          "note": "Snapshot-free (`store_snapshots=False`) FILE_SCOPED rebuild re-scans every callable symbol in the dirty file (`build_incremental()` carry-forward relies on `shadow_query_snapshots`).",
+          "primary_edit_dirty_files_count": 1,
+          "primary_edit_transitively_invalidated_count": 0,
+          "probed_edit_file": "src/error.rs",
+          "single_file_dirty_rebuild_ms": 8674.239
+        },
+        "nofan_scans": 2,
+        "nofan_whole_only_build_ms": 349.627,
+        "peak_rss_mb": 36.88,
+        "primary_cold_ms": 150.453,
+        "primary_coverage_check_ms": 13.057,
+        "primary_fingerprint_check_ms": 7.506,
+        "primary_reconstruct_ms": 24.286,
+        "primary_traversal_ms": 3.517,
+        "publish_ms": 20.091,
+        "unseen_cold_ms": 132.606,
+        "unseen_reconstruct_ms": 24.116
+      }
+    },
+    {
+      "covered_files": [
+        "examples/aliases/aliases.py",
+        "src/click/core.py"
+      ],
+      "language": "python",
+      "parity": {
+        "primary_pass": false,
+        "primary_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "primary_summary": "REJECTED_INCOMPLETE_COVERAGE: DYNAMIC_DISPATCH_GAP_BOUNDARY:src/click/core.py",
+        "unseen_pass": false,
+        "unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "unseen_summary": "REJECTED_INCOMPLETE_COVERAGE: DYNAMIC_DISPATCH_GAP_BOUNDARY:examples/aliases/aliases.py"
+      },
+      "repository": "pallets/click",
+      "shadow_query_snapshots_rows": 0,
+      "workstream_b_independence": {
+        "analyzed_symbols_count_by_file": {
+          "examples/aliases/aliases.py": 15,
+          "src/click/core.py": 90
+        },
+        "build_full_scans": 107,
+        "discovered_candidates_by_file": {
+          "examples/aliases/aliases.py": 15,
+          "src/click/core.py": 91
+        },
+        "pre_fanout_discovery_scans": 2,
+        "primary_explicitly_analyzed_during_build": true,
+        "primary_target": "src/click/core.py::invoke",
+        "production_scan_count": 109,
+        "query_scoped_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "supports_unqueried_targets_flag": false,
+        "unseen_classification": "PRECOMPUTED_TARGET_EVIDENCE_RELATIONAL_RECONSTRUCTION",
+        "unseen_explicitly_analyzed_during_build": true,
+        "unseen_target": "examples/aliases/aliases.py::add_alias",
+        "whole_only_nofan_completeness": "QUERY_SCOPED",
+        "whole_only_nofan_rejects_unseen_reason": "DYNAMIC_DISPATCH_GAP_BOUNDARY:examples/aliases/aliases.py",
+        "whole_only_nofan_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "zero_external_ref_skipped_by_file": {
+          "src/click/core.py": 1
+        }
+      },
+      "workstream_d_scalability": {
+        "adapter_execution_ms": 8832.641,
+        "break_even_queries_primary": null,
+        "break_even_queries_unseen": null,
+        "cold_build_ms": 9888.18,
+        "db_footprint_bytes": 1843200,
+        "incremental_single_edit": {
+          "measured": false
+        },
+        "nofan_scans": 2,
+        "nofan_whole_only_build_ms": 584.612,
+        "peak_rss_mb": 60.94,
+        "primary_cold_ms": 262.393,
+        "primary_coverage_check_ms": 38.364,
+        "primary_fingerprint_check_ms": 8.233,
+        "primary_reconstruct_ms": 46.864,
+        "primary_traversal_ms": 0.0,
+        "publish_ms": 27.472,
+        "unseen_cold_ms": 19.389,
+        "unseen_reconstruct_ms": 38.808
+      }
+    },
+    {
+      "covered_files": [
+        "bash_completions.go",
+        "command.go"
+      ],
+      "language": "go",
+      "parity": {
+        "primary_pass": true,
+        "primary_status": "PASS",
+        "primary_summary": "PASS",
+        "unseen_pass": true,
+        "unseen_status": "PASS",
+        "unseen_summary": "PASS"
+      },
+      "repository": "spf13/cobra",
+      "shadow_query_snapshots_rows": 0,
+      "workstream_b_independence": {
+        "analyzed_symbols_count_by_file": {
+          "bash_completions.go": 17,
+          "command.go": 122
+        },
+        "build_full_scans": 141,
+        "discovered_candidates_by_file": {
+          "bash_completions.go": 17,
+          "command.go": 122
+        },
+        "pre_fanout_discovery_scans": 4,
+        "primary_explicitly_analyzed_during_build": true,
+        "primary_target": "command.go::ExecuteC",
+        "production_scan_count": 145,
+        "query_scoped_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "supports_unqueried_targets_flag": false,
+        "unseen_classification": "PRECOMPUTED_TARGET_EVIDENCE_RELATIONAL_RECONSTRUCTION",
+        "unseen_explicitly_analyzed_during_build": true,
+        "unseen_target": "bash_completions.go::GenBashCompletion",
+        "whole_only_nofan_completeness": "QUERY_SCOPED",
+        "whole_only_nofan_rejects_unseen_reason": "UNCOVERED_QUERY_TARGET_IN_QUERY_SCOPED_INDEX",
+        "whole_only_nofan_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "zero_external_ref_skipped_by_file": {}
+      },
+      "workstream_d_scalability": {
+        "adapter_execution_ms": 45575.836,
+        "break_even_queries_primary": 160,
+        "break_even_queries_unseen": 143,
+        "cold_build_ms": 47676.803,
+        "db_footprint_bytes": 1699840,
+        "incremental_single_edit": {
+          "measured": false
+        },
+        "nofan_scans": 2,
+        "nofan_whole_only_build_ms": 720.327,
+        "peak_rss_mb": 45.2,
+        "primary_cold_ms": 343.425,
+        "primary_coverage_check_ms": 24.546,
+        "primary_fingerprint_check_ms": 10.365,
+        "primary_reconstruct_ms": 43.664,
+        "primary_traversal_ms": 8.547,
+        "publish_ms": 25.547,
+        "unseen_cold_ms": 369.373,
+        "unseen_reconstruct_ms": 34.497
+      }
+    },
+    {
+      "covered_files": [
+        "examples/auth/index.js",
+        "lib/router/index.js"
+      ],
+      "language": "javascript",
+      "parity": {
+        "primary_pass": true,
+        "primary_status": "PASS",
+        "primary_summary": "PASS",
+        "unseen_pass": true,
+        "unseen_status": "PASS",
+        "unseen_summary": "PASS"
+      },
+      "repository": "expressjs/express",
+      "shadow_query_snapshots_rows": 0,
+      "workstream_b_independence": {
+        "analyzed_symbols_count_by_file": {
+          "examples/auth/index.js": 3,
+          "lib/router/index.js": 15
+        },
+        "build_full_scans": 20,
+        "discovered_candidates_by_file": {
+          "examples/auth/index.js": 3,
+          "lib/router/index.js": 15
+        },
+        "pre_fanout_discovery_scans": 2,
+        "primary_explicitly_analyzed_during_build": true,
+        "primary_target": "lib/router/index.js::handle",
+        "production_scan_count": 22,
+        "query_scoped_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "supports_unqueried_targets_flag": false,
+        "unseen_classification": "PRECOMPUTED_TARGET_EVIDENCE_RELATIONAL_RECONSTRUCTION",
+        "unseen_explicitly_analyzed_during_build": true,
+        "unseen_target": "examples/auth/index.js::authenticate",
+        "whole_only_nofan_completeness": "QUERY_SCOPED",
+        "whole_only_nofan_rejects_unseen_reason": "UNCOVERED_QUERY_TARGET_IN_QUERY_SCOPED_INDEX",
+        "whole_only_nofan_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "zero_external_ref_skipped_by_file": {}
+      },
+      "workstream_d_scalability": {
+        "adapter_execution_ms": 4502.385,
+        "break_even_queries_primary": 22,
+        "break_even_queries_unseen": 33,
+        "cold_build_ms": 5239.495,
+        "db_footprint_bytes": 405504,
+        "incremental_single_edit": {
+          "measured": false
+        },
+        "nofan_scans": 2,
+        "nofan_whole_only_build_ms": 678.273,
+        "peak_rss_mb": 39.03,
+        "primary_cold_ms": 268.12,
+        "primary_coverage_check_ms": 8.895,
+        "primary_fingerprint_check_ms": 11.078,
+        "primary_reconstruct_ms": 21.673,
+        "primary_traversal_ms": 1.541,
+        "publish_ms": 29.097,
+        "unseen_cold_ms": 185.694,
+        "unseen_reconstruct_ms": 24.328
+      }
+    },
+    {
+      "covered_files": [
+        "include/fmt/args.h",
+        "include/fmt/core.h"
+      ],
+      "language": "cpp",
+      "parity": {
+        "primary_pass": true,
+        "primary_status": "PASS",
+        "primary_summary": "PASS",
+        "unseen_pass": true,
+        "unseen_status": "PASS",
+        "unseen_summary": "PASS"
+      },
+      "repository": "fmtlib/fmt",
+      "shadow_query_snapshots_rows": 0,
+      "workstream_b_independence": {
+        "analyzed_symbols_count_by_file": {
+          "include/fmt/args.h": 12,
+          "include/fmt/core.h": 147
+        },
+        "build_full_scans": 161,
+        "discovered_candidates_by_file": {
+          "include/fmt/args.h": 12,
+          "include/fmt/core.h": 147
+        },
+        "pre_fanout_discovery_scans": 4,
+        "primary_explicitly_analyzed_during_build": true,
+        "primary_target": "include/fmt/core.h::vformat",
+        "production_scan_count": 165,
+        "query_scoped_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "supports_unqueried_targets_flag": false,
+        "unseen_classification": "PRECOMPUTED_TARGET_EVIDENCE_RELATIONAL_RECONSTRUCTION",
+        "unseen_explicitly_analyzed_during_build": true,
+        "unseen_target": "include/fmt/args.h::clear",
+        "whole_only_nofan_completeness": "QUERY_SCOPED",
+        "whole_only_nofan_rejects_unseen_reason": "UNCOVERED_QUERY_TARGET_IN_QUERY_SCOPED_INDEX",
+        "whole_only_nofan_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "zero_external_ref_skipped_by_file": {}
+      },
+      "workstream_d_scalability": {
+        "adapter_execution_ms": 343548.087,
+        "break_even_queries_primary": 169,
+        "break_even_queries_unseen": 189,
+        "cold_build_ms": 353279.544,
+        "db_footprint_bytes": 3723264,
+        "incremental_single_edit": {
+          "dirty_file_adapter_exec_ms": 26067.109,
+          "dirty_file_production_scans": 15,
+          "incremental_break_even_queries": 17,
+          "measured": true,
+          "note": "Snapshot-free (`store_snapshots=False`) FILE_SCOPED rebuild re-scans every callable symbol in the dirty file (`build_incremental()` carry-forward relies on `shadow_query_snapshots`).",
+          "primary_edit_dirty_files_count": 1,
+          "primary_edit_transitively_invalidated_count": 0,
+          "probed_edit_file": "include/fmt/args.h",
+          "single_file_dirty_rebuild_ms": 30379.252
+        },
+        "nofan_scans": 2,
+        "nofan_whole_only_build_ms": 4263.028,
+        "peak_rss_mb": 94.66,
+        "primary_cold_ms": 2160.23,
+        "primary_coverage_check_ms": 41.506,
+        "primary_fingerprint_check_ms": 8.262,
+        "primary_reconstruct_ms": 60.274,
+        "primary_traversal_ms": 10.33,
+        "publish_ms": 31.812,
+        "unseen_cold_ms": 1954.546,
+        "unseen_reconstruct_ms": 80.634
+      }
+    },
+    {
+      "covered_files": [
+        "src/main/java/com/squareup/javapoet/ArrayTypeName.java",
+        "src/main/java/com/squareup/javapoet/MethodSpec.java"
+      ],
+      "language": "java",
+      "parity": {
+        "primary_pass": true,
+        "primary_status": "PASS",
+        "primary_summary": "PASS",
+        "unseen_pass": true,
+        "unseen_status": "PASS",
+        "unseen_summary": "PASS"
+      },
+      "repository": "square/javapoet",
+      "shadow_query_snapshots_rows": 0,
+      "workstream_b_independence": {
+        "analyzed_symbols_count_by_file": {
+          "src/main/java/com/squareup/javapoet/ArrayTypeName.java": 8,
+          "src/main/java/com/squareup/javapoet/MethodSpec.java": 36
+        },
+        "build_full_scans": 46,
+        "discovered_candidates_by_file": {
+          "src/main/java/com/squareup/javapoet/ArrayTypeName.java": 8,
+          "src/main/java/com/squareup/javapoet/MethodSpec.java": 38
+        },
+        "pre_fanout_discovery_scans": 4,
+        "primary_explicitly_analyzed_during_build": true,
+        "primary_target": "src/main/java/com/squareup/javapoet/MethodSpec.java::methodBuilder",
+        "production_scan_count": 50,
+        "query_scoped_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "supports_unqueried_targets_flag": false,
+        "unseen_classification": "PRECOMPUTED_TARGET_EVIDENCE_RELATIONAL_RECONSTRUCTION",
+        "unseen_explicitly_analyzed_during_build": true,
+        "unseen_target": "src/main/java/com/squareup/javapoet/ArrayTypeName.java::annotated",
+        "whole_only_nofan_completeness": "QUERY_SCOPED",
+        "whole_only_nofan_rejects_unseen_reason": "UNCOVERED_QUERY_TARGET_IN_QUERY_SCOPED_INDEX",
+        "whole_only_nofan_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "zero_external_ref_skipped_by_file": {
+          "src/main/java/com/squareup/javapoet/MethodSpec.java": 2
+        }
+      },
+      "workstream_d_scalability": {
+        "adapter_execution_ms": 5649.399,
+        "break_even_queries_primary": 81,
+        "break_even_queries_unseen": 94,
+        "cold_build_ms": 6495.578,
+        "db_footprint_bytes": 389120,
+        "incremental_single_edit": {
+          "dirty_file_adapter_exec_ms": 4735.859,
+          "dirty_file_production_scans": 39,
+          "incremental_break_even_queries": 65,
+          "measured": true,
+          "note": "Snapshot-free (`store_snapshots=False`) FILE_SCOPED rebuild re-scans every callable symbol in the dirty file (`build_incremental()` carry-forward relies on `shadow_query_snapshots`).",
+          "primary_edit_dirty_files_count": 1,
+          "primary_edit_transitively_invalidated_count": 5,
+          "probed_edit_file": "src/main/java/com/squareup/javapoet/MethodSpec.java",
+          "single_file_dirty_rebuild_ms": 5229.734
+        },
+        "nofan_scans": 2,
+        "nofan_whole_only_build_ms": 485.003,
+        "peak_rss_mb": 38.05,
+        "primary_cold_ms": 101.667,
+        "primary_coverage_check_ms": 12.334,
+        "primary_fingerprint_check_ms": 7.444,
+        "primary_reconstruct_ms": 21.166,
+        "primary_traversal_ms": 1.246,
+        "publish_ms": 15.228,
+        "unseen_cold_ms": 83.056,
+        "unseen_reconstruct_ms": 13.732
+      }
+    },
+    {
+      "covered_files": [
+        "src/MediatR/Mediator.cs"
+      ],
+      "language": "csharp",
+      "parity": {
+        "primary_pass": true,
+        "primary_status": "PASS",
+        "primary_summary": "PASS",
+        "unseen_pass": true,
+        "unseen_status": "PASS",
+        "unseen_summary": "PASS"
+      },
+      "repository": "jbogard/MediatR",
+      "shadow_query_snapshots_rows": 0,
+      "workstream_b_independence": {
+        "analyzed_symbols_count_by_file": {
+          "src/MediatR/Mediator.cs": 9
+        },
+        "build_full_scans": 10,
+        "discovered_candidates_by_file": {
+          "src/MediatR/Mediator.cs": 9
+        },
+        "pre_fanout_discovery_scans": 2,
+        "primary_explicitly_analyzed_during_build": true,
+        "primary_target": "src/MediatR/Mediator.cs::Send",
+        "production_scan_count": 12,
+        "query_scoped_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "supports_unqueried_targets_flag": false,
+        "unseen_classification": "PRECOMPUTED_TARGET_EVIDENCE_RELATIONAL_RECONSTRUCTION",
+        "unseen_explicitly_analyzed_during_build": true,
+        "unseen_target": "src/MediatR/Mediator.cs::CreateStream",
+        "whole_only_nofan_completeness": "QUERY_SCOPED",
+        "whole_only_nofan_rejects_unseen_reason": "UNCOVERED_QUERY_TARGET_IN_QUERY_SCOPED_INDEX",
+        "whole_only_nofan_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "zero_external_ref_skipped_by_file": {}
+      },
+      "workstream_d_scalability": {
+        "adapter_execution_ms": 4729.527,
+        "break_even_queries_primary": 13,
+        "break_even_queries_unseen": 12,
+        "cold_build_ms": 5855.965,
+        "db_footprint_bytes": 491520,
+        "incremental_single_edit": {
+          "dirty_file_adapter_exec_ms": 4870.086,
+          "dirty_file_production_scans": 12,
+          "incremental_break_even_queries": 12,
+          "measured": true,
+          "note": "Snapshot-free (`store_snapshots=False`) FILE_SCOPED rebuild re-scans every callable symbol in the dirty file (`build_incremental()` carry-forward relies on `shadow_query_snapshots`).",
+          "primary_edit_dirty_files_count": 1,
+          "primary_edit_transitively_invalidated_count": 23,
+          "probed_edit_file": "src/MediatR/Mediator.cs",
+          "single_file_dirty_rebuild_ms": 5952.355
+        },
+        "nofan_scans": 1,
+        "nofan_whole_only_build_ms": 546.938,
+        "peak_rss_mb": 40.04,
+        "primary_cold_ms": 483.181,
+        "primary_coverage_check_ms": 9.612,
+        "primary_fingerprint_check_ms": 9.276,
+        "primary_reconstruct_ms": 20.893,
+        "primary_traversal_ms": 1.729,
+        "publish_ms": 21.949,
+        "unseen_cold_ms": 530.672,
+        "unseen_reconstruct_ms": 18.857
+      }
+    },
+    {
+      "covered_files": [
+        "src/Monolog/DateTimeImmutable.php",
+        "src/Monolog/Logger.php"
+      ],
+      "language": "php",
+      "parity": {
+        "primary_pass": true,
+        "primary_status": "PASS",
+        "primary_summary": "PASS",
+        "unseen_pass": true,
+        "unseen_status": "PASS",
+        "unseen_summary": "PASS"
+      },
+      "repository": "Seldaek/monolog",
+      "shadow_query_snapshots_rows": 0,
+      "workstream_b_independence": {
+        "analyzed_symbols_count_by_file": {
+          "src/Monolog/DateTimeImmutable.php": 4,
+          "src/Monolog/Logger.php": 31
+        },
+        "build_full_scans": 37,
+        "discovered_candidates_by_file": {
+          "src/Monolog/DateTimeImmutable.php": 4,
+          "src/Monolog/Logger.php": 35
+        },
+        "pre_fanout_discovery_scans": 4,
+        "primary_explicitly_analyzed_during_build": true,
+        "primary_target": "src/Monolog/Logger.php::addRecord",
+        "production_scan_count": 41,
+        "query_scoped_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "supports_unqueried_targets_flag": false,
+        "unseen_classification": "PRECOMPUTED_TARGET_EVIDENCE_RELATIONAL_RECONSTRUCTION",
+        "unseen_explicitly_analyzed_during_build": true,
+        "unseen_target": "src/Monolog/DateTimeImmutable.php::__construct",
+        "whole_only_nofan_completeness": "QUERY_SCOPED",
+        "whole_only_nofan_rejects_unseen_reason": "UNCOVERED_QUERY_TARGET_IN_QUERY_SCOPED_INDEX",
+        "whole_only_nofan_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "zero_external_ref_skipped_by_file": {
+          "src/Monolog/Logger.php": 4
+        }
+      },
+      "workstream_d_scalability": {
+        "adapter_execution_ms": 8310.385,
+        "break_even_queries_primary": 67,
+        "break_even_queries_unseen": 37,
+        "cold_build_ms": 9644.276,
+        "db_footprint_bytes": 835584,
+        "incremental_single_edit": {
+          "measured": false
+        },
+        "nofan_scans": 2,
+        "nofan_whole_only_build_ms": 1025.109,
+        "peak_rss_mb": 45.91,
+        "primary_cold_ms": 164.874,
+        "primary_coverage_check_ms": 10.028,
+        "primary_fingerprint_check_ms": 7.385,
+        "primary_reconstruct_ms": 18.991,
+        "primary_traversal_ms": 1.427,
+        "publish_ms": 30.686,
+        "unseen_cold_ms": 291.653,
+        "unseen_reconstruct_ms": 26.982
+      }
+    },
+    {
+      "covered_files": [
+        "okio-assetfilesystem/src/main/kotlin/okio/assetfilesystem/AssetFileSystem.kt",
+        "okio/src/commonMain/kotlin/okio/ByteString.kt"
+      ],
+      "language": "kotlin",
+      "parity": {
+        "primary_pass": true,
+        "primary_status": "PASS",
+        "primary_summary": "PASS",
+        "unseen_pass": true,
+        "unseen_status": "PASS",
+        "unseen_summary": "PASS"
+      },
+      "repository": "square/okio",
+      "shadow_query_snapshots_rows": 0,
+      "workstream_b_independence": {
+        "analyzed_symbols_count_by_file": {
+          "okio-assetfilesystem/src/main/kotlin/okio/assetfilesystem/AssetFileSystem.kt": 25,
+          "okio/src/commonMain/kotlin/okio/ByteString.kt": 37
+        },
+        "build_full_scans": 64,
+        "discovered_candidates_by_file": {
+          "okio-assetfilesystem/src/main/kotlin/okio/assetfilesystem/AssetFileSystem.kt": 25,
+          "okio/src/commonMain/kotlin/okio/ByteString.kt": 37
+        },
+        "pre_fanout_discovery_scans": 4,
+        "primary_explicitly_analyzed_during_build": true,
+        "primary_target": "okio/src/commonMain/kotlin/okio/ByteString.kt::encodeUtf8",
+        "production_scan_count": 68,
+        "query_scoped_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "supports_unqueried_targets_flag": false,
+        "unseen_classification": "PRECOMPUTED_TARGET_EVIDENCE_RELATIONAL_RECONSTRUCTION",
+        "unseen_explicitly_analyzed_during_build": true,
+        "unseen_target": "okio-assetfilesystem/src/main/kotlin/okio/assetfilesystem/AssetFileSystem.kt::appendingSink",
+        "whole_only_nofan_completeness": "QUERY_SCOPED",
+        "whole_only_nofan_rejects_unseen_reason": "UNCOVERED_QUERY_TARGET_IN_QUERY_SCOPED_INDEX",
+        "whole_only_nofan_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "zero_external_ref_skipped_by_file": {}
+      },
+      "workstream_d_scalability": {
+        "adapter_execution_ms": 118383.677,
+        "break_even_queries_primary": 72,
+        "break_even_queries_unseen": 93,
+        "cold_build_ms": 127358.038,
+        "db_footprint_bytes": 3309568,
+        "incremental_single_edit": {
+          "dirty_file_adapter_exec_ms": 36820.573,
+          "dirty_file_production_scans": 28,
+          "incremental_break_even_queries": 30,
+          "measured": true,
+          "note": "Snapshot-free (`store_snapshots=False`) FILE_SCOPED rebuild re-scans every callable symbol in the dirty file (`build_incremental()` carry-forward relies on `shadow_query_snapshots`).",
+          "primary_edit_dirty_files_count": 1,
+          "primary_edit_transitively_invalidated_count": 146,
+          "probed_edit_file": "okio-assetfilesystem/src/main/kotlin/okio/assetfilesystem/AssetFileSystem.kt",
+          "single_file_dirty_rebuild_ms": 40559.511
+        },
+        "nofan_scans": 2,
+        "nofan_whole_only_build_ms": 4741.788,
+        "peak_rss_mb": 69.54,
+        "primary_cold_ms": 1852.185,
+        "primary_coverage_check_ms": 52.247,
+        "primary_fingerprint_check_ms": 15.199,
+        "primary_reconstruct_ms": 79.289,
+        "primary_traversal_ms": 11.653,
+        "publish_ms": 79.835,
+        "unseen_cold_ms": 1441.71,
+        "unseen_reconstruct_ms": 64.496
+      }
+    },
+    {
+      "covered_files": [
+        "example/flutter/github_search/lib/github_api.dart",
+        "lib/src/subjects/behavior_subject.dart"
+      ],
+      "language": "dart",
+      "parity": {
+        "primary_pass": true,
+        "primary_status": "PASS",
+        "primary_summary": "PASS",
+        "unseen_pass": true,
+        "unseen_status": "PASS",
+        "unseen_summary": "PASS"
+      },
+      "repository": "ReactiveX/rxdart",
+      "shadow_query_snapshots_rows": 0,
+      "workstream_b_independence": {
+        "analyzed_symbols_count_by_file": {
+          "example/flutter/github_search/lib/github_api.dart": 12,
+          "lib/src/subjects/behavior_subject.dart": 27
+        },
+        "build_full_scans": 41,
+        "discovered_candidates_by_file": {
+          "example/flutter/github_search/lib/github_api.dart": 12,
+          "lib/src/subjects/behavior_subject.dart": 27
+        },
+        "pre_fanout_discovery_scans": 4,
+        "primary_explicitly_analyzed_during_build": true,
+        "primary_target": "lib/src/subjects/behavior_subject.dart::seeded",
+        "production_scan_count": 45,
+        "query_scoped_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "supports_unqueried_targets_flag": false,
+        "unseen_classification": "PRECOMPUTED_TARGET_EVIDENCE_RELATIONAL_RECONSTRUCTION",
+        "unseen_explicitly_analyzed_during_build": true,
+        "unseen_target": "example/flutter/github_search/lib/github_api.dart::isEmpty",
+        "whole_only_nofan_completeness": "QUERY_SCOPED",
+        "whole_only_nofan_rejects_unseen_reason": "UNCOVERED_QUERY_TARGET_IN_QUERY_SCOPED_INDEX",
+        "whole_only_nofan_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "zero_external_ref_skipped_by_file": {}
+      },
+      "workstream_d_scalability": {
+        "adapter_execution_ms": 48356.418,
+        "break_even_queries_primary": 55,
+        "break_even_queries_unseen": 45,
+        "cold_build_ms": 53830.362,
+        "db_footprint_bytes": 516096,
+        "incremental_single_edit": {
+          "measured": false
+        },
+        "nofan_scans": 2,
+        "nofan_whole_only_build_ms": 2750.329,
+        "peak_rss_mb": 41.81,
+        "primary_cold_ms": 999.979,
+        "primary_coverage_check_ms": 7.51,
+        "primary_fingerprint_check_ms": 8.731,
+        "primary_reconstruct_ms": 17.226,
+        "primary_traversal_ms": 0.831,
+        "publish_ms": 32.84,
+        "unseen_cold_ms": 1242.771,
+        "unseen_reconstruct_ms": 22.75
+      }
+    },
+    {
+      "covered_files": [
+        "deno/lib/ZodError.ts",
+        "src/types.ts"
+      ],
+      "language": "typescript",
+      "parity": {
+        "primary_pass": true,
+        "primary_status": "PASS",
+        "primary_summary": "PASS",
+        "unseen_pass": true,
+        "unseen_status": "PASS",
+        "unseen_summary": "PASS"
+      },
+      "repository": "colinhacks/zod",
+      "shadow_query_snapshots_rows": 0,
+      "workstream_b_independence": {
+        "analyzed_symbols_count_by_file": {
+          "deno/lib/ZodError.ts": 40,
+          "src/types.ts": 226
+        },
+        "build_full_scans": 268,
+        "discovered_candidates_by_file": {
+          "deno/lib/ZodError.ts": 40,
+          "src/types.ts": 226
+        },
+        "pre_fanout_discovery_scans": 4,
+        "primary_explicitly_analyzed_during_build": true,
+        "primary_target": "src/types.ts::parse",
+        "production_scan_count": 272,
+        "query_scoped_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "supports_unqueried_targets_flag": false,
+        "unseen_classification": "PRECOMPUTED_TARGET_EVIDENCE_RELATIONAL_RECONSTRUCTION",
+        "unseen_explicitly_analyzed_during_build": true,
+        "unseen_target": "deno/lib/ZodError.ts::errors",
+        "whole_only_nofan_completeness": "QUERY_SCOPED",
+        "whole_only_nofan_rejects_unseen_reason": "UNCOVERED_QUERY_TARGET_IN_QUERY_SCOPED_INDEX",
+        "whole_only_nofan_rejects_unseen_status": "REJECTED_INCOMPLETE_COVERAGE",
+        "zero_external_ref_skipped_by_file": {}
+      },
+      "workstream_d_scalability": {
+        "adapter_execution_ms": 72605.018,
+        "break_even_queries_primary": 289,
+        "break_even_queries_unseen": 530,
+        "cold_build_ms": 76414.764,
+        "db_footprint_bytes": 8163328,
+        "incremental_single_edit": {
+          "dirty_file_adapter_exec_ms": 12578.291,
+          "dirty_file_production_scans": 43,
+          "incremental_break_even_queries": 95,
+          "measured": true,
+          "note": "Snapshot-free (`store_snapshots=False`) FILE_SCOPED rebuild re-scans every callable symbol in the dirty file (`build_incremental()` carry-forward relies on `shadow_query_snapshots`).",
+          "primary_edit_dirty_files_count": 1,
+          "primary_edit_transitively_invalidated_count": 0,
+          "probed_edit_file": "deno/lib/ZodError.ts",
+          "single_file_dirty_rebuild_ms": 13681.886
+        },
+        "nofan_scans": 2,
+        "nofan_whole_only_build_ms": 1417.454,
+        "peak_rss_mb": 65.36,
+        "primary_cold_ms": 461.793,
+        "primary_coverage_check_ms": 141.562,
+        "primary_fingerprint_check_ms": 10.096,
+        "primary_reconstruct_ms": 197.352,
+        "primary_traversal_ms": 45.496,
+        "publish_ms": 94.626,
+        "unseen_cold_ms": 342.825,
+        "unseen_reconstruct_ms": 198.469
+      }
+    }
+  ],
+  "title": "Indexed Reconstruction Completeness, Unseen-Query Independence & Scalability Certification",
+  "unseen_queries_explicitly_precomputed": 11,
+  "unseen_queries_truly_unqueried": 0
+}

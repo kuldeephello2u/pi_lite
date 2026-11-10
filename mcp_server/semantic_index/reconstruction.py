@@ -581,19 +581,56 @@ class IndexedQueryReconstructionEngine:
                 return ReconstructionStatus.REJECTED_UNSUPPORTED.value, "ARGUMENT_FILTER_NOT_RECONSTRUCTABLE"
 
         level = cov.completeness_level
+        cert_ver = cov.metadata.get("coverage_certificate_version")
         if level == IndexCompletenessLevel.QUERY_SCOPED.value:
             exact_key = (q_spec.files, q_spec.symbols, q_spec.argument_filter)
             if exact_key not in set(cov.covered_targets):
                 return ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value, "UNCOVERED_QUERY_TARGET_IN_QUERY_SCOPED_INDEX"
-        elif level == IndexCompletenessLevel.FILE_SCOPED.value:
+        elif level in (IndexCompletenessLevel.FILE_SCOPED.value, IndexCompletenessLevel.REPOSITORY_COMPLETE.value):
             cov_file_set = set(cov.covered_files)
             exact_key = (q_spec.files, q_spec.symbols, q_spec.argument_filter)
-            if not set(q_spec.files) <= cov_file_set and exact_key not in set(cov.covered_targets):
-                return ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value, "UNCOVERED_FILE_TARGET_IN_FILE_SCOPED_INDEX"
-        elif level == IndexCompletenessLevel.REPOSITORY_COMPLETE.value:
-            cov_file_set = set(cov.covered_files)
-            if not set(q_spec.files) <= cov_file_set:
-                return ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value, "TARGET_FILE_OUTSIDE_COVERED_SET"
+            if q_spec.files:
+                if not set(q_spec.files) <= cov_file_set and exact_key not in set(cov.covered_targets):
+                    reason = (
+                        "UNCOVERED_FILE_TARGET_IN_FILE_SCOPED_INDEX"
+                        if level == IndexCompletenessLevel.FILE_SCOPED.value
+                        else "TARGET_FILE_OUTSIDE_COVERED_SET"
+                    )
+                    return ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value, reason
+                if cert_ver:
+                    fanout_trunc = set(cov.metadata.get("fanout_truncated_files") or ())
+                    analyzed_map = cov.metadata.get("analyzed_symbols_by_file") or {}
+                    zero_ref_map = cov.metadata.get("zero_external_ref_symbols_by_file") or {}
+                    whole_queried = set(cov.metadata.get("whole_file_queried_files") or ())
+                    for tf in q_spec.files:
+                        if tf in fanout_trunc and exact_key not in set(cov.covered_targets):
+                            return (
+                                ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value,
+                                f"FILE_FANOUT_TRUNCATED_UNCOVERED:{tf}",
+                            )
+                        if q_spec.symbols:
+                            allowed_syms = set(analyzed_map.get(tf, ())) | set(zero_ref_map.get(tf, ()))
+                            allowed_bare = {s.split("::")[-1].split(".")[-1] for s in allowed_syms}
+                            for sym in q_spec.symbols:
+                                bare = sym.split("::")[-1].split(".")[-1]
+                                if sym not in allowed_syms and bare not in allowed_bare:
+                                    return (
+                                        ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value,
+                                        f"TARGET_SYMBOL_NOT_CERTIFIED_IN_FILE_COVERAGE:{tf}::{sym}",
+                                    )
+                        else:
+                            if tf not in whole_queried and not cov.metadata.get("external_callers_enumerated"):
+                                return (
+                                    ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value,
+                                    f"WHOLE_FILE_QUERY_NOT_CERTIFIED:{tf}",
+                                )
+            else:
+                # Symbol-only REPOSITORY_COMPLETE query
+                if cert_ver and not cov.metadata.get("external_callers_enumerated"):
+                    return (
+                        ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value,
+                        "REPOSITORY_COMPLETE_EXTERNAL_CALLERS_NOT_ENUMERATED",
+                    )
         else:
             return ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value, f"UNRECOGNIZED_COMPLETENESS:{level}"
 
