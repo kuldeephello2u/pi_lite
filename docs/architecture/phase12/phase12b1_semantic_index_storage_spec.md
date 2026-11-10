@@ -77,3 +77,34 @@ stateDiagram-v2
 2. **Adapter Extraction Wiring Not Connected**: Language adapters still execute directly via cold parsing in `CodeImpactProvider`; shadow parity testing across all 11 languages is scoped to **Phase 12B.3**.
 3. **Storage Reclamation**: `DELETE FROM generations` frees logical rows within WAL space up to `max_db_bytes`; `PRAGMA incremental_vacuum` scheduling during idle windows will accompany Phase 12B.2/12B.3 compaction.
 
+
+---
+
+## 7. SQLite WAL + `fcntl.flock` Interaction & Concurrency Contract
+
+1. **Snapshot Isolation (SQLite WAL `BEGIN DEFERRED`)**:
+   - Readers open `mode=ro` URI connections with `PRAGMA query_only = ON`, execute `BEGIN DEFERRED`, and run an immediate read (`SELECT` from `active_generation` / `generations`) inside that transaction to anchor a WAL read mark.
+   - Concurrent writers in `publish()` execute `BEGIN IMMEDIATE ... COMMIT`, appending new WAL frames. Existing readers continue observing the exact pre-publish WAL snapshot until closing.
+2. **Cross-Process Pin Protection (`fcntl.flock`)**:
+   - SQLite `mode=ro` cannot insert into DB lease tables, and `flock` is advisory per open file description (`os.open`). Each reader holds a shared `fcntl.flock(LOCK_SH)` on `.pi_lite/leases/<generation_id>.pin.lock` paired with an in-process refcount under `_PROCESS_PIN_LOCK`.
+   - `prune_generations()` runs under `_WriterLock` and tests non-blocking `flock(LOCK_EX | LOCK_NB)` + in-process refcount before deleting any `RETIRED`/`INVALID` generation.
+   - `initialize(quarantine_and_reset_on_corruption=True)` acquires `_WriterLock` and checks `has_any_active_pin()` before replacing a corrupt store, raising `GenerationPinnedError` if active pinned readers exist while still saving non-destructive diagnostic quarantine evidence.
+   - **Crash / `SIGKILL` Safety**: Because OS `flock` descriptors live in the kernel file table of the owning process, a hard-killed (`SIGKILL`) reader process has its descriptors closed automatically by the OS, so pins are NEVER permanently leaked.
+3. **Deadlock-Free Lock Hierarchy**:
+   - Writer path: `_WriterLock._tlock` → `_WriterLock.flock(LOCK_EX)` → SQLite `BEGIN IMMEDIATE` → brief non-blocking `is_generation_pinned()` / `has_any_active_pin()` (`LOCK_EX | LOCK_NB`, never blocks).
+   - Reader path: `GenerationPinLease.flock(LOCK_SH)` → `_PROCESS_PIN_LOCK` → SQLite `BEGIN DEFERRED` (`mode=ro`). Readers NEVER acquire `_WriterLock` or wait on writers.
+
+---
+
+## 8. Transaction Durability Policy (`PRAGMA synchronous`)
+
+`SemanticIndexStore(..., synchronous_mode="NORMAL" | "FULL" | "EXTRA")` explicitly configures SQLite WAL sync behavior:
+
+| Guarantee Dimension | `PRAGMA synchronous = NORMAL` (Default) | `PRAGMA synchronous = FULL` (Optional) |
+|---|---|---|
+| **Atomic Visibility Across Readers** | **Guaranteed**: `BEGIN IMMEDIATE ... COMMIT` makes generation + pointer swap visible atomically. | **Guaranteed**. |
+| **Single-Process Crash (`SIGKILL` / `abort`)** | **Guaranteed**: Kernel page cache survives process death; uncommitted transactions roll back automatically, incomplete `BUILDING` rows recover to `INVALID`. | **Guaranteed**. |
+| **Power-Failure Durability of Recent Commits** | **NOT guaranteed** on `NORMAL`: SQLite skips `fsync()` on individual `-wal` commits (syncing on checkpoints), so sudden power loss may roll back recently committed WAL frames. | **Best-effort hardware-dependent**: SQLite issues `fsync()` per WAL commit, subject to storage controller write-cache semantics. |
+| **Recommended Role** | Derived/disposable local semantic cache rebuildable from source snapshots. | Workspaces requiring power-loss survival of committed index rows without rebuild. |
+
+*Note:* Pi Lite treats the semantic index strictly as a reconstructible derived cache and never claims power-loss durability under `synchronous = NORMAL`.

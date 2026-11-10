@@ -135,11 +135,15 @@ CREATE INDEX IF NOT EXISTS idx_deps_target
 """
 
 
+VALID_SYNCHRONOUS_MODES: tuple[str, ...] = ("NORMAL", "FULL", "EXTRA")
+
+
 def apply_sqlite_pragmas(
     conn: sqlite3.Connection,
     *,
     read_only: bool = False,
     busy_timeout_ms: int = 5000,
+    synchronous_mode: str = "NORMAL",
 ) -> None:
     """Apply consistent SQLite PRAGMAs for concurrency, integrity, and WAL behavior."""
     conn.execute("PRAGMA foreign_keys = ON;")
@@ -147,8 +151,11 @@ def apply_sqlite_pragmas(
     if read_only:
         conn.execute("PRAGMA query_only = ON;")
     else:
+        sync_u = synchronous_mode.upper()
+        if sync_u not in VALID_SYNCHRONOUS_MODES:
+            raise ValueError(f"Unsupported synchronous_mode={synchronous_mode!r}; expected one of {VALID_SYNCHRONOUS_MODES}")
         conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA synchronous = NORMAL;")
+        conn.execute(f"PRAGMA synchronous = {sync_u};")
 
 
 def create_schema(conn: sqlite3.Connection) -> None:

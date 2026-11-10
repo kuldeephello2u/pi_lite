@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import logging
+import os
 from pathlib import Path
 import subprocess
 from typing import Any, Mapping, Optional, Sequence
@@ -90,12 +91,13 @@ class ConfigFingerprint:
 
 @dataclass(frozen=True)
 class SourceSnapshot:
-    """Canonical representation of committed tree + working-tree diff + overlays + generated outputs."""
+    """Canonical representation of committed tree + staging index + working-tree diff + overlays + generated outputs."""
 
     workspace_root: str
     source_mode: str  # "git_tree" | "filesystem_walk" | "unknown"
     git_tree_hash: Optional[str] = None
-    working_tree_entries: tuple[tuple[str, str, str], ...] = ()  # (rel_path, status, content_sha256)
+    git_index_hash: Optional[str] = None
+    working_tree_entries: tuple[tuple[str, str, str], ...] = ()  # (rel_path_or_rename, status, content_sha256)
     editor_overlay_entries: tuple[tuple[str, str], ...] = ()  # (rel_path, buffer_sha256)
     generated_file_entries: tuple[tuple[str, str], ...] = ()  # (rel_path, content_sha256)
     is_ephemeral: bool = False
@@ -112,6 +114,7 @@ class SourceSnapshot:
             "workspace_root": self.workspace_root,
             "source_mode": self.source_mode,
             "git_tree_hash": self.git_tree_hash or "",
+            "git_index_hash": self.git_index_hash or "",
             "working_tree_entries": [list(x) for x in sorted(self.working_tree_entries)],
             "editor_overlay_entries": [list(x) for x in sorted(self.editor_overlay_entries)],
             "generated_file_entries": [list(x) for x in sorted(self.generated_file_entries)],
@@ -247,6 +250,21 @@ def capture_source_snapshot(
         else:
             git_tree_hash = tree_out.decode("utf-8", errors="replace").strip()
 
+        ok_idx, idx_out, err_idx = _run_git(root, ("ls-files", "--stage", "-z"), timeout_sec=git_timeout_sec)
+        if not ok_idx:
+            return SourceSnapshot(
+                workspace_root=str(root),
+                source_mode="unknown",
+                is_valid=False,
+                invalid_reason=f"GIT_INDEX_UNAVAILABLE:{err_idx}",
+            )
+        staged_lines = sorted(
+            part.decode("utf-8", errors="replace")
+            for part in idx_out.split(b"\x00")
+            if part and not part.decode("utf-8", errors="replace").split("\t", 1)[-1].startswith(".pi_lite/")
+        )
+        git_index_hash = _sha256_bytes("\n".join(staged_lines).encode("utf-8"))
+
         ok_st, st_out, err_st = _run_git(root, ("status", "--porcelain", "-z", "-u"), timeout_sec=git_timeout_sec)
         if not ok_st:
             return SourceSnapshot(
@@ -264,26 +282,40 @@ def capture_source_snapshot(
             if len(entry) >= 4:
                 code = entry[:2]
                 rel_p = entry[3:]
+                orig_p: Optional[str] = None
+                if ("R" in code or "C" in code) and (idx + 1) < len(raw_parts):
+                    orig_p = raw_parts[idx + 1].decode("utf-8", errors="replace")
+                key_path = f"{orig_p}->{rel_p}" if orig_p else rel_p
+
                 # Skip internal index/quarantine directory
                 if rel_p.startswith(".pi_lite/") or rel_p == ".pi_lite":
                     idx += 2 if ("R" in code or "C" in code) else 1
                     continue
-                if "D" in code:
-                    wt_entries.append((rel_p, code.strip() or "D", "DELETED"))
-                else:
-                    abs_f = root / rel_p
-                    if abs_f.is_file():
-                        try:
-                            wt_entries.append((rel_p, code.strip() or "M", _sha256_file(abs_f)))
-                        except OSError as e:
-                            return SourceSnapshot(
-                                workspace_root=str(root),
-                                source_mode="unknown",
-                                is_valid=False,
-                                invalid_reason=f"WORKTREE_FILE_UNREADABLE:{rel_p}:{e}",
-                            )
-                    elif abs_f.is_dir():
-                        wt_entries.append((rel_p, code.strip() or "DIR", "DIRECTORY"))
+                abs_f = root / rel_p
+                if abs_f.is_symlink():
+                    try:
+                        wt_entries.append((key_path, code.strip() or "L", f"SYMLINK:{os.readlink(abs_f)}"))
+                    except OSError as e:
+                        return SourceSnapshot(
+                            workspace_root=str(root),
+                            source_mode="unknown",
+                            is_valid=False,
+                            invalid_reason=f"WORKTREE_SYMLINK_UNREADABLE:{rel_p}:{e}",
+                        )
+                elif code[1] == "D" or not abs_f.exists():
+                    wt_entries.append((key_path, code.strip() or "D", "DELETED"))
+                elif abs_f.is_file():
+                    try:
+                        wt_entries.append((key_path, code.strip() or "M", _sha256_file(abs_f)))
+                    except OSError as e:
+                        return SourceSnapshot(
+                            workspace_root=str(root),
+                            source_mode="unknown",
+                            is_valid=False,
+                            invalid_reason=f"WORKTREE_FILE_UNREADABLE:{rel_p}:{e}",
+                        )
+                elif abs_f.is_dir():
+                    wt_entries.append((key_path, code.strip() or "DIR", "DIRECTORY"))
                 if "R" in code or "C" in code:
                     idx += 1  # consume rename source path
             idx += 1
@@ -293,6 +325,7 @@ def capture_source_snapshot(
             workspace_root=str(root),
             source_mode="git_tree",
             git_tree_hash=git_tree_hash,
+            git_index_hash=git_index_hash,
             working_tree_entries=tuple(sorted(wt_entries)),
             editor_overlay_entries=tuple(sorted(overlay_entries)),
             generated_file_entries=tuple(sorted(generated_entries)),

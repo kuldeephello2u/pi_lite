@@ -197,6 +197,22 @@ def is_generation_pinned(leases_dir: Path, generation_id: str) -> bool:
             pass
 
 
+def has_any_active_pin(leases_dir: Path) -> bool:
+    """Return True if any generation in `leases_dir` currently holds an active reader pin."""
+    l_dir = Path(leases_dir).resolve()
+    with _PROCESS_PIN_LOCK:
+        for (ldir_key, _gid), cnt in _PROCESS_PIN_COUNTS.items():
+            if ldir_key == str(l_dir) and cnt > 0:
+                return True
+    if not l_dir.is_dir():
+        return False
+    for p in l_dir.glob("*.pin.lock"):
+        gid = p.name[:-len(".pin.lock")]
+        if is_generation_pinned(l_dir, gid):
+            return True
+    return False
+
+
 # ---------------------------------------------------------------------------
 # Writer Serialization Lock
 # ---------------------------------------------------------------------------
@@ -396,7 +412,12 @@ class GenerationBuildSession:
                 isolation_level=None,
                 check_same_thread=False,
             )
-            apply_sqlite_pragmas(conn, read_only=False, busy_timeout_ms=self._store.busy_timeout_ms)
+            apply_sqlite_pragmas(
+                conn,
+                read_only=False,
+                busy_timeout_ms=self._store.busy_timeout_ms,
+                synchronous_mode=self._store.synchronous_mode,
+            )
             self._conn = conn
 
             conn.execute("BEGIN IMMEDIATE;")
@@ -1019,6 +1040,7 @@ class SemanticIndexStore:
         max_db_bytes: int = DEFAULT_MAX_DB_BYTES,
         max_quarantine_snapshots: int = 2,
         busy_timeout_ms: int = 5000,
+        synchronous_mode: str = "NORMAL",
     ) -> None:
         self.db_path = Path(db_path).resolve()
         self.store_dir = self.db_path.parent
@@ -1030,6 +1052,7 @@ class SemanticIndexStore:
         self.max_db_bytes = max(4096, int(max_db_bytes))
         self.max_quarantine_snapshots = max(1, int(max_quarantine_snapshots))
         self.busy_timeout_ms = max(200, int(busy_timeout_ms))
+        self.synchronous_mode = synchronous_mode.upper()
 
     def initialize(self, *, quarantine_and_reset_on_corruption: bool = False) -> RecoveryReport:
         """Initialize isolated SQLite DB or recover incomplete `BUILDING` rows on startup.
@@ -1038,8 +1061,10 @@ class SemanticIndexStore:
         - Preserves non-destructive diagnostic quarantine artifact.
         - If `quarantine_and_reset_on_corruption=False` (default): fails closed raising
           `SchemaMismatchError` / `IndexCorruptionError`.
-        - If `quarantine_and_reset_on_corruption=True`: moves the corrupt DB ONLY AFTER verified
-          quarantine snapshot creation, initializes a fresh store, and signals cold fallback.
+        - If `quarantine_and_reset_on_corruption=True`: acquires writer lock, refuses destructive
+          replacement while readers hold active pin leases (`GenerationPinnedError`), moves the
+          corrupt DB ONLY AFTER verified quarantine snapshot creation, initializes a fresh store,
+          and signals cold fallback.
         """
         self.store_dir.mkdir(parents=True, exist_ok=True)
         self.leases_dir.mkdir(parents=True, exist_ok=True)
@@ -1056,14 +1081,27 @@ class SemanticIndexStore:
             except (SchemaMismatchError, IndexCorruptionError) as exc:
                 if not quarantine_and_reset_on_corruption:
                     raise
-                qrec = quarantine_database(
-                    self.db_path,
-                    reason=f"AUTO_RECOVERED:{type(exc).__name__}:{exc}",
-                    quarantine_dir=self.quarantine_dir,
-                    max_snapshots=self.max_quarantine_snapshots,
-                    move_corrupt_source=True,
-                )
-                self._create_fresh_db()
+                with _WriterLock(self.writer_lock_path, timeout_sec=self.busy_timeout_ms / 1000.0):
+                    # Preserve non-destructive diagnostic evidence first
+                    if has_any_active_pin(self.leases_dir):
+                        quarantine_database(
+                            self.db_path,
+                            reason=f"PINNED_READERS_BLOCK_RESET:{type(exc).__name__}:{exc}",
+                            quarantine_dir=self.quarantine_dir,
+                            max_snapshots=self.max_quarantine_snapshots,
+                            move_corrupt_source=False,
+                        )
+                        raise GenerationPinnedError(
+                            f"Cannot replace database {self.db_path} while active pinned readers exist; diagnostic snapshot preserved"
+                        ) from exc
+                    qrec = quarantine_database(
+                        self.db_path,
+                        reason=f"AUTO_RECOVERED:{type(exc).__name__}:{exc}",
+                        quarantine_dir=self.quarantine_dir,
+                        max_snapshots=self.max_quarantine_snapshots,
+                        move_corrupt_source=True,
+                    )
+                    self._create_fresh_db()
                 return RecoveryReport(
                     healthy=True,
                     fallback_to_cold=True,
@@ -1079,7 +1117,12 @@ class SemanticIndexStore:
                     isolation_level=None,
                 )
                 try:
-                    apply_sqlite_pragmas(conn, read_only=False, busy_timeout_ms=self.busy_timeout_ms)
+                    apply_sqlite_pragmas(
+                        conn,
+                        read_only=False,
+                        busy_timeout_ms=self.busy_timeout_ms,
+                        synchronous_mode=self.synchronous_mode,
+                    )
                     recovered = recover_incomplete_building_generations(conn)
                 finally:
                     conn.close()
@@ -1101,7 +1144,12 @@ class SemanticIndexStore:
             isolation_level=None,
         )
         try:
-            apply_sqlite_pragmas(conn, read_only=False, busy_timeout_ms=self.busy_timeout_ms)
+            apply_sqlite_pragmas(
+                conn,
+                read_only=False,
+                busy_timeout_ms=self.busy_timeout_ms,
+                synchronous_mode=self.synchronous_mode,
+            )
             create_schema(conn)
         finally:
             conn.close()
@@ -1122,7 +1170,12 @@ class SemanticIndexStore:
             # Attempt pruning unpinned non-active generations first
             conn = sqlite3.connect(str(self.db_path), isolation_level=None)
             try:
-                apply_sqlite_pragmas(conn, read_only=False, busy_timeout_ms=self.busy_timeout_ms)
+                apply_sqlite_pragmas(
+                conn,
+                read_only=False,
+                busy_timeout_ms=self.busy_timeout_ms,
+                synchronous_mode=self.synchronous_mode,
+            )
                 ws_rows = conn.execute("SELECT DISTINCT workspace_id FROM generations").fetchall()
             finally:
                 conn.close()
@@ -1352,7 +1405,12 @@ class SemanticIndexStore:
         deleted: list[str] = []
         skipped_pinned: list[str] = []
         try:
-            apply_sqlite_pragmas(conn, read_only=False, busy_timeout_ms=self.busy_timeout_ms)
+            apply_sqlite_pragmas(
+                conn,
+                read_only=False,
+                busy_timeout_ms=self.busy_timeout_ms,
+                synchronous_mode=self.synchronous_mode,
+            )
             conn.execute("BEGIN IMMEDIATE;")
 
             active_row = conn.execute(

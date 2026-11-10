@@ -51,6 +51,7 @@ from .store import (
     SemanticIndexPrototypeReader,
     SemanticIndexStore,
     assert_legal_transition,
+    has_any_active_pin,
     is_generation_pinned,
 )
 
@@ -92,6 +93,7 @@ __all__ = [
     "capture_config_fingerprint",
     "capture_source_snapshot",
     "compute_generation_id",
+    "has_any_active_pin",
     "is_generation_pinned",
     "quarantine_database",
     "recover_incomplete_building_generations",
