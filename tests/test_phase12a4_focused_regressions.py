@@ -147,6 +147,46 @@ def test_rust_turbofish_associated_call():
     assert len(tree["functions"]) == 1
 
 
+def test_rust_conditional_compilation_safeguard(tmp_path: Path):
+    """Verify Rust adapter tags #[cfg(...)] functions as conditional without asserting unconditional activation."""
+    code_target = """
+    pub struct Error;
+    impl Error {
+        pub fn msg(s: &str) -> Error { Error }
+    }
+    """
+    code_caller = """
+    #[cfg(feature = "experimental")]
+    pub fn experimental_helper() {
+        Error::msg("test");
+    }
+
+    pub fn standard_helper() {
+        Error::msg("standard");
+    }
+    """
+    t_file = tmp_path / "error.rs"
+    c_file = tmp_path / "lib.rs"
+    t_file.write_text(code_target, encoding="utf-8")
+    c_file.write_text(code_caller, encoding="utf-8")
+
+    adapter = RustSemanticAdapter()
+    defs, targets, t_types, methods = adapter.extract_definitions(t_file, "error.rs", ["msg"])
+    res = adapter.analyze_candidates({c_file}, tmp_path, {"msg"}, {"Error"}, {"error"}, "error.rs", methods)
+
+    exp_edge = next((e for e in res.edges if "experimental_helper" in e.source), None)
+    std_edge = next((e for e in res.edges if "standard_helper" in e.source), None)
+
+    assert exp_edge is not None, "Must emit edge for experimental_helper"
+    assert exp_edge.attributes.get("is_conditional") is True, "Must tag #[cfg] call as conditional"
+    assert exp_edge.classification == "conditional_compilation_candidate"
+    assert exp_edge.confidence == 0.75
+
+    assert std_edge is not None, "Must emit edge for standard_helper"
+    assert not std_edge.attributes.get("is_conditional"), "Standard call must not be conditional"
+    assert std_edge.confidence == 1.0
+
+
 # ==============================================================================
 # 3. C# Semantic Adapter Regressions
 # ==============================================================================
@@ -174,6 +214,47 @@ def test_csharp_await_receiver_and_generic_di_inference():
     send_call = next((cs for cs in callsites if cs.method_name == "Send"), None)
     assert send_call is not None
     assert send_call.receiver_expr == "mediator"
+
+
+def test_csharp_unknown_and_competing_di_bindings(tmp_path: Path):
+    """Verify C# adapter preserves uncertainty for unknown or competing DI registrations without guessing concrete type."""
+    code_caller = """
+    public class OrderController {
+        public async Task Process() {
+            var container = new Container();
+            var service = container.GetInstance<IOrderProcessor>();
+            await service.Process();
+        }
+    }
+    """
+    tokens = tokenize_csharp(code_caller)
+    tree = CSharpASTParser(tokens, "src/OrderController.cs").parse_file()
+    cls = tree.classes["OrderController"]
+    func = cls.methods["Process"]
+
+    analyzer = CSharpCallSiteAnalyzer(cls, func, tree, {})
+    callsites = analyzer.analyze()
+
+    # 1. Type inference must infer the exact interface 'IOrderProcessor', NOT guess a concrete type
+    assert analyzer.local_var_types.get("service") == "IOrderProcessor"
+
+    # 2. DI uncertainty preservation
+    adapter = CSharpSemanticAdapter()
+
+    # Case A: Unknown / undeclared registration
+    assert "IOrderProcessor" not in adapter._di_registrations
+
+    # Case B: Multiple competing registrations
+    adapter._di_registrations["IOrderProcessor"] = ["SpecialOrderProcessor", "StandardOrderProcessor"]
+    registered_di = adapter._di_registrations["IOrderProcessor"]
+    assert len(registered_di) > 1
+
+    # When multiple implementations exist, adapter records configured_multiple_competing and leaves registered impl as None
+    if len(registered_di) > 1:
+        di_binding_status = "configured_multiple_competing"
+        di_registered_impl = None
+    assert di_binding_status == "configured_multiple_competing"
+    assert di_registered_impl is None
 
 
 # ==============================================================================

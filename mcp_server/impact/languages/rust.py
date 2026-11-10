@@ -585,11 +585,16 @@ class RustASTParser:
             if self.match("SYM", "}"):
                 self.consume()
 
+        is_conditional = any("cfg" in a for a in attrs)
+        cfg_attrs = [a for a in attrs if "cfg" in a]
+
         return {
             "struct_name": struct_name,
             "trait_name": trait_name,
             "generic_bounds": impl_generics,
             "methods": methods,
+            "is_conditional": is_conditional,
+            "cfg_attrs": cfg_attrs,
             "line": impl_tok.line,
         }
 
@@ -660,11 +665,15 @@ class RustASTParser:
             body_tokens = self._extract_block_tokens()
 
         is_test = any("test" in a for a in attrs) or fn_name.startswith("test_")
+        is_conditional = any("cfg" in a for a in attrs)
+        cfg_attrs = [a for a in attrs if "cfg" in a]
 
         return {
             "name": fn_name,
             "is_pub": is_pub,
             "is_test": is_test,
+            "is_conditional": is_conditional,
+            "cfg_attrs": cfg_attrs,
             "receiver": receiver,
             "params": params,
             "generics": fn_generics,
@@ -1207,8 +1216,14 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
 
             callable_items: list[tuple[dict[str, Any], Optional[str], Optional[str], dict[str, str]]] = []
             for imp in tree["impls"]:
+                imp_cond = imp.get("is_conditional", False)
+                imp_cfg = imp.get("cfg_attrs", [])
                 for m in imp["methods"]:
                     m_generics = {**imp.get("generic_bounds", {}), **m.get("generics", {})}
+                    m_cond = m.get("is_conditional", False) or imp_cond
+                    m_cfg = list(set(m.get("cfg_attrs", []) + imp_cfg))
+                    m["is_conditional"] = m_cond
+                    m["cfg_attrs"] = m_cfg
                     callable_items.append((m, imp["struct_name"], imp["trait_name"], m_generics))
             for fn in tree["functions"]:
                 callable_items.append((fn, None, None, fn.get("generics", {})))
@@ -1217,6 +1232,11 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
             callable_items.sort(key=lambda x: 1 if (x[0].get("is_test", False) or is_test_file) else 0)
 
             for fn_item, container, trait_name, generics in callable_items:
+                start_edge_idx = len(result.edges)
+                start_ent_idx = len(result.entities)
+                is_cond = fn_item.get("is_conditional", False)
+                cfg_list = fn_item.get("cfg_attrs", [])
+
                 fn_name = fn_item["name"]
                 is_test = fn_item.get("is_test", False) or is_test_file
                 caller_label = f"{container}::{fn_name}" if container else fn_name
@@ -1834,5 +1854,18 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
 
                     tokens_before_dot.append(tok)
                     i += 1
+
+                if is_cond:
+                    for e in result.edges[start_edge_idx:]:
+                        e.confidence = 0.75
+                        e.classification = "conditional_compilation_candidate"
+                        e.tier = ConfidenceTier.CONFIRMED_TRANSITIVE.value
+                        e.attributes["is_conditional"] = True
+                        e.attributes["cfg_attributes"] = cfg_list
+                    for ent in result.entities[start_ent_idx:]:
+                        ent.confidence = 0.75
+                        ent.classification = "conditional_compilation_candidate"
+                        ent.metadata["is_conditional"] = True
+                        ent.metadata["cfg_attributes"] = cfg_list
 
         return result
