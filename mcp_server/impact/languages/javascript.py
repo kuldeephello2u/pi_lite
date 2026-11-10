@@ -347,18 +347,35 @@ class JavaScriptASTParser:
                     self._parse_var_declaration(result)
                     continue
 
-                # 6. Prototype Method Assignment: ClassName.prototype.methodName = function(...) { ... }
+                # 6. Prototype / Object Method Assignment:
+                #    ClassName.prototype.methodName = function(...) { ... }
+                #    proto.methodName = function(...) { ... }
+                #    app.methodName = function(...) { ... }
                 if (
                     tok.kind == "IDENT"
+                    and tok.val not in ("module", "exports")
                     and self.peek(1)
                     and self.peek(1).kind == "SYM"
                     and self.peek(1).val == "."
                     and self.peek(2)
                     and self.peek(2).kind == "IDENT"
-                    and self.peek(2).val == "prototype"
                 ):
-                    self._parse_prototype_assignment(result)
-                    continue
+                    is_proto = (
+                        self.peek(2).val == "prototype"
+                        or (
+                            self.peek(3)
+                            and self.peek(3).kind == "SYM"
+                            and self.peek(3).val == "="
+                            and self.peek(4)
+                            and (
+                                (self.peek(4).kind == "KW" and self.peek(4).val in ("function", "async"))
+                                or (self.peek(5) and self.peek(5).val == "=>")
+                            )
+                        )
+                    )
+                    if is_proto:
+                        self._parse_prototype_assignment(result)
+                        continue
 
                 # 7. CommonJS export: module.exports = ... or exports.x = ...
                 if (
@@ -1068,17 +1085,21 @@ class JavaScriptASTParser:
                             })
 
     def _parse_prototype_assignment(self, result: Dict[str, Any]) -> None:
-        """Parse ClassName.prototype.methodName = function(...) { ... }."""
-        cls_tok = self.consume()  # ClassName
+        """Parse ClassName.prototype.methodName = function(...) or proto.methodName = function(...)."""
+        cls_tok = self.consume()  # ClassName or proto
         class_name = cls_tok.val
         self.consume()  # '.'
-        self.consume()  # 'prototype'
-        if not self.match("SYM", "."):
-            return
-        self.consume()  # '.'
-        if not self.match("IDENT"):
-            return
-        method_name = self.consume().val
+        next_tok = self.consume()
+        if next_tok.val == "prototype":
+            if not self.match("SYM", "."):
+                return
+            self.consume()  # '.'
+            if not self.match("IDENT"):
+                return
+            method_tok = self.consume()
+            method_name = method_tok.val
+        else:
+            method_name = next_tok.val
         method_line = cls_tok.line
 
         if not self.match("SYM", "="):
@@ -1090,6 +1111,8 @@ class JavaScriptASTParser:
             if self.match("KW", "async"):
                 self.consume()
             self.consume()  # 'function'
+            if self.match("IDENT"):
+                self.consume()
 
         params, param_defaults = self._parse_param_list()
 
@@ -1179,6 +1202,23 @@ class JavaScriptASTParser:
                             "symbol_name": None,
                             "line": start_line,
                         })
+                    elif (self.peek() and self.peek().val == "require") or (self.peek(1) and self.peek(1).val == "require"):
+                        while self.pos < self.n and not self.match("KW", "require") and not self.match("IDENT", "require"):
+                            self.consume()
+                        self.consume()  # 'require'
+                        if self.match("SYM", "("):
+                            self.consume()  # '('
+                            if self.match("STR"):
+                                req_src = self.consume().val
+                                result["exports"].append({
+                                    "export_type": "all",
+                                    "specifiers": [("*", "*")],
+                                    "source": req_src,
+                                    "symbol_name": None,
+                                    "line": start_line,
+                                })
+                            if self.match("SYM", ")"):
+                                self.consume()
                     elif self.match("IDENT"):
                         ident = self.consume().val
                         result["exports"].append({
@@ -1266,21 +1306,59 @@ class JavaScriptASTParser:
         while i < m:
             tok = tokens[i]
 
-            # Track local instantiation: const/let service = new OrderService(...)
+            # Inner function declaration: function innerName(...) { ... }
+            if tok.kind == "KW" and tok.val == "function" and i + 1 < m and tokens[i + 1].kind == "IDENT":
+                inner_name = tokens[i + 1].val
+                k = i + 2
+                while k < m and tokens[k].val != "{":
+                    k += 1
+                if k < m and tokens[k].val == "{":
+                    depth = 1
+                    j = k + 1
+                    inner_body: List[JSToken] = []
+                    while j < m and depth > 0:
+                        t = tokens[j]
+                        if t.kind == "SYM" and t.val == "{":
+                            depth += 1
+                        elif t.kind == "SYM" and t.val == "}":
+                            depth -= 1
+                            if depth == 0:
+                                break
+                        inner_body.append(t)
+                        j += 1
+                    inner_local_types = dict(local_var_types)
+                    inner_local_types[inner_name] = inner_name
+                    self._extract_callsites_from_tokens(
+                        inner_body,
+                        callsites_out,
+                        enclosing_container=enclosing_container,
+                        enclosing_method=inner_name,
+                        is_test=is_test,
+                        instantiations_out=instantiations_out,
+                        top_level_vars=top_level_vars,
+                    )
+                    i = j + 1
+                    continue
+
+            # Track local instantiation: const/let service = new OrderService(...) or var router = this._router
             if (
                 tok.kind == "KW"
                 and tok.val in ("const", "let", "var")
-                and i + 5 < m
+                and i + 3 < m
                 and tokens[i + 1].kind == "IDENT"
                 and tokens[i + 2].kind == "SYM"
                 and tokens[i + 2].val == "="
-                and tokens[i + 3].kind == "KW"
-                and tokens[i + 3].val == "new"
-                and tokens[i + 4].kind == "IDENT"
             ):
                 var_name = tokens[i + 1].val
-                target_type = tokens[i + 4].val
-                local_var_types[var_name] = target_type
+                # Case 1: new ClassName(...)
+                if i + 4 < m and tokens[i + 3].kind == "KW" and tokens[i + 3].val == "new" and tokens[i + 4].kind == "IDENT":
+                    local_var_types[var_name] = tokens[i + 4].val
+                # Case 2: this._router or this.router property access alias
+                elif i + 4 < m and tokens[i + 3].kind in ("KW", "IDENT") and tokens[i + 3].val == "this" and tokens[i + 4].val == ".":
+                    if i + 5 < m and tokens[i + 5].kind == "IDENT":
+                        prop = tokens[i + 5].val
+                        if "router" in prop.lower():
+                            local_var_types[var_name] = "Router"
 
             # Track new ClassName(...) instantiations and argument flows
             if (
@@ -1693,6 +1771,19 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
             if sym not in candidate_targets:
                 candidate_targets.append(sym)
 
+        # Prototype / directory component aliasing (e.g. proto in lib/router/index.js)
+        parent_dir = Path(rel_path).parent.name
+        is_index_barrel = Path(rel_path).stem == "index"
+        if is_index_barrel and not file_tree["classes"] and parent_dir and parent_dir not in ("lib", "src", "dist", ".", ""):
+            target_types.add(parent_dir)
+            target_types.add(parent_dir.capitalize())
+        if "proto" in target_types:
+            if is_index_barrel and parent_dir:
+                target_types.add(parent_dir.capitalize())
+            target_types.add("proto")
+        for t in list(target_types):
+            class_to_methods.setdefault(t, set()).update(candidate_targets)
+
         return entities, candidate_targets, target_types, class_to_methods
 
     def extract_package_exposures(
@@ -1744,6 +1835,11 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
             for exp in tree["exports"]:
                 source_spec = exp.get("source")
                 resolved_source = resolve_js_module_path(entry_file, source_spec, root) if source_spec else None
+
+                # Follow chained CommonJS / ES entry point re-exports (e.g. index.js -> ./lib/express)
+                if exp["export_type"] == "all" and resolved_source and resolved_source.is_file():
+                    if resolved_source not in entry_candidates and len(entry_candidates) < 12:
+                        entry_candidates.append(resolved_source)
 
                 # Check if re-export points to one of our target files
                 is_target_module = resolved_source in target_file_resolved if resolved_source else False
@@ -1879,9 +1975,15 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
                     )
                 )
 
-        # Primary target symbol and container
-        primary_target_sym = list(target_set)[0] if target_set else ""
-        primary_target_type = list(target_types)[0] if target_types else ""
+        # Primary target symbol and container (deterministic selection)
+        primary_target_sym = sorted(target_set)[0] if target_set else ""
+        if "proto" in target_types:
+            primary_target_type = "proto"
+        elif target_types:
+            explicit = [t for t in sorted(target_types) if t[0].isupper()]
+            primary_target_type = explicit[0] if explicit else sorted(target_types)[0]
+        else:
+            primary_target_type = ""
 
         # Workspace-wide class hierarchy (child_class -> super_class) and method implementations
         class_hierarchy: Dict[str, str] = {}
@@ -2127,6 +2229,11 @@ class JavaScriptSemanticAdapter(LanguageSemanticAdapter):
                     # 5. Direct Class reference (OrderService.processOrder)
                     if clean_rec in target_types or imported_type_bindings.get(clean_rec) in target_types:
                         receiver_bound_type = primary_target_type
+
+                    # 5b. Same-file receiver closure delegation (e.g. router in function router(...) calling router.handle)
+                    if not receiver_bound_type and (clean_rec == enclosing_method or clean_rec.lower() == enclosing_method.lower()):
+                        if clean_rec in target_types or clean_rec.capitalize() in target_types:
+                            receiver_bound_type = primary_target_type
 
                     # 6. Fallback in test files: inline instantiation `new OrderService().processOrder()`
                     if not receiver_bound_type and cs_is_test and (

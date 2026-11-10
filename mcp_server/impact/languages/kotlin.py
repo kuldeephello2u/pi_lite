@@ -460,7 +460,11 @@ class KotlinASTParser:
                         if itok.val == "*":
                             is_wildcard = True
                         imp_parts.append(itok.val)
-                    if self._peek() and self._peek().val in ("import", "class", "interface", "object", "fun", "val", "var", "open", "sealed", "data"):
+                    if self._peek() and (
+                        self._peek().val in ("import", "class", "interface", "object", "fun", "val", "var", "open", "sealed", "data", "internal", "private", "public", "protected", "abstract", "override", "suspend")
+                        or self._peek().line != t.line
+                        or self._peek().val.startswith("@")
+                    ):
                         break
 
                 imp_uri = "".join(imp_parts).strip()
@@ -1735,5 +1739,96 @@ class KotlinSemanticAdapter(LanguageSemanticAdapter):
                                     metadata={"target_symbol": cs.method_name, "receiver": cs.receiver_expr, "line": cs.line},
                                 )
                             )
+
+            # Analyze top-level property initializers (e.g. internal val BASE64 = "...".encodeUtf8().data)
+            for prop_name, prop_obj in tree.top_level_properties.items():
+                if not prop_obj.initial_expr or not any(sym in prop_obj.initial_expr for sym in target_set):
+                    continue
+
+                init_tokens = tokenize_kotlin(prop_obj.initial_expr)
+                dummy_fn = KotlinFunction(name=prop_name, body_tokens=init_tokens, line=prop_obj.line)
+                analyzer = KotlinCallSiteAnalyzer(None, dummy_fn, tree, self._all_classes)
+                callsites = analyzer.analyze()
+
+                for cs in callsites:
+                    if cs.method_name not in target_set:
+                        continue
+
+                    receiver_type = analyzer.local_var_types.get(cs.receiver_expr, "")
+                    if not receiver_type:
+                        if (cs.receiver_expr.startswith('"') and cs.receiver_expr.endswith('"')) or cs.receiver_expr.startswith('"""'):
+                            receiver_type = "String"
+                        elif cs.receiver_expr.endswith("()"):
+                            receiver_type = cs.receiver_expr.rstrip("()")
+                        elif "." in cs.receiver_expr:
+                            base_part = cs.receiver_expr.split(".")[0]
+                            receiver_type = analyzer.local_var_types.get(base_part, "")
+
+                    rec_clean = receiver_type.strip("?").strip()
+                    resolved_container, resolution_type = self.resolve_method(rec_clean, cs.method_name, cs.arg_count)
+
+                    is_imported_target = any(
+                        (imp.alias == cs.method_name if imp.alias else imp.uri.split(".")[-1] == cs.method_name)
+                        or (imp.is_wildcard and primary_target_type in imp.uri)
+                        for imp in tree.imports
+                    )
+
+                    is_concrete_target = False
+                    container_to_use = primary_target_type
+                    if resolved_container:
+                        if resolved_container == primary_target_type or resolved_container in target_types:
+                            is_concrete_target = True
+                            container_to_use = resolved_container
+                    elif rec_clean == primary_target_type or (receiver_type and receiver_type in target_types) or is_imported_target:
+                        is_concrete_target = True
+
+                    if is_concrete_target:
+                        target_endpoint = f"symbol:{container_to_use}::{cs.method_name}@{target_rel_file}" if target_rel_file else f"symbol:{container_to_use}::{cs.method_name}"
+                        caller_label = prop_name
+                        caller_id = f"symbol:{prop_name}@{cf_rel}"
+                        callsite_key = (caller_id, prop_obj.line, cs.receiver_expr, cs.method_name)
+                        if callsite_key in seen_callsites:
+                            continue
+                        seen_callsites.add(callsite_key)
+
+                        caller_sym_str = f"{cf_rel}::{caller_label}"
+                        if caller_sym_str not in result.direct_callers:
+                            result.direct_callers.append(caller_sym_str)
+
+                        edge = UnifiedImpactEdge.create_direct_call(
+                            source=caller_id,
+                            target=target_endpoint,
+                            confidence=1.0,
+                            evidence=f"Top-level property initialization calls {container_to_use}::{cs.method_name}",
+                            line_number=prop_obj.line,
+                            binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                            attributes={
+                                "container_class": container_to_use,
+                                "receiver": cs.receiver_expr,
+                                "declaration_container": container_to_use,
+                                "line_number": prop_obj.line,
+                                "is_test": False,
+                                "is_property_initializer": True,
+                            },
+                        )
+                        result.edges.append(edge)
+                        result.entities.append(
+                            ImpactedEntity(
+                                id=caller_id,
+                                entity_type="symbol",
+                                name=caller_label,
+                                path=cf_rel,
+                                confidence=1.0,
+                                tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                severity=ImpactSeverity.HIGH.value,
+                                reason=f"Top-level property initialization of {prop_name} calls {container_to_use}::{cs.method_name}",
+                                evidence=f"Callsite at line {prop_obj.line}",
+                                classification="direct_caller",
+                                direct_or_transitive="direct",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                metadata={"target_symbol": cs.method_name, "property": prop_name, "line": prop_obj.line},
+                            )
+                        )
 
         return result

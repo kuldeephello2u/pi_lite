@@ -1230,6 +1230,13 @@ class CodeImpactProvider(ImpactProvider):
                         class_to_methods.update(methods_map)
 
                 target_stems = {p.stem for p in processed_target_files if p.stem}
+                for p in processed_target_files:
+                    if p.stem == "index" and p.parent.name:
+                        target_stems.add(p.parent.name)
+                        target_stems.add(p.parent.name.capitalize())
+                        if not target_types or "proto" in target_types:
+                            target_types.add(p.parent.name)
+                            target_types.add(p.parent.name.capitalize())
 
                 # Stage 0b: Public package / barrel exposure (index.js / main.js / package.json)
                 pkg_entities, pkg_edges = js_adapter.extract_package_exposures(
@@ -1244,8 +1251,9 @@ class CodeImpactProvider(ImpactProvider):
                 )
 
                 # Stage 4: Semantic AST Analysis
+                scan_files = set(candidate_files_to_scan) | processed_target_files
                 adapter_res = js_adapter.analyze_candidates(
-                    candidate_files_to_scan,
+                    scan_files,
                     root,
                     set(candidate_targets),
                     target_types,
@@ -1481,8 +1489,9 @@ class CodeImpactProvider(ImpactProvider):
                 )
 
                 # Stage 4: Semantic AST Analysis
+                scan_files = set(candidate_files_to_scan) | processed_target_files
                 adapter_res = php_adapter.analyze_candidates(
-                    candidate_files_to_scan,
+                    scan_files,
                     root,
                     set(candidate_targets),
                     target_types,
@@ -1639,8 +1648,9 @@ class CodeImpactProvider(ImpactProvider):
                 )
 
                 # Stage 4: Semantic AST Analysis
+                scan_files = set(candidate_files_to_scan) | processed_target_files
                 adapter_res = kt_adapter.analyze_candidates(
-                    candidate_files_to_scan,
+                    scan_files,
                     root,
                     set(candidate_targets),
                     target_types,

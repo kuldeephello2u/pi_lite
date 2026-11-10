@@ -1007,6 +1007,11 @@ class PhpCallSiteAnalyzer:
         self.local_var_types: Dict[str, str] = {}
         self.callsites: List[PhpCallSite] = []
 
+        # Seed $this with enclosing class name and FQCN
+        self.local_var_types["$this"] = cls.name
+        if cls.fqcn:
+            self.local_var_types["$this_fqcn"] = cls.fqcn
+
         # Seed local variable types from parameters
         for p in method.params:
             if p.type_str:
@@ -1056,7 +1061,14 @@ class PhpCallSiteAnalyzer:
             if tok.kind == "VAR":
                 # Check for $this->field = ...
                 var_expr = tok.val
-                if tok.val == "$this" and i + 2 < n and tokens[i + 1].val == "->" and tokens[i + 2].kind == "IDENT":
+                if (
+                    tok.val == "$this"
+                    and i + 3 < n
+                    and tokens[i + 1].val == "->"
+                    and tokens[i + 2].kind == "IDENT"
+                    and tokens[i + 3].kind == "SYM"
+                    and tokens[i + 3].val == "="
+                ):
                     var_expr = f"$this->{tokens[i + 2].val}"
                     i += 2
 
@@ -1127,7 +1139,7 @@ class PhpCallSiteAnalyzer:
                                     is_dynamic=True,
                                 )
                             )
-                        elif next_tok.kind == "IDENT":
+                        elif next_tok.kind == "IDENT" and i + 2 < n and tokens[i + 2].kind == "SYM" and tokens[i + 2].val == "(":
                             m_name = next_tok.val
                             self.callsites.append(
                                 PhpCallSite(
@@ -1578,9 +1590,19 @@ class PhpSemanticAdapter(LanguageSemanticAdapter):
                         seen_callsites.add(callsite_key)
 
                         # Check Case 1: Direct Concrete Invocation on Target Class
+                        # Recover same-file $this->method() callers while preventing self-call recursion
+                        is_same_file_this = (
+                            cs.receiver_expr == "$this"
+                            and (cls_name == primary_target_type or (cls_obj.fqcn and cls_obj.fqcn in target_types) or any(t.endswith(f"\\{cls_name}") for t in target_types))
+                        )
+                        if is_same_file_this and m_name == cs.method_name:
+                            # Strict guard: prevent self-call recursion false positives
+                            continue
+
                         is_concrete_target = (
                             rec_clean == primary_target_type
                             or (receiver_type and receiver_type in target_types)
+                            or is_same_file_this
                         )
 
                         if is_concrete_target:

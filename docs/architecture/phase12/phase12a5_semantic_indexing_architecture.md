@@ -1,5 +1,8 @@
 # Pi Lite Phase 12A.5: Generation-Safe Persistent Semantic Index Architecture
 
+> [!NOTE]
+> **Superseded by Hardened Specification v2**: See [phase12a6_semantic_indexing_architecture_v2.md](phase12a6_semantic_indexing_architecture_v2.md) for hardened atomic publication, active-generation pointer semantics, transitive semantic dependency invalidation, and quarantine-based non-destructive recovery.
+
 **Milestone:** Phase 12A.5 — Architecture, Invalidation & Indexing Feasibility Blueprint  
 **Status:** PROPOSED & ARCHITECTURALLY GROUNDED  
 **Date:** 2026-11-10  

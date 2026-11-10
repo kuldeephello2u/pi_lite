@@ -159,6 +159,15 @@ class UnifiedImpactEdge:
     resolution_evidence: str = ResolutionEvidence.STATIC_RESOLVED.value
     attributes: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def is_conditional(self) -> bool:
+        """Indicates whether this edge represents a conditional execution or compilation candidate."""
+        return bool(
+            self.attributes.get("is_conditional", False)
+            or "conditional" in self.classification
+            or self.attributes.get("conditional_execution", False)
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "source": self.source,
@@ -171,6 +180,7 @@ class UnifiedImpactEdge:
             "classification": self.classification,
             "hop_distance": self.hop_distance,
             "resolution_evidence": self.resolution_evidence,
+            "is_conditional": self.is_conditional,
             "attributes": self.attributes,
         }
 
