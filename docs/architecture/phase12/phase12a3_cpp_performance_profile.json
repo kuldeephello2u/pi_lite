@@ -1,0 +1,96 @@
+{
+  "milestone": "Phase 12A.3 \u2014 C++ Performance Qualification & Stage Profiling",
+  "timestamp": "2026-11-10T00:35:39Z",
+  "target": {
+    "repository": "fmtlib/fmt",
+    "file": "include/fmt/core.h",
+    "symbol": "format",
+    "commit": "a3370caf996e843bc401121d515ee6f507d50a9"
+  },
+  "system_metrics": {
+    "cold_latency_ms": 5078.72,
+    "warm_p50_ms": 4482.21,
+    "warm_p95_ms": 5668.6,
+    "peak_rss_mb": 2233.62,
+    "graph_edges_emitted": 39
+  },
+  "stage_breakdown": [
+    {
+      "stage": "extract_definitions",
+      "latency_ms": 80.38,
+      "percent_pipeline": 1.68,
+      "description": "Parse target file AST and extract definition symbols"
+    },
+    {
+      "stage": "discover_candidates",
+      "latency_ms": 20.6,
+      "percent_pipeline": 0.43,
+      "description": "Scan repository files for target symbol token mentions"
+    },
+    {
+      "stage": "extract_package_exposures",
+      "latency_ms": 1834.92,
+      "percent_pipeline": 38.44,
+      "description": "Walk full repository (67 files, 2.38 MB), tokenize and parse ASTs for macro/header exposures"
+    },
+    {
+      "stage": "analyze_candidates",
+      "latency_ms": 2837.8,
+      "percent_pipeline": 59.45,
+      "description": "Re-read and re-parse candidate files (56 files, 2.16 MB) from disk a second time"
+    },
+    {
+      "stage": "clang_oracle",
+      "latency_ms": 0.0,
+      "percent_pipeline": 0.0,
+      "description": "Clang AST compiler oracle invocation (available=True)"
+    }
+  ],
+  "work_and_io_accounting": {
+    "total_repo_cpp_files": 67,
+    "total_repo_cpp_bytes": 2437958,
+    "candidate_files_found": 63,
+    "candidate_bytes": 2327209,
+    "files_read_per_query": 131,
+    "bytes_processed_per_query": 4865098,
+    "redundant_file_reads_per_query": 64,
+    "redundant_bytes_per_query": 2427140,
+    "redundancy_ratio": 0.9956,
+    "warm_work_redundancy_5_runs": {
+      "total_file_reads": 655,
+      "total_bytes_processed": 24325490,
+      "unnecessary_reparses": 592
+    }
+  },
+  "cache_telemetry": {
+    "ast_cache_hit_rate": 0.0,
+    "ast_cache_miss_count": 131,
+    "token_cache_hit_rate": 0.0,
+    "clang_oracle_available": true,
+    "clang_oracle_invocations": 0,
+    "architectural_limitation": "Adapter is re-instantiated on every query in CodeImpactProvider. Additionally, self._all_file_trees parsed in extract_package_exposures is not passed to analyze_candidates."
+  },
+  "prioritized_optimization_recommendations": [
+    {
+      "priority": 1,
+      "title": "Within-Query AST File Tree Reuse",
+      "estimated_speedup": "45% - 50% (~1,700 ms saved per query)",
+      "mechanism": "Reuse `self._all_file_trees` populated during `extract_package_exposures` directly inside `analyze_candidates` instead of re-reading and re-parsing 56 candidate files from disk.",
+      "risk": "Minimal (zero semantic change, purely in-memory AST reuse)."
+    },
+    {
+      "priority": 2,
+      "title": "Provider-Level Semantic Adapter Instance Caching",
+      "estimated_speedup": "85% - 90% (~3,000 ms saved on warm queries)",
+      "mechanism": "Cache `CppSemanticAdapter` instance (or its AST file cache keyed on file mtime/hash) across queries in `CodeImpactProvider` instead of instantiating `cpp_adapter = CppSemanticAdapter()` afresh on every query.",
+      "risk": "Low (invalidated when workspace file mtime changes)."
+    },
+    {
+      "priority": 3,
+      "title": "Exposure Scoping & Lazy Macro Tokenization",
+      "estimated_speedup": "20% - 30% (~600 ms saved)",
+      "mechanism": "Filter macro re-export scanning to public header entry points (e.g. `include/fmt/*.h`) rather than full unbounded recursive walk of all test and benchmark source files.",
+      "risk": "Low (test files do not export public library API macros)."
+    }
+  ]
+}

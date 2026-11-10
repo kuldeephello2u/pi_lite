@@ -328,18 +328,21 @@ async def evaluate_manifest(
 
 
 def run_manifest_in_subprocess(manifest_path: Path) -> Dict[str, Any]:
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(PI_LITE_ROOT) + (os.pathsep + env["PYTHONPATH"] if "PYTHONPATH" in env else "")
     cmd = [
         sys.executable,
         "-c",
         (
-            "import asyncio, json, sys; "
+            "import asyncio, json, sys, os; "
+            f"sys.path.insert(0, '{PI_LITE_ROOT}'); "
             "from scripts.evaluate_phase12a_real_repo import evaluate_manifest_isolated; "
             "res = asyncio.run(evaluate_manifest_isolated(sys.argv[1])); "
             "print('__ISOLATED_RESULT_START__' + json.dumps(res) + '__ISOLATED_RESULT_END__')"
         ),
         str(manifest_path.resolve()),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(cmd, capture_output=True, text=True, cwd=str(PI_LITE_ROOT), env=env)
     if proc.returncode != 0:
         return {
             "status": "ERROR",
@@ -364,6 +367,7 @@ async def run_qualification(
     manifest_dir: Path = DEFAULT_MANIFEST_DIR,
     output_path: Optional[Path] = DEFAULT_OUTPUT,
     use_subprocess: bool = True,
+    milestone: str = "Phase 12A.3 — Real-Repository Generalization First-Run Qualification Report",
 ) -> Dict[str, Any]:
     manifest_files = sorted(list(manifest_dir.glob("manifest_*.json")))
 
@@ -379,7 +383,7 @@ async def run_qualification(
             results.append(res)
 
     report = {
-        "milestone": "Phase 12A.2 — Real-Repository Targeted Semantic Remediation Qualification Report",
+        "milestone": milestone,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "repositories_evaluated": len(results),
         "results": results,
@@ -411,6 +415,10 @@ def print_qualification_table(report: Dict[str, Any]) -> None:
     tot_adj_fn = 0
 
     for r in report.get("results", []):
+        if r.get("status") == "ERROR":
+            print(f"ERROR evaluating {r.get('error', 'unknown error')}")
+            continue
+
         repo_name = r.get("repository", {}).get("name", "unknown")
         lang = r.get("language", "")
         metrics = r.get("metrics", {})
@@ -426,9 +434,9 @@ def print_qualification_table(report: Dict[str, Any]) -> None:
         fn = metrics.get("fn", 0)
         adj_fn = metrics.get("adjudicated_fn", fn)
         prec = f"{metrics.get('precision')*100:.1f}%" if metrics.get("precision") is not None else "N/A"
-        rec = f"{metrics.get('recall')*100:.1f}%"
-        adj_rec = f"{metrics.get('adjudicated_recall', metrics.get('recall'))*100:.1f}%"
-        neg = f"{metrics.get('negative_control_rejection_rate')*100:.1f}%"
+        rec = f"{metrics.get('recall')*100:.1f}%" if metrics.get("recall") is not None else "N/A"
+        adj_rec = f"{metrics.get('adjudicated_recall')*100:.1f}%" if metrics.get("adjudicated_recall") is not None else rec
+        neg = f"{metrics.get('negative_control_rejection_rate')*100:.1f}%" if metrics.get("negative_control_rejection_rate") is not None else "N/A"
 
         tot_tp += tp
         tot_fp += fp
@@ -456,9 +464,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate Pi Lite on real-world repositories.")
     parser.add_argument("--manifest-dir", type=Path, default=DEFAULT_MANIFEST_DIR)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument(
+        "--milestone",
+        type=str,
+        default="Phase 12A.3 — Real-Repository Generalization First-Run Qualification Report",
+    )
     args = parser.parse_args()
 
-    report = asyncio.run(run_qualification(args.manifest_dir, args.output))
+    report = asyncio.run(run_qualification(args.manifest_dir, args.output, milestone=args.milestone))
     print_qualification_table(report)
 
 
