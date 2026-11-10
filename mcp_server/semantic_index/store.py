@@ -351,6 +351,29 @@ class ShadowQuerySnapshotRecord:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+class IndexCompletenessLevel(str, Enum):
+    """Explicit generation graph completeness level preventing vacuous reconstruction."""
+
+    UNKNOWN = "UNKNOWN"
+    QUERY_SCOPED = "QUERY_SCOPED"
+    FILE_SCOPED = "FILE_SCOPED"
+    REPOSITORY_COMPLETE = "REPOSITORY_COMPLETE"
+
+
+@dataclass(frozen=True)
+class IndexCoverageRecord:
+    """Explicit graph coverage boundary stored per generation independently of query snapshots."""
+
+    completeness_level: str
+    covered_files: tuple[str, ...] = ()
+    covered_targets: tuple[tuple[tuple[str, ...], tuple[str, ...], Optional[str]], ...] = ()
+    languages_covered: tuple[str, ...] = ()
+    is_truncated: bool = False
+    has_partial_provider: bool = False
+    dynamic_gap_files: tuple[str, ...] = ()
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
 @dataclass(frozen=True)
 class GenerationInfo:
     generation_id: str
@@ -672,6 +695,38 @@ class GenerationBuildSession:
         except sqlite3.IntegrityError as e:
             raise GenerationIntegrityError(
                 f"Cannot stage shadow query snapshot {record.query_key}: {e}"
+            ) from e
+
+    def stage_coverage(self, record: IndexCoverageRecord) -> None:
+        conn = self._require_conn()
+        level_val = IndexCompletenessLevel(record.completeness_level).value
+        targets_payload = [
+            [list(tf), list(ts), af] for tf, ts, af in record.covered_targets
+        ]
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO index_coverage (
+                    generation_id, completeness_level, covered_files_json, covered_targets_json,
+                    languages_covered_json, is_truncated, has_partial_provider,
+                    dynamic_gap_files_json, metadata_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    self.generation_id,
+                    level_val,
+                    json.dumps(sorted(set(record.covered_files))),
+                    json.dumps(targets_payload, sort_keys=True),
+                    json.dumps(sorted(set(record.languages_covered))),
+                    1 if record.is_truncated else 0,
+                    1 if record.has_partial_provider else 0,
+                    json.dumps(sorted(set(record.dynamic_gap_files))),
+                    json.dumps(record.metadata, sort_keys=True),
+                ),
+            )
+        except sqlite3.IntegrityError as e:
+            raise GenerationIntegrityError(
+                f"Cannot stage index coverage for {self.generation_id}: {e}"
             ) from e
 
     def checkpoint_building(self) -> None:
@@ -1155,6 +1210,36 @@ class PinnedGenerationReader:
             (self.generation.generation_id, query_key),
         ).fetchone()
         return self._row_to_shadow_query(row) if row else None
+
+    def get_coverage(self) -> Optional[IndexCoverageRecord]:
+        conn = self._require_open()
+        row = conn.execute(
+            """
+            SELECT completeness_level, covered_files_json, covered_targets_json,
+                   languages_covered_json, is_truncated, has_partial_provider,
+                   dynamic_gap_files_json, metadata_json
+            FROM index_coverage
+            WHERE generation_id = ?
+            """,
+            (self.generation.generation_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        targets_raw = json.loads(row[2]) if row[2] else []
+        covered_targets = tuple(
+            (tuple(t[0]), tuple(t[1]), t[2] if len(t) > 2 else None)
+            for t in targets_raw
+        )
+        return IndexCoverageRecord(
+            completeness_level=row[0],
+            covered_files=tuple(json.loads(row[1]) if row[1] else []),
+            covered_targets=covered_targets,
+            languages_covered=tuple(json.loads(row[3]) if row[3] else []),
+            is_truncated=bool(row[4]),
+            has_partial_provider=bool(row[5]),
+            dynamic_gap_files=tuple(json.loads(row[6]) if row[6] else []),
+            metadata=json.loads(row[7]) if row[7] else {},
+        )
 
     @staticmethod
     def _row_to_shadow_query(r: tuple[Any, ...]) -> ShadowQuerySnapshotRecord:

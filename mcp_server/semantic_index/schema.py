@@ -8,7 +8,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Iterable
 
-SEMANTIC_INDEX_SCHEMA_VERSION = "12b3.v1"
+SEMANTIC_INDEX_SCHEMA_VERSION = "12b4.v1"
 
 REQUIRED_TABLES: tuple[str, ...] = (
     "schema_info",
@@ -19,6 +19,7 @@ REQUIRED_TABLES: tuple[str, ...] = (
     "call_edges",
     "semantic_dependencies",
     "shadow_query_snapshots",
+    "index_coverage",
 )
 
 LIFECYCLE_STATES: tuple[str, ...] = (
@@ -139,6 +140,20 @@ CREATE TABLE IF NOT EXISTS shadow_query_snapshots (
     resolution_distribution_json TEXT NOT NULL DEFAULT '{}',
     metadata_json TEXT NOT NULL DEFAULT '{}',
     PRIMARY KEY (generation_id, query_key)
+);
+
+CREATE TABLE IF NOT EXISTS index_coverage (
+    generation_id TEXT PRIMARY KEY REFERENCES generations(generation_id) ON DELETE CASCADE,
+    completeness_level TEXT NOT NULL CHECK(
+        completeness_level IN ('UNKNOWN', 'QUERY_SCOPED', 'FILE_SCOPED', 'REPOSITORY_COMPLETE')
+    ),
+    covered_files_json TEXT NOT NULL DEFAULT '[]',
+    covered_targets_json TEXT NOT NULL DEFAULT '[]',
+    languages_covered_json TEXT NOT NULL DEFAULT '[]',
+    is_truncated INTEGER NOT NULL DEFAULT 0 CHECK(is_truncated IN (0, 1)),
+    has_partial_provider INTEGER NOT NULL DEFAULT 0 CHECK(has_partial_provider IN (0, 1)),
+    dynamic_gap_files_json TEXT NOT NULL DEFAULT '[]',
+    metadata_json TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE INDEX IF NOT EXISTS idx_generations_workspace_status

@@ -12,6 +12,7 @@ Guarantees:
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -28,7 +29,7 @@ import time
 from typing import Any, Callable, Mapping, Optional, Sequence
 import uuid
 
-from ..impact.engine import UnifiedImpactEngine
+from ..impact.engine import SEVERITY_RANKS, UnifiedImpactEngine
 from ..impact.models import (
     ConfidenceTier,
     EdgeRelationship,
@@ -74,6 +75,8 @@ from .incremental import (
 )
 from .invalidation import compute_reverse_invalidation_closure
 from .store import (
+    IndexCompletenessLevel,
+    IndexCoverageRecord,
     IndexedDependencyRecord,
     IndexedFileRecord,
     IndexedSymbolRecord,
@@ -133,12 +136,9 @@ SHADOW_EXCLUDED_DIRS: frozenset[str] = frozenset(
         ".venv",
         "venv",
         "target",
-        "dist",
-        "build",
         ".gradle",
         ".dart_tool",
         "obj",
-        "bin",
         ".idea",
         ".vscode",
     }
@@ -454,6 +454,221 @@ def _materialize_overlay_workspace(
     return tmp_root
 
 
+_DECL_SKIP_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "if",
+        "else",
+        "for",
+        "while",
+        "switch",
+        "case",
+        "return",
+        "catch",
+        "try",
+        "new",
+        "sizeof",
+        "typeof",
+        "await",
+        "async",
+        "throw",
+        "assert",
+        "class",
+        "struct",
+        "enum",
+        "union",
+        "typename",
+        "template",
+        "namespace",
+        "using",
+        "typedef",
+        "const",
+        "constexpr",
+        "static",
+        "inline",
+        "virtual",
+        "override",
+        "final",
+        "public",
+        "private",
+        "protected",
+        "void",
+        "bool",
+        "int",
+        "char",
+        "float",
+        "double",
+        "auto",
+        "export",
+        "import",
+        "default",
+        "extends",
+        "implements",
+        "interface",
+        "type",
+        "let",
+        "var",
+        "function",
+        "null",
+        "true",
+        "false",
+        "this",
+        "super",
+    }
+)
+
+
+_VALID_SYMBOL_IDENT_RE = re.compile(r"^(?:~?[A-Za-z_$][A-Za-z0-9_$]*(?:(?:::|\.)~?[A-Za-z_$][A-Za-z0-9_$]*)*|__construct|__destruct|__unserialize|__serialize|operator[^\s]*)$")
+
+
+def _extract_file_symbol_candidates(text: str, ext: str) -> list[str]:
+    """Extract general syntactic declaration symbol names for per-file relational indexing."""
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _push(name: str) -> None:
+        clean = name.strip()
+        if not clean or len(clean) < 2 or clean in _DECL_SKIP_KEYWORDS or clean in seen:
+            return
+        seen.add(clean)
+        found.append(clean)
+
+    ext_l = ext.lower()
+    if ext_l in (".py", ".pyi"):
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            tree = None
+        if tree is not None:
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    _push(node.name)
+                elif isinstance(node, ast.ClassDef):
+                    _push(node.name)
+                    for child in node.body:
+                        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            _push(child.name)
+            return found
+
+    patterns_by_group: dict[str, tuple[re.Pattern[str], ...]] = {
+        ".rs": (
+            re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*[<\(]"),
+            re.compile(r"\b(?:struct|enum|trait|mod|type)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+        ),
+        ".go": (
+            re.compile(r"\bfunc\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*[\[\(]"),
+            re.compile(r"\btype\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:struct|interface)\b"),
+        ),
+        ".kt": (
+            re.compile(r"\bfun\s+(?:<[^>]+>\s+)?(?:[A-Za-z_][A-Za-z0-9_<>,\s?]*\.)?([A-Za-z_][A-Za-z0-9_]*)\s*\("),
+            re.compile(r"\b(?:class|interface|object)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+        ),
+        ".kts": (
+            re.compile(r"\bfun\s+(?:<[^>]+>\s+)?(?:[A-Za-z_][A-Za-z0-9_<>,\s?]*\.)?([A-Za-z_][A-Za-z0-9_]*)\s*\("),
+            re.compile(r"\b(?:class|interface|object)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+        ),
+        ".dart": (
+            re.compile(r"\b(?:factory\s+)?[A-Za-z_][A-Za-z0-9_]*\.([A-Za-z_][A-Za-z0-9_]*)\s*\("),
+            re.compile(r"\b(?:class|mixin|enum|extension)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+            re.compile(r"^\s*(?:@override\s+)?(?:static\s+)?(?:Future|Stream|void|bool|int|double|num|String|dynamic|var|[A-Z][A-Za-z0-9_<>?]*)\s+(?:get\s+|set\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*[\(\{=]", re.M),
+        ),
+        ".java": (
+            re.compile(r"\b(?:class|interface|enum|record)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+            re.compile(r"^\s*(?:public|private|protected|static|final|synchronized|abstract|default|\s)+\s*(?:<[^>]+>\s+)?[A-Za-z_][A-Za-z0-9_<>\[\].,\s]*\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.M),
+        ),
+        ".cs": (
+            re.compile(r"\b(?:class|interface|struct|enum|record)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+            re.compile(r"^\s*(?:public|private|protected|internal|static|virtual|override|async|sealed|extern|\s)+\s*[A-Za-z_][A-Za-z0-9_<>\[\]?.,\s]*\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]+>)?\s*\(", re.M),
+        ),
+        ".php": (
+            re.compile(r"\bfunction\s+([A-Za-z_][A-Za-z0-9_]*)\s*\("),
+            re.compile(r"\b(?:class|interface|trait|enum)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+        ),
+    }
+    js_ts_pats = (
+        re.compile(r"^(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*[<\(]", re.M),
+        re.compile(r"^(?:export\s+(?:default\s+)?)?(?:abstract\s+)?(?:class|interface|type|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)", re.M),
+        re.compile(r"^(?:export\s+)(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=", re.M),
+        re.compile(r"^\s{2,4}(?:public|private|protected|static|async|get|set)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\([^;{}]*\)\s*(?::\s*[^{]+)?\{", re.M),
+    )
+    cpp_pats = (
+        re.compile(r"^\s{0,2}(?:class|struct|enum\s+class|enum|namespace)\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.M),
+        re.compile(r"^(?:[A-Za-z_:][A-Za-z0-9_:<>~*&,\s]*)\s+([A-Za-z_~][A-Za-z0-9_]*)\s*\([^;{}]*\)\s*(?:const|noexcept)?\s*\{", re.M),
+    )
+    pats = patterns_by_group.get(ext_l)
+    if pats is None and ext_l in (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"):
+        pats = js_ts_pats
+    elif pats is None and ext_l in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh", ".hxx"):
+        pats = cpp_pats
+    if pats:
+        for pat in pats:
+            for m in pat.finditer(text):
+                _push(m.group(1))
+    return found
+
+
+def _merge_unedged_heuristic_dependencies(
+    deps: list[IndexedDependencyRecord],
+    per_query_outputs: Sequence[tuple[ShadowQuerySpec, ProviderResult, UnifiedImpactReport, list[ImpactedEntity]]],
+    file_set: set[str],
+) -> list[IndexedDependencyRecord]:
+    """Record conservative DYNAMIC_AMBIGUOUS_BOUNDARY entries for unedged heuristic callsites."""
+    by_key: dict[tuple[str, str, str], IndexedDependencyRecord] = {
+        (d.dependent_path, d.dependency_target, d.dependency_kind): d for d in deps
+    }
+    kind = SemanticDependencyKind.DYNAMIC_AMBIGUOUS_BOUNDARY.value
+    for q_spec, _prov, report, _ents in per_query_outputs:
+        heur_list = list(report.impacted_code.get("heuristic_candidates", ()))
+        if not heur_list:
+            continue
+        edged_srcs: set[str] = set()
+        for ed in report.graph_edges:
+            src = str(ed.get("source", ""))
+            if src.startswith("symbol:") and "@" in src:
+                lbl, sp = src[len("symbol:") :].rsplit("@", 1)
+                edged_srcs.add(f"{sp}::{lbl}")
+                if "." in lbl:
+                    edged_srcs.add(f"{sp}::{lbl.rsplit('.', 1)[-1]}")
+                if "::" in lbl:
+                    edged_srcs.add(f"{sp}::{lbl.rsplit('::', 1)[-1]}")
+        for tf in q_spec.files:
+            ntf = _norm_rel_path(tf)
+            if ntf not in file_set:
+                continue
+            for h_str in heur_list:
+                h_prefix = str(h_str).split(" (", 1)[0]
+                if h_prefix in edged_srcs or "::" not in h_prefix:
+                    continue
+                src_path = _norm_rel_path(h_prefix.split("::", 1)[0])
+                if src_path not in file_set:
+                    continue
+                k = (src_path, ntf, kind)
+                sym_tags = list(q_spec.symbols) if q_spec.symbols else ["*"]
+                rec_entry = {"entry": str(h_str), "target_file": ntf, "target_symbols": sym_tags}
+                existing = by_key.get(k)
+                if existing is None:
+                    by_key[k] = IndexedDependencyRecord(
+                        dependent_path=src_path,
+                        dependency_target=ntf,
+                        dependency_kind=kind,
+                        is_conservative=True,
+                        metadata={"unedged_heuristics": [rec_entry]},
+                    )
+                else:
+                    meta = dict(existing.metadata or {})
+                    entries = list(meta.get("unedged_heuristics") or [])
+                    if rec_entry not in entries:
+                        entries.append(rec_entry)
+                    meta["unedged_heuristics"] = entries
+                    by_key[k] = IndexedDependencyRecord(
+                        dependent_path=existing.dependent_path,
+                        dependency_target=existing.dependency_target,
+                        dependency_kind=existing.dependency_kind,
+                        is_conservative=True,
+                        metadata=meta,
+                    )
+    return list(by_key.values())
+
+
 def _execute_production_query(
     analysis_root: Path,
     query_spec: ShadowQuerySpec,
@@ -487,6 +702,18 @@ def _execute_production_query(
         else:
             reconciled_map[ent.id] = engine._reconcile_entities(reconciled_map[ent.id], ent)
     reconciled_entities = sorted(reconciled_map.values(), key=lambda e: e.id)
+    if report.truncated and len(reconciled_entities) > query_spec.max_entities:
+        reconciled_entities.sort(
+            key=lambda e: (
+                0 if e.hop_distance == 0 else 1 if e.hop_distance == 1 else 2,
+                -SEVERITY_RANKS.get(e.severity, 1),
+                -e.confidence,
+                e.hop_distance,
+                e.id,
+            )
+        )
+        reconciled_entities = reconciled_entities[: query_spec.max_entities]
+        reconciled_entities.sort(key=lambda e: e.id)
     return rec.last_result, report, reconciled_entities
 
 
@@ -798,6 +1025,8 @@ class ProductionShadowBridge:
         on_stage_hook: Optional[Callable[[str], None]] = None,
         fault_inject_stage: Optional[str] = None,
         replace_retired: bool = True,
+        store_snapshots: bool = True,
+        explicit_covered_files: Sequence[str] = (),
     ) -> ProductionShadowBuildResult:
         """Execute cold production adapters across all queries and publish atomically."""
         t0 = time.perf_counter()
@@ -864,6 +1093,7 @@ class ProductionShadowBridge:
             generated_paths=generated_paths,
             symbol_to_file=symbol_to_file,
         )
+        deps = _merge_unedged_heuristic_dependencies(deps, per_query_outputs, file_set)
 
         session_kwargs: dict[str, Any] = {
             "generation_id": gen_id,
@@ -888,11 +1118,19 @@ class ProductionShadowBridge:
                 edge_id_by_key[(edge_model.source, edge_model.target, edge_model.relationship)] = eid
             for d in deps:
                 session.stage_dependency(d)
-            for q_spec, prov_res, report, rec_ents in per_query_outputs:
-                q_key = q_spec.canonical_key()
-                q_eids = [edge_id_by_key[k] for k in edge_models_by_query[q_key]]
-                snap_rec = self._to_snapshot_record(q_spec, prov_res, report, rec_ents, q_eids)
-                session.stage_shadow_query(snap_rec)
+            if store_snapshots:
+                for q_spec, prov_res, report, rec_ents in per_query_outputs:
+                    q_key = q_spec.canonical_key()
+                    q_eids = [edge_id_by_key[k] for k in edge_models_by_query[q_key]]
+                    snap_rec = self._to_snapshot_record(q_spec, prov_res, report, rec_ents, q_eids)
+                    session.stage_shadow_query(snap_rec)
+            cov_rec = self._compute_coverage_record(
+                file_records=file_records,
+                queries=queries,
+                per_query_outputs=per_query_outputs,
+                explicit_covered_files=explicit_covered_files,
+            )
+            session.stage_coverage(cov_rec)
 
             t_pub0 = time.perf_counter()
             session.validate()
@@ -1037,6 +1275,7 @@ class ProductionShadowBridge:
             with self.store.open_pinned_read_session(ws_id) as reader:
                 base_gen = reader.generation
                 base_files = reader.get_files()
+                base_coverage = reader.get_coverage()
                 base_symbols = reader.get_symbols()
                 base_edge_records = reader.get_edge_records()
                 base_deps = reader.get_dependencies()
@@ -1342,6 +1581,19 @@ class ProductionShadowBridge:
                         self._to_snapshot_record(q_spec, prov_res, report, rec_ents, q_eids)
                     )
 
+                clean_cov_files = (
+                    [f for f in base_coverage.covered_files if f in reused_file_map]
+                    if base_coverage is not None
+                    else []
+                )
+                cov_rec = self._compute_coverage_record(
+                    file_records=all_file_records,
+                    queries=queries,
+                    per_query_outputs=per_query_rebuilt,
+                    explicit_covered_files=clean_cov_files,
+                )
+                session.stage_coverage(cov_rec)
+
                 t_pub0 = time.perf_counter()
                 session.validate()
                 if on_stage_hook is not None:
@@ -1439,7 +1691,8 @@ class ProductionShadowBridge:
         dict[str, ShadowQuerySnapshotRecord],
     ]:
         staged_symbols: dict[str, IndexedSymbolRecord] = {}
-        edges_by_key: dict[tuple[str, str, str], tuple[UnifiedImpactEdge, set[str]]] = {}
+        staged_symbol_ranks: dict[str, int] = {}
+        edges_by_key: dict[tuple[str, str, str], tuple[UnifiedImpactEdge, set[str], dict[str, Any]]] = {}
         edge_keys_by_query: dict[str, list[tuple[str, str, str]]] = {}
 
         for q_spec, _prov_res, report, rec_ents in per_query_outputs:
@@ -1448,53 +1701,186 @@ class ProductionShadowBridge:
             if primary_file is None:
                 primary_file = next((_norm_rel_path(e.path) for e in rec_ents if e.path and _norm_rel_path(e.path) in file_set), None)
 
+            rec_ent_by_id: dict[str, ImpactedEntity] = {e.id: e for e in rec_ents}
+            req_syms = set(q_spec.symbols)
+            ic_direct = set(report.impacted_code.get("direct_callers", ()))
+            ic_tests = set(report.impacted_code.get("tests_affected", ()))
+            ic_inv = set(report.impacted_code.get("invariant_tests", ()))
+            ic_heur_by_key: dict[str, str] = {}
+            for _h in report.impacted_code.get("heuristic_candidates", ()):
+                _h_key = str(_h).split(" (", 1)[0]
+                ic_heur_by_key[_h_key] = str(_h)
+
             for ent in rec_ents:
                 norm_path = _norm_rel_path(ent.path) if ent.path else ""
-                if norm_path in file_set and ent.id not in staged_symbols:
-                    staged_symbols[ent.id] = IndexedSymbolRecord(
-                        symbol_uid=ent.id,
-                        rel_path=norm_path,
-                        name=ent.name,
-                        kind=ent.entity_type,
-                        container=ent.metadata.get("container") or ent.metadata.get("class_name"),
-                        line_start=_extract_line_start(ent.metadata),
-                        is_exported=bool(ent.metadata.get("is_exported", False)),
-                        metadata={
-                            "classification": ent.classification,
-                            "confidence": ent.confidence,
-                            "tier": ent.tier,
-                            "severity": ent.severity,
-                            "resolution_evidence": ent.resolution_evidence,
-                            "reason": ent.reason,
-                            "evidence": ent.evidence,
-                            "direct_or_transitive": ent.direct_or_transitive,
-                            "hop_distance": ent.hop_distance,
-                            "entity_metadata": ent.metadata,
-                        },
+                if norm_path in file_set:
+                    bare_ent_name = ent.name.split("::")[-1].split(".")[-1]
+                    is_target = ent.hop_distance == 0 or ent.classification in (
+                        "target_definition",
+                        "direct_definition",
+                        "direct_target",
                     )
+                    if is_target and len(req_syms) == 1 and (ent.name in req_syms or bare_ent_name in req_syms):
+                        rank = 3
+                    elif is_target:
+                        rank = 2
+                    else:
+                        rank = 1
+                    if rank > staged_symbol_ranks.get(ent.id, -1):
+                        staged_symbol_ranks[ent.id] = rank
+                        staged_symbols[ent.id] = IndexedSymbolRecord(
+                            symbol_uid=ent.id,
+                            rel_path=norm_path,
+                            name=ent.name,
+                            kind=ent.entity_type,
+                            container=ent.metadata.get("container") or ent.metadata.get("class_name"),
+                            line_start=_extract_line_start(ent.metadata),
+                            is_exported=bool(ent.metadata.get("is_exported", False)),
+                            metadata={
+                                "classification": ent.classification,
+                                "confidence": ent.confidence,
+                                "tier": ent.tier,
+                                "severity": ent.severity,
+                                "resolution_evidence": ent.resolution_evidence,
+                                "reason": ent.reason,
+                                "evidence": ent.evidence,
+                                "direct_or_transitive": ent.direct_or_transitive,
+                                "hop_distance": ent.hop_distance,
+                                "entity_metadata": ent.metadata,
+                            },
+                        )
 
             q_keys: list[tuple[str, str, str]] = []
             for edge_dict in report.graph_edges:
                 edge_model = _edge_dict_to_model(edge_dict)
                 ek = (edge_model.source, edge_model.target, edge_model.relationship)
                 q_keys.append(ek)
-                if ek not in edges_by_key:
-                    edges_by_key[ek] = (edge_model, {q_key})
-                else:
-                    edges_by_key[ek][1].add(q_key)
-
-                # Anchor non-file/contract/unresolved endpoints cleanly so strict FK & referential integrity remain intact
+                src_ent = rec_ent_by_id.get(edge_model.source)
+                caller_bucket = "none"
+                caller_display_label: Optional[str] = None
+                if edge_model.source.startswith("symbol:") and "@" in edge_model.source:
+                    _raw_s = edge_model.source[len("symbol:") :]
+                    _s_lbl, _s_path = _raw_s.rsplit("@", 1)
+                    _cands = [f"{_s_path}::{_s_lbl}"]
+                    if "." in _s_lbl:
+                        _cands.append(f"{_s_path}::{_s_lbl.rsplit('.', 1)[-1]}")
+                    if "::" in _s_lbl:
+                        _cands.append(f"{_s_path}::{_s_lbl.rsplit('::', 1)[-1]}")
+                    for _cand in _cands:
+                        if _cand in ic_inv:
+                            caller_bucket = "invariant_tests"
+                            caller_display_label = _cand.split("::", 1)[1]
+                            break
+                        if _cand in ic_tests:
+                            caller_bucket = "tests_affected"
+                            caller_display_label = _cand.split("::", 1)[1]
+                            break
+                        if _cand in ic_direct:
+                            caller_bucket = "direct_caller"
+                            caller_display_label = _cand.split("::", 1)[1]
+                            break
+                        if _cand in ic_heur_by_key:
+                            caller_bucket = "heuristic_candidate"
+                            caller_display_label = _cand.split("::", 1)[1]
+                            break
                 owner_file = _edge_owner_file(edge_model, {k: v.rel_path for k, v in staged_symbols.items()})
-                anchor_file = owner_file if owner_file in file_set else primary_file
-                for ep in (edge_model.source, edge_model.target):
+                src_anchor = owner_file if owner_file in file_set else primary_file
+                tgt_anchor = primary_file if primary_file in file_set else owner_file
+                has_synthetic_target = not ("@" in edge_model.target or edge_model.target.startswith("file:"))
+                src_info: dict[str, Any]
+                if src_ent is not None:
+                    src_info = {
+                        "emits_source_entity": True,
+                        "any_sym_query": bool(q_spec.symbols),
+                        "caller_bucket": caller_bucket,
+                        "caller_label": caller_display_label,
+                        "source_entity": {
+                            "entity_type": src_ent.entity_type,
+                            "name": src_ent.name,
+                            "path": src_ent.path,
+                            "confidence": src_ent.confidence,
+                            "tier": src_ent.tier,
+                            "severity": src_ent.severity,
+                            "reason": src_ent.reason,
+                            "evidence": src_ent.evidence,
+                            "classification": src_ent.classification,
+                            "direct_or_transitive": src_ent.direct_or_transitive,
+                            "hop_distance": src_ent.hop_distance,
+                            "resolution_evidence": src_ent.resolution_evidence,
+                            "metadata": src_ent.metadata,
+                        },
+                    }
+                else:
+                    src_info = {
+                        "emits_source_entity": False,
+                        "any_sym_query": bool(q_spec.symbols),
+                        "caller_bucket": caller_bucket,
+                        "caller_label": caller_display_label,
+                    }
+                if has_synthetic_target and tgt_anchor is not None:
+                    t_syms_list = sorted(q_spec.symbols) if q_spec.symbols else []
+                    src_info["target_owners"] = {tgt_anchor: t_syms_list}
+                if ek not in edges_by_key:
+                    edges_by_key[ek] = (edge_model, {q_key}, src_info)
+                else:
+                    prev_model, prev_qset, prev_info = edges_by_key[ek]
+                    prev_qset.add(q_key)
+                    # Merge per-file synthetic target owners without clobbering across distinct target files
+                    merged_owners: dict[str, list[str]] = {
+                        k: list(v) for k, v in (prev_info.get("target_owners") or {}).items()
+                    }
+                    for fk, syms_v in (src_info.get("target_owners") or {}).items():
+                        cur_set = set(merged_owners.get(fk) or ()) | set(syms_v)
+                        merged_owners[fk] = sorted(cur_set)
+                    if src_info.get("any_sym_query") and not prev_info.get("any_sym_query"):
+                        merged_info = dict(src_info)
+                        if merged_owners:
+                            merged_info["target_owners"] = merged_owners
+                        edges_by_key[ek] = (edge_model, prev_qset, merged_info)
+                    else:
+                        if src_info.get("any_sym_query"):
+                            prev_info["any_sym_query"] = True
+                        if src_info.get("emits_source_entity") and not prev_info.get("emits_source_entity"):
+                            prev_info.update(
+                                {k: v for k, v in src_info.items() if k != "target_owners"}
+                            )
+                        elif src_info.get("caller_bucket") != "none" and prev_info.get("caller_bucket") == "none":
+                            prev_info["caller_bucket"] = src_info["caller_bucket"]
+                            prev_info["caller_label"] = src_info.get("caller_label")
+                        if merged_owners:
+                            prev_info["target_owners"] = merged_owners
+
+                # Anchor non-file/contract/unresolved endpoints AND edge-target-only declarations cleanly
+                for is_target_ep, ep in ((False, edge_model.source), (True, edge_model.target)):
                     if ep in staged_symbols:
                         continue
                     if ep.startswith("file:"):
                         continue
                     if ep.startswith("symbol:") and "@" in ep:
+                        if is_target_ep:
+                            ep_raw = ep[len("symbol:") :]
+                            ep_lbl, ep_path = ep_raw.rsplit("@", 1)
+                            norm_ep_path = _norm_rel_path(ep_path)
+                            if norm_ep_path in file_set:
+                                staged_symbol_ranks[ep] = 0
+                                staged_symbols[ep] = IndexedSymbolRecord(
+                                    symbol_uid=ep,
+                                    rel_path=norm_ep_path,
+                                    name=ep_lbl,
+                                    kind="symbol",
+                                    line_start=1,
+                                    is_exported=False,
+                                    metadata={
+                                        "classification": "target_definition",
+                                        "hop_distance": 0,
+                                        "emits_target_entity": False,
+                                    },
+                                )
                         continue
+                    anchor_file = tgt_anchor if is_target_ep else src_anchor
                     if anchor_file is not None:
                         ep_name = ep.split(":", 1)[-1]
+                        staged_symbol_ranks[ep] = 0
                         staged_symbols[ep] = IndexedSymbolRecord(
                             symbol_uid=ep,
                             rel_path=anchor_file,
@@ -1509,15 +1895,270 @@ class ProductionShadowBridge:
 
         ordered_edges: list[tuple[UnifiedImpactEdge, dict[str, Any]]] = []
         for ek in sorted(edges_by_key.keys()):
-            edge_model, qset = edges_by_key[ek]
+            edge_model, qset, src_info = edges_by_key[ek]
+            whole_only = not bool(src_info.pop("any_sym_query", True))
             prov = {
                 "query_keys": sorted(qset),
                 "tier": edge_model.tier,
                 "resolution_evidence": edge_model.resolution_evidence,
+                "whole_file_only": whole_only,
+                **src_info,
             }
             ordered_edges.append((edge_model, prov))
 
         return staged_symbols, ordered_edges, edge_keys_by_query, {}
+
+    @staticmethod
+    def _compute_coverage_record(
+        *,
+        file_records: Sequence[IndexedFileRecord],
+        queries: Sequence[ShadowQuerySpec],
+        per_query_outputs: Sequence[tuple[ShadowQuerySpec, ProviderResult, UnifiedImpactReport, list[ImpactedEntity]]],
+        explicit_covered_files: Sequence[str] = (),
+    ) -> IndexCoverageRecord:
+        whole_file_covered = {
+            f
+            for q in queries
+            if not q.symbols and q.argument_filter is None
+            for f in q.files
+        }
+        covered_files_set = {_norm_rel_path(f) for f in explicit_covered_files} | whole_file_covered
+        all_source_files = {f.rel_path for f in file_records}
+        is_trunc = any(rep.truncated for _, _, rep, _ in per_query_outputs)
+        has_partial = any(
+            (prov.status != ProviderStatus.SUCCESS.value) or bool(rep.providers_failed)
+            for _, prov, rep, _ in per_query_outputs
+        )
+        if all_source_files and all_source_files <= covered_files_set and not is_trunc and not has_partial:
+            level = IndexCompletenessLevel.REPOSITORY_COMPLETE.value
+        elif covered_files_set:
+            level = IndexCompletenessLevel.FILE_SCOPED.value
+        else:
+            level = IndexCompletenessLevel.QUERY_SCOPED.value
+
+        dyn_files: set[str] = set()
+        for q_spec, _prov_res, rep, _ents in per_query_outputs:
+            has_gap = bool(rep.unresolved_callsites) or rep.answerability != "COMPLETE"
+            if has_gap and q_spec.symbols:
+                for tf in q_spec.files:
+                    ntf = _norm_rel_path(tf)
+                    for sym in q_spec.symbols:
+                        dyn_files.add(f"{ntf}::{sym}")
+            for item in rep.unresolved_callsites:
+                if isinstance(item, Mapping) and item.get("file"):
+                    dyn_files.add(_norm_rel_path(str(item["file"])))
+
+        covered_targets = tuple((q.files, q.symbols, q.argument_filter) for q in queries)
+        langs = tuple(sorted({f.language for f in file_records if f.language != "unknown"}))
+        return IndexCoverageRecord(
+            completeness_level=level,
+            covered_files=tuple(sorted(covered_files_set)),
+            covered_targets=covered_targets,
+            languages_covered=langs,
+            is_truncated=is_trunc,
+            has_partial_provider=has_partial,
+            dynamic_gap_files=tuple(sorted(dyn_files)),
+        )
+
+    def build_file_scoped(
+        self,
+        workspace_root: Path | str,
+        target_files: Sequence[str],
+        *,
+        include_per_symbol_fanout: bool = True,
+        store_snapshots: bool = False,
+        overlay_buffers: Optional[Mapping[str, str | bytes]] = None,
+        generated_paths: Sequence[str] = (),
+        config: Optional[ConfigFingerprint] = None,
+        allow_non_git_walk: bool = False,
+        max_symbols_per_file: int = 300,
+        indexing_max_entities: int = 5000,
+        indexing_max_edges: int = 5000,
+    ) -> ProductionShadowBuildResult:
+        """Build a FILE_SCOPED relational generation covering whole-file & per-symbol edges cleanly."""
+        root = Path(workspace_root).resolve()
+        norm_targets = sorted({_norm_rel_path(f) for f in target_files if f})
+        if not norm_targets:
+            raise SemanticIndexError("build_file_scoped requires at least one target file")
+
+        frozen_overlays = _normalize_overlay_copy(overlay_buffers)
+        queries: list[ShadowQuerySpec] = []
+        seen_specs: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
+
+        def _add_spec(fs: tuple[str, ...], syms: tuple[str, ...]) -> None:
+            k = (fs, syms)
+            if k not in seen_specs:
+                seen_specs.add(k)
+                queries.append(
+                    ShadowQuerySpec(
+                        files=fs,
+                        symbols=syms,
+                        max_entities=indexing_max_entities,
+                        max_edges=indexing_max_edges,
+                    )
+                )
+
+        for tf in norm_targets:
+            _add_spec((tf,), ())
+
+        if include_per_symbol_fanout:
+            for tf in norm_targets:
+                whole_q = ShadowQuerySpec(
+                    files=(tf,),
+                    symbols=(),
+                    max_entities=indexing_max_entities,
+                    max_edges=indexing_max_edges,
+                )
+                if frozen_overlays:
+                    all_files = self._discoverer.discover_workspace_files(
+                        root, overlay_buffers=frozen_overlays, generated_paths=generated_paths
+                    )
+                    bufs, _ = _capture_immutable_buffers(root, all_files, frozen_overlays)
+                    with TemporaryDirectory(prefix="pi_shadow_fanout_") as tmp_dir:
+                        aroot = _materialize_overlay_workspace(root, bufs, Path(tmp_dir))
+                        _, rep, rec_ents = _execute_production_query(aroot, whole_q, code_provider=self._make_provider())
+                else:
+                    _, rep, rec_ents = _execute_production_query(root, whole_q, code_provider=self._make_provider())
+                discovered_syms: list[str] = [
+                    s
+                    for s in rep.impacted_code.get("symbols_analyzed", [])
+                    if _VALID_SYMBOL_IDENT_RE.match(s) and s not in _DECL_SKIP_KEYWORDS
+                ]
+                for ent in rec_ents:
+                    if _norm_rel_path(ent.path) == tf and ent.classification == "target_definition" and ent.name:
+                        bare = ent.name.split("::")[-1].split(".")[-1]
+                        if bare and _VALID_SYMBOL_IDENT_RE.match(bare) and bare not in _DECL_SKIP_KEYWORDS and bare not in discovered_syms:
+                            discovered_syms.append(bare)
+                # Batch-verify syntactic declaration candidates before single-symbol fanout
+                src_bytes: Optional[bytes] = None
+                if frozen_overlays and tf in frozen_overlays:
+                    src_bytes = frozen_overlays[tf]
+                elif (root / tf).is_file():
+                    try:
+                        src_bytes = (root / tf).read_bytes()
+                    except OSError:
+                        src_bytes = None
+                extra_verified: list[str] = []
+                if src_bytes is not None:
+                    extra_cands = [
+                        c
+                        for c in _extract_file_symbol_candidates(
+                            src_bytes.decode("utf-8", errors="ignore"),
+                            Path(tf).suffix,
+                        )
+                        if c not in discovered_syms and _VALID_SYMBOL_IDENT_RE.match(c)
+                    ]
+                    if extra_cands:
+                        batch_q = ShadowQuerySpec(
+                            files=(tf,),
+                            symbols=tuple(extra_cands[:150]),
+                            max_entities=indexing_max_entities,
+                            max_edges=indexing_max_edges,
+                        )
+                        if frozen_overlays:
+                            with TemporaryDirectory(prefix="pi_shadow_batch_") as tmp_dir2:
+                                aroot2 = _materialize_overlay_workspace(root, bufs, Path(tmp_dir2))
+                                _, brep, bents = _execute_production_query(aroot2, batch_q, code_provider=self._make_provider())
+                        else:
+                            _, brep, bents = _execute_production_query(root, batch_q, code_provider=self._make_provider())
+                        batch_analyzed = set(brep.impacted_code.get("symbols_analyzed", []))
+                        for ent in bents:
+                            if _norm_rel_path(ent.path) == tf and ent.classification in (
+                                "target_definition",
+                                "direct_definition",
+                                "direct_target",
+                            ):
+                                bare = ent.name.split("::")[-1].split(".")[-1]
+                                if bare:
+                                    batch_analyzed.add(bare)
+                        extra_verified = [c for c in extra_cands if c in batch_analyzed]
+
+                all_cands = discovered_syms + extra_verified
+                # When a file has many symbols (>30), skip redundant single-symbol scans for symbols with
+                # zero occurrences in all other workspace files and no edges in `rep`
+                if len(all_cands) > 30:
+                    all_ws_files = self._discoverer.discover_workspace_files(
+                        root, overlay_buffers=frozen_overlays, generated_paths=generated_paths
+                    )
+                    other_texts: list[str] = []
+                    for wf in all_ws_files:
+                        if wf == tf:
+                            continue
+                        if frozen_overlays and wf in frozen_overlays:
+                            other_texts.append(frozen_overlays[wf].decode("utf-8", errors="ignore"))
+                        elif (root / wf).is_file():
+                            try:
+                                other_texts.append((root / wf).read_text(encoding="utf-8", errors="ignore"))
+                            except OSError:
+                                pass
+                    other_blob = "\n".join(other_texts)
+                    self_text = src_bytes.decode("utf-8", errors="ignore") if src_bytes else ""
+                    edge_tgt_syms = {
+                        str(ed.get("target", "")).split("@")[0].split(":")[-1]
+                        for ed in rep.graph_edges
+                    }
+                    # Filter with word-boundary matching in other files or >= 2 word occurrences in tf
+                    filtered_cands: list[str] = []
+                    for sym in all_cands:
+                        if sym in edge_tgt_syms:
+                            filtered_cands.append(sym)
+                            continue
+                        pat = re.compile(rf"\b{re.escape(sym)}\b")
+                        if pat.search(other_blob) or len(pat.findall(self_text)) >= 2:
+                            filtered_cands.append(sym)
+                    all_cands = filtered_cands
+                for sym in all_cands[:max_symbols_per_file]:
+                    _add_spec((tf,), (sym,))
+
+        return self.build_full(
+            root,
+            queries,
+            overlay_buffers=frozen_overlays,
+            generated_paths=generated_paths,
+            config=config,
+            allow_non_git_walk=allow_non_git_walk,
+            store_snapshots=store_snapshots,
+            explicit_covered_files=norm_targets,
+            reason="PRODUCTION_FILE_SCOPED_RELATIONAL_BUILD",
+        )
+
+    def build_repository_complete(
+        self,
+        workspace_root: Path | str,
+        *,
+        include_per_symbol_fanout: bool = True,
+        store_snapshots: bool = False,
+        overlay_buffers: Optional[Mapping[str, str | bytes]] = None,
+        generated_paths: Sequence[str] = (),
+        config: Optional[ConfigFingerprint] = None,
+        allow_non_git_walk: bool = False,
+        max_files_limit: Optional[int] = None,
+        max_symbols_per_file: int = 200,
+    ) -> ProductionShadowBuildResult:
+        """Build a REPOSITORY_COMPLETE relational generation across every workspace source file."""
+        root = Path(workspace_root).resolve()
+        frozen_overlays = _normalize_overlay_copy(overlay_buffers)
+        all_files = self._discoverer.discover_workspace_files(
+            root, overlay_buffers=frozen_overlays, generated_paths=generated_paths
+        )
+        if not all_files:
+            raise SemanticIndexError("No supported workspace files discovered for REPOSITORY_COMPLETE build")
+        if max_files_limit is not None and len(all_files) > max_files_limit:
+            raise GenerationIntegrityError(
+                f"Workspace has {len(all_files)} files exceeding max_files_limit={max_files_limit}; "
+                "refusing incomplete REPOSITORY_COMPLETE claim"
+            )
+        return self.build_file_scoped(
+            root,
+            all_files,
+            include_per_symbol_fanout=include_per_symbol_fanout,
+            store_snapshots=store_snapshots,
+            overlay_buffers=frozen_overlays,
+            generated_paths=generated_paths,
+            config=config,
+            allow_non_git_walk=allow_non_git_walk,
+            max_symbols_per_file=max_symbols_per_file,
+        )
 
     @staticmethod
     def _to_snapshot_record(
