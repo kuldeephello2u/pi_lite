@@ -795,6 +795,32 @@ class ClangASTResolver:
 # C++ AST Parser
 # ---------------------------------------------------------------------------
 
+def extract_macro_namespaces_from_source(source: str) -> Tuple[Dict[str, List[str]], Dict[str, int]]:
+    """Extract macro namespace openings and closings strictly from #define directives in source."""
+    open_ns: Dict[str, List[str]] = {}
+    close_ns: Dict[str, int] = {}
+    clean = re.sub(r'\\\r?\n', ' ', source)
+    for line in clean.splitlines():
+        line = line.strip()
+        if not line.startswith("#"):
+            continue
+        m_def = re.match(r'#[ \t]*define[ \t]+([A-Za-z0-9_]+)(?:\([^\)]*\))?[ \t]*(.*)', line)
+        if m_def:
+            m_name = m_def.group(1)
+            m_body = m_def.group(2).strip()
+            ns_m = re.findall(r'(?:inline\s+)?namespace\s+([A-Za-z0-9_:]+)\s*\{', m_body)
+            if ns_m:
+                parts = []
+                for np in ns_m:
+                    parts.extend(np.split("::"))
+                open_ns[m_name] = [parts[0]] if parts else []
+            elif "}" in m_body:
+                cc = m_body.count("}") - m_body.count("{")
+                if cc > 0:
+                    close_ns[m_name] = cc
+    return open_ns, close_ns
+
+
 class CppASTParser:
     """Deterministic C++ AST parser extracting declarations, namespaces, classes, and types."""
 
@@ -803,33 +829,71 @@ class CppASTParser:
         tokens: List[CppToken],
         file_rel: str,
         defines: Optional[Dict[str, str]] = None,
+        workspace_root: Optional[Path] = None,
+        inherited_macro_open: Optional[Dict[str, List[str]]] = None,
+        inherited_macro_close: Optional[Dict[str, int]] = None,
     ) -> None:
         filtered = filter_conditional_tokens(tokens, defines)
         self.tokens = [t for t in filtered if t.kind not in ("WS", "COMMENT")]
         self.file_rel = file_rel
         self.defines = defines
+        self.workspace_root = workspace_root
         self.pos = 0
         self.n = len(self.tokens)
 
-        # Macro namespace open / close discovery
-        self.macro_open_ns: Dict[str, List[str]] = {
-            "FMT_BEGIN_NAMESPACE": ["fmt"],
-        }
-        self.macro_close_ns: Dict[str, int] = {
-            "FMT_END_NAMESPACE": 1,
-        }
+        # Macro namespace open / close discovery: strictly definition-grounded (zero hardcoded defaults)
+        self.macro_open_ns: Dict[str, List[str]] = dict(inherited_macro_open or {})
+        self.macro_close_ns: Dict[str, int] = dict(inherited_macro_close or {})
+        self._discover_macro_namespaces()
+
+    def _discover_macro_namespaces(self) -> None:
+        # 1. Discover definitions from included headers on disk if file_rel / workspace_root are present
+        if self.file_rel:
+            header_paths_to_check: List[Path] = []
+            cur_file = Path(self.file_rel)
+            cur_abs = (self.workspace_root / self.file_rel) if self.workspace_root else cur_file
+            cur_dir = cur_abs.parent
+
+            for tok in self.tokens:
+                if tok.kind == "DIRECTIVE" and "include" in tok.val:
+                    m_inc = re.search(r'#\s*include\s*["<]([^">]+)[">]', tok.val)
+                    if m_inc:
+                        inc_target = m_inc.group(1)
+                        cands = [cur_dir / inc_target]
+                        if self.workspace_root:
+                            cands.extend([
+                                self.workspace_root / inc_target,
+                                self.workspace_root / "include" / inc_target,
+                                self.workspace_root / "src" / inc_target,
+                            ])
+                        for cand in cands:
+                            if cand.is_file() and cand not in header_paths_to_check:
+                                header_paths_to_check.append(cand)
+                                break
+
+            for hp in header_paths_to_check:
+                try:
+                    h_code = hp.read_text(encoding="utf-8", errors="ignore")
+                    h_open, h_close = extract_macro_namespaces_from_source(h_code)
+                    self.macro_open_ns.update(h_open)
+                    self.macro_close_ns.update(h_close)
+                except Exception:
+                    pass
+
+        # 2. Discover definitions from compilation defines if passed
+        if self.defines:
+            for d_name, d_val in self.defines.items():
+                if d_val:
+                    d_open, d_close = extract_macro_namespaces_from_source(f"#define {d_name} {d_val}")
+                    self.macro_open_ns.update(d_open)
+                    self.macro_close_ns.update(d_close)
+
+        # 3. Discover definitions from directives within this file (highest precedence)
         for tok in self.tokens:
             if tok.kind == "DIRECTIVE" and "define" in tok.val:
-                m_def = re.match(r'#[ \t]*define[ \t]+([A-Za-z0-9_]+)(?:\([^\)]*\))?[ \t]*(.*)', tok.val)
-                if m_def:
-                    m_name = m_def.group(1)
-                    m_body = m_def.group(2).strip()
-                    ns_m = re.findall(r'(?:inline\s+)?namespace\s+([A-Za-z0-9_:]+)\s*\{', m_body)
-                    if ns_m:
-                        self.macro_open_ns[m_name] = ns_m[0].split("::")
-                    elif "}" in m_body and m_body.count("}") > m_body.count("{"):
-                        if "END" in m_name or "CLOSE" in m_name or "NAMESPACE" in m_name:
-                            self.macro_close_ns[m_name] = max(1, m_body.count("}"))
+                t_open, t_close = extract_macro_namespaces_from_source(tok.val)
+                self.macro_open_ns.update(t_open)
+                self.macro_close_ns.update(t_close)
 
     def _curr(self) -> Optional[CppToken]:
         return self.tokens[self.pos] if self.pos < self.n else None
@@ -1745,6 +1809,8 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
         self._all_file_trees: Dict[str, CppFileTree] = {}
         self._type_aliases: Dict[str, str] = {}
         self._compilation_db: Optional[CppCompilationDatabase] = None
+        self._project_macro_open_ns: Dict[str, List[str]] = {}
+        self._project_macro_close_ns: Dict[str, int] = {}
 
     @property
     def language(self) -> str:
@@ -1868,9 +1934,25 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
             return entities, candidate_targets, target_types, container_methods
 
         tokens = tokenize_cpp(code)
-        parser = CppASTParser(tokens, rel_path)
+        ws_root: Optional[Path] = None
+        if rel_path and str(abs_path).replace("\\", "/").endswith(rel_path.replace("\\", "/")):
+            prefix = str(abs_path).replace("\\", "/")[:-len(rel_path.replace("\\", "/"))].rstrip("/")
+            if prefix:
+                ws_root = Path(prefix)
+        if not ws_root:
+            ws_root = abs_path.parent
+
+        parser = CppASTParser(
+            tokens,
+            rel_path,
+            workspace_root=ws_root,
+            inherited_macro_open=self._project_macro_open_ns,
+            inherited_macro_close=self._project_macro_close_ns,
+        )
         tree = parser.parse_file()
         self._all_file_trees[rel_path] = tree
+        self._project_macro_open_ns.update(parser.macro_open_ns)
+        self._project_macro_close_ns.update(parser.macro_close_ns)
 
         for cls_name, cls_obj in tree.classes.items():
             self._all_classes[cls_name] = cls_obj
@@ -1994,8 +2076,17 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
                         try:
                             code = p.read_text(encoding="utf-8", errors="ignore")
                             tokens = tokenize_cpp(code)
-                            tree = CppASTParser(tokens, file_rel=p_rel).parse_file()
+                            parser = CppASTParser(
+                                tokens,
+                                file_rel=p_rel,
+                                workspace_root=root,
+                                inherited_macro_open=self._project_macro_open_ns,
+                                inherited_macro_close=self._project_macro_close_ns,
+                            )
+                            tree = parser.parse_file()
                             self._all_file_trees[p_rel] = tree
+                            self._project_macro_open_ns.update(parser.macro_open_ns)
+                            self._project_macro_close_ns.update(parser.macro_close_ns)
                         except Exception:
                             continue
 
@@ -2139,9 +2230,18 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
                 code = cf.read_text(encoding="utf-8", errors="ignore")
                 tokens = tokenize_cpp(code)
                 defs = self._compilation_db.get_definitions(cf_rel) if self._compilation_db else None
-                parser = CppASTParser(tokens, file_rel=cf_rel, defines=defs)
+                parser = CppASTParser(
+                    tokens,
+                    file_rel=cf_rel,
+                    defines=defs,
+                    workspace_root=root,
+                    inherited_macro_open=self._project_macro_open_ns,
+                    inherited_macro_close=self._project_macro_close_ns,
+                )
                 tree = parser.parse_file()
                 file_trees[cf_rel] = tree
+                self._project_macro_open_ns.update(parser.macro_open_ns)
+                self._project_macro_close_ns.update(parser.macro_close_ns)
                 for c_name, c_obj in tree.classes.items():
                     self._all_classes[c_name] = c_obj
                     self._all_classes[c_obj.fqcn] = c_obj

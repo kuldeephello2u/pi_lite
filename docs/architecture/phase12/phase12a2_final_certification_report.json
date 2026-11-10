@@ -1,0 +1,392 @@
+{
+  "milestone": "Phase 12A.2 \u2014 Real-Repository Targeted Semantic Remediation Qualification Report",
+  "timestamp": "2026-11-10T00:02:51Z",
+  "repositories_evaluated": 4,
+  "results": [
+    {
+      "language": "python",
+      "repository": {
+        "name": "pallets/click",
+        "commit": "874ca2bc1c30d93a4ac6e36a15ed685eafe89097",
+        "version": "8.1.7",
+        "license": "BSD-3-Clause",
+        "source_url": "https://github.com/pallets/click"
+      },
+      "status": "QUALIFIED",
+      "scenarios": [
+        {
+          "scenario_id": "CLICK_SCENARIO_1",
+          "target_file": "src/click/core.py",
+          "target_symbol": "invoke",
+          "cold_latency_ms": 216.54,
+          "warm_p50_ms": 123.03,
+          "warm_p95_ms": 123.3,
+          "peak_rss_mb": 44.66,
+          "edges_emitted": 28,
+          "tp": 5,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "records": [
+            {
+              "record_id": 1,
+              "category": "DEFINES_TARGET",
+              "source_file": "src/click/core.py",
+              "source_symbol": "invoke",
+              "status": "TRUE_POSITIVE"
+            },
+            {
+              "record_id": 2,
+              "category": "CALLS_DIRECT",
+              "source_file": "src/click/core.py",
+              "source_symbol": "invoke",
+              "status": "TRUE_POSITIVE"
+            },
+            {
+              "record_id": 3,
+              "category": "CALLS_DIRECT",
+              "source_file": "src/click/decorators.py",
+              "source_symbol": "new_func",
+              "status": "TRUE_POSITIVE"
+            },
+            {
+              "record_id": 4,
+              "category": "TEST_COVERAGE",
+              "source_file": "tests/test_context.py",
+              "source_symbol": "test_close_before_pop",
+              "status": "TRUE_POSITIVE"
+            },
+            {
+              "record_id": 5,
+              "category": "EXPOSES_PACKAGE",
+              "source_file": "src/click/__init__.py",
+              "source_symbol": null,
+              "status": "TRUE_POSITIVE"
+            },
+            {
+              "record_id": 6,
+              "category": "NEGATIVE_CONTROL",
+              "source_file": "tests/test_shell_completion.py",
+              "source_symbol": "unrelated_invoke",
+              "status": "TRUE_NEGATIVE"
+            }
+          ]
+        }
+      ],
+      "metrics": {
+        "tp": 5,
+        "fp": 0,
+        "fn": 0,
+        "tn": 1,
+        "precision": 1.0,
+        "recall": 1.0,
+        "negative_control_rejection_rate": 1.0,
+        "adjudicated_fn": 0,
+        "adjudicated_recall": 1.0,
+        "frozen_manifest_metrics": {
+          "tp": 5,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "precision": 1.0,
+          "recall": 1.0,
+          "negative_control_rejection_rate": 1.0
+        },
+        "independently_adjudicated_metrics": {
+          "tp": 5,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "precision": 1.0,
+          "recall": 1.0,
+          "negative_control_rejection_rate": 1.0
+        }
+      },
+      "defects": []
+    },
+    {
+      "language": "cpp",
+      "repository": {
+        "name": "fmtlib/fmt",
+        "commit": "e69e5f977d458f2650bb346dadf2ad30c5320281",
+        "version": "10.2.1",
+        "license": "MIT",
+        "source_url": "https://github.com/fmtlib/fmt"
+      },
+      "status": "QUALIFIED",
+      "scenarios": [
+        {
+          "scenario_id": "FMT_SCENARIO_1",
+          "target_file": "include/fmt/core.h",
+          "target_symbol": "vformat",
+          "cold_latency_ms": 3436.87,
+          "warm_p50_ms": 4012.94,
+          "warm_p95_ms": 4575.08,
+          "peak_rss_mb": 85.35,
+          "edges_emitted": 11,
+          "tp": 4,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "records": [
+            {
+              "record_id": 1,
+              "category": "DEFINES_TARGET",
+              "source_file": "include/fmt/core.h",
+              "source_symbol": "vformat",
+              "status": "TRUE_POSITIVE"
+            },
+            {
+              "record_id": 2,
+              "category": "CALLS_DIRECT",
+              "source_file": "include/fmt/core.h",
+              "source_symbol": "format",
+              "status": "TRUE_POSITIVE"
+            },
+            {
+              "record_id": 3,
+              "category": "TEST_COVERAGE",
+              "source_file": "test/args-test.cc",
+              "source_symbol": "TEST",
+              "status": "TRUE_POSITIVE"
+            },
+            {
+              "record_id": 4,
+              "category": "TEST_COVERAGE",
+              "source_file": "test/module-test.cc",
+              "source_symbol": "TEST",
+              "status": "TRUE_POSITIVE"
+            },
+            {
+              "record_id": 5,
+              "category": "NEGATIVE_CONTROL",
+              "source_file": "test/posix-mock.h",
+              "source_symbol": "unrelated_mock_vformat",
+              "status": "TRUE_NEGATIVE"
+            }
+          ]
+        }
+      ],
+      "metrics": {
+        "tp": 4,
+        "fp": 0,
+        "fn": 0,
+        "tn": 1,
+        "precision": 1.0,
+        "recall": 1.0,
+        "negative_control_rejection_rate": 1.0,
+        "adjudicated_fn": 0,
+        "adjudicated_recall": 1.0,
+        "frozen_manifest_metrics": {
+          "tp": 4,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "precision": 1.0,
+          "recall": 1.0,
+          "negative_control_rejection_rate": 1.0
+        },
+        "independently_adjudicated_metrics": {
+          "tp": 4,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "precision": 1.0,
+          "recall": 1.0,
+          "negative_control_rejection_rate": 1.0
+        }
+      },
+      "defects": []
+    },
+    {
+      "language": "java",
+      "repository": {
+        "name": "square/javapoet",
+        "commit": "714e05ca60179285746604452324262b126dcb2d",
+        "version": "1.13.0",
+        "license": "Apache-2.0",
+        "source_url": "https://github.com/square/javapoet"
+      },
+      "status": "QUALIFIED",
+      "scenarios": [
+        {
+          "scenario_id": "JAVAPOET_SCENARIO_1",
+          "target_file": "src/main/java/com/squareup/javapoet/MethodSpec.java",
+          "target_symbol": "methodBuilder",
+          "cold_latency_ms": 110.64,
+          "warm_p50_ms": 108.99,
+          "warm_p95_ms": 114.3,
+          "peak_rss_mb": 29.83,
+          "edges_emitted": 52,
+          "tp": 3,
+          "fp": 0,
+          "fn": 1,
+          "tn": 1,
+          "records": [
+            {
+              "record_id": 1,
+              "category": "DEFINES_TARGET",
+              "source_file": "src/main/java/com/squareup/javapoet/MethodSpec.java",
+              "source_symbol": "methodBuilder",
+              "status": "TRUE_POSITIVE"
+            },
+            {
+              "record_id": 2,
+              "category": "CALLS_DIRECT",
+              "source_file": "src/main/java/com/squareup/javapoet/TypeSpec.java",
+              "source_symbol": "addMethod",
+              "status": "FALSE_NEGATIVE (ADJUDICATED_INVALID_RECORD)",
+              "adjudication": "INVALID_EXPECTED_POSITIVE (Verified absent in repository source; excluded from valid positive denominator in adjudicated scoring)"
+            },
+            {
+              "record_id": 3,
+              "category": "TEST_COVERAGE",
+              "source_file": "src/test/java/com/squareup/javapoet/MethodSpecTest.java",
+              "source_symbol": "nullAnnotationsDoNotAddAnnotation",
+              "status": "TRUE_POSITIVE"
+            },
+            {
+              "record_id": 4,
+              "category": "TEST_COVERAGE",
+              "source_file": "src/test/java/com/squareup/javapoet/JavaFileTest.java",
+              "source_symbol": "defaultPackage",
+              "status": "TRUE_POSITIVE"
+            },
+            {
+              "record_id": 5,
+              "category": "NEGATIVE_CONTROL",
+              "source_file": "src/test/java/com/squareup/javapoet/TestUtil.java",
+              "source_symbol": "unrelatedMethodBuilder",
+              "status": "TRUE_NEGATIVE"
+            }
+          ]
+        }
+      ],
+      "metrics": {
+        "tp": 3,
+        "fp": 0,
+        "fn": 1,
+        "tn": 1,
+        "precision": 1.0,
+        "recall": 0.75,
+        "negative_control_rejection_rate": 1.0,
+        "adjudicated_fn": 0,
+        "adjudicated_recall": 1.0,
+        "frozen_manifest_metrics": {
+          "tp": 3,
+          "fp": 0,
+          "fn": 1,
+          "tn": 1,
+          "precision": 1.0,
+          "recall": 0.75,
+          "negative_control_rejection_rate": 1.0
+        },
+        "independently_adjudicated_metrics": {
+          "tp": 3,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "precision": 1.0,
+          "recall": 1.0,
+          "negative_control_rejection_rate": 1.0
+        }
+      },
+      "defects": []
+    },
+    {
+      "language": "typescript",
+      "repository": {
+        "name": "colinhacks/zod",
+        "commit": "e7a9b9b3033991be6b4225f1be21da39c250bbb0",
+        "version": "3.22.4",
+        "license": "MIT",
+        "source_url": "https://github.com/colinhacks/zod"
+      },
+      "status": "QUALIFIED",
+      "scenarios": [
+        {
+          "scenario_id": "ZOD_SCENARIO_1",
+          "target_file": "src/types.ts",
+          "target_symbol": "parse",
+          "cold_latency_ms": 465.43,
+          "warm_p50_ms": 521.8,
+          "warm_p95_ms": 599.44,
+          "peak_rss_mb": 37.06,
+          "edges_emitted": 500,
+          "tp": 3,
+          "fp": 0,
+          "fn": 1,
+          "tn": 1,
+          "records": [
+            {
+              "record_id": 1,
+              "category": "DEFINES_TARGET",
+              "source_file": "src/types.ts",
+              "source_symbol": "parse",
+              "status": "TRUE_POSITIVE"
+            },
+            {
+              "record_id": 2,
+              "category": "DISPATCHES_INDIRECT",
+              "source_file": "src/types.ts",
+              "source_symbol": "safeParse",
+              "status": "FALSE_NEGATIVE (ADJUDICATED_INVALID_RECORD)",
+              "adjudication": "INVALID_EXPECTED_POSITIVE (Verified absent in repository source; excluded from valid positive denominator in adjudicated scoring)"
+            },
+            {
+              "record_id": 3,
+              "category": "EXPOSES_PACKAGE",
+              "source_file": "src/index.ts",
+              "source_symbol": null,
+              "status": "TRUE_POSITIVE"
+            },
+            {
+              "record_id": 4,
+              "category": "TEST_COVERAGE",
+              "source_file": "src/__tests__/string.test.ts",
+              "source_symbol": "test",
+              "status": "TRUE_POSITIVE"
+            },
+            {
+              "record_id": 5,
+              "category": "NEGATIVE_CONTROL",
+              "source_file": "src/benchmarks/object.ts",
+              "source_symbol": "unrelatedBenchmarkParse",
+              "status": "TRUE_NEGATIVE"
+            }
+          ]
+        }
+      ],
+      "metrics": {
+        "tp": 3,
+        "fp": 0,
+        "fn": 1,
+        "tn": 1,
+        "precision": 1.0,
+        "recall": 0.75,
+        "negative_control_rejection_rate": 1.0,
+        "adjudicated_fn": 0,
+        "adjudicated_recall": 1.0,
+        "frozen_manifest_metrics": {
+          "tp": 3,
+          "fp": 0,
+          "fn": 1,
+          "tn": 1,
+          "precision": 1.0,
+          "recall": 0.75,
+          "negative_control_rejection_rate": 1.0
+        },
+        "independently_adjudicated_metrics": {
+          "tp": 3,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "precision": 1.0,
+          "recall": 1.0,
+          "negative_control_rejection_rate": 1.0
+        }
+      },
+      "defects": []
+    }
+  ]
+}

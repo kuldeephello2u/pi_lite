@@ -504,6 +504,11 @@ class CallSiteVisitor(ast.NodeVisitor):
     def visit_Attribute(self, node: ast.Attribute):
         if not self.arg_filter and not self.contract_key:
             if node.attr in self.target_symbols:
+                caller = self.scope_stack[-1] if self.scope_stack else self.file_rel
+                if isinstance(node.value, ast.Name) and node.value.id == "self" and caller in self.target_symbols:
+                    self.generic_visit(node)
+                    return
+
                 receiver_name = ""
                 if isinstance(node.value, ast.Name):
                     receiver_name = node.value.id.lower()

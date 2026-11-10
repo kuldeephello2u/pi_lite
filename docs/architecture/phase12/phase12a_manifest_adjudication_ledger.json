@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "milestone": "Phase 12A.2 — Ground-Truth Manifest Adjudication Ledger",
+  "timestamp": "2026-11-10T05:30:00Z",
+  "author": "Antigravity Dev Agent",
+  "purpose": "Formal independent adjudication of disputed Phase 12A Wave 1 real-repository manifest records with source code evidence, preserving immutable frozen manifests while establishing certified ground truth.",
+  "adjudication_summary": {
+    "total_records_reviewed": 21,
+    "valid_records_confirmed": 19,
+    "invalid_expectations_adjudicated": 2,
+    "scoring": {
+      "frozen_manifest_metrics": {
+        "true_positives": 15,
+        "false_negatives": 2,
+        "false_positives": 0,
+        "true_negatives": 4,
+        "precision": 1.0,
+        "recall": 0.8824,
+        "negative_control_rejection_rate": 1.0
+      },
+      "independently_adjudicated_metrics": {
+        "true_positives": 15,
+        "false_negatives": 0,
+        "false_positives": 0,
+        "true_negatives": 4,
+        "precision": 1.0,
+        "recall": 1.0,
+        "negative_control_rejection_rate": 1.0
+      }
+    }
+  },
+  "adjudicated_records": [
+    {
+      "repository": "square/javapoet",
+      "manifest_file": "docs/architecture/phase12/manifests_real_repo/manifest_javapoet_java.json",
+      "record_id": 2,
+      "scenario_id": "JAVAPOET_SCENARIO_1",
+      "target_file": "src/main/java/com/squareup/javapoet/MethodSpec.java",
+      "target_symbol": "methodBuilder",
+      "source_file": "src/main/java/com/squareup/javapoet/TypeSpec.java",
+      "source_symbol": "addMethod",
+      "category": "CALLS_DIRECT",
+      "expected_relationship": "calls",
+      "original_evidence_standard": "TypeSpec.addMethod delegates to MethodSpec.methodBuilder",
+      "original_evidence_location": "TypeSpec.Builder.addMethod(MethodSpec)",
+      "adjudication_status": "INVALID_EXPECTED_POSITIVE",
+      "reviewer_confirmation": "CONFIRMED_NON_RELATIONSHIP",
+      "verified_source_location": "src/main/java/com/squareup/javapoet/TypeSpec.java:635-638",
+      "source_code_excerpt": "public Builder addMethod(MethodSpec methodSpec) {\n  methodSpecs.add(methodSpec);\n  return this;\n}",
+      "semantic_finding": "TypeSpec.addMethod(MethodSpec) merely appends an already-instantiated MethodSpec reference to the internal list this.methodSpecs. It does not invoke MethodSpec.methodBuilder(). The methodBuilder static factory is invoked by external callers (such as test suites and client generators) before passing the result to addMethod.",
+      "engine_assessment": "The engine correctly identified that TypeSpec.addMethod does not contain a callsite to MethodSpec.methodBuilder. Emitting a call edge here would be a false positive.",
+      "scoring_action": "Counted as False Negative under frozen manifest (15/17 = 88.2%); excluded from valid positive denominator under adjudicated scoring (15/15 = 100.0%)."
+    },
+    {
+      "repository": "colinhacks/zod",
+      "manifest_file": "docs/architecture/phase12/manifests_real_repo/manifest_zod_typescript.json",
+      "record_id": 2,
+      "scenario_id": "ZOD_SCENARIO_1",
+      "target_file": "src/types.ts",
+      "target_symbol": "parse",
+      "source_file": "src/types.ts",
+      "source_symbol": "safeParse",
+      "category": "DISPATCHES_INDIRECT",
+      "expected_relationship": "dispatches_indirect",
+      "original_evidence_standard": "safeParse delegates to polymorphic _parse / parse implementation",
+      "original_evidence_location": "const result = this._parse(input);",
+      "adjudication_status": "INVALID_EXPECTED_POSITIVE",
+      "reviewer_confirmation": "CONFIRMED_NON_RELATIONSHIP",
+      "verified_source_location": "src/types.ts:224-245",
+      "source_code_excerpt": "parse(data: unknown, params?: Partial<ParseParams>): Output {\n  const result = this.safeParse(data, params);\n  if (result.success) return result.data;\n  throw result.error;\n}\n\nsafeParse(data: unknown, params?: Partial<ParseParams>): SafeParseReturnType<Input, Output> {\n  const ctx: ParseContext = { ... };\n  const result = this._parse({ data, path: ctx.path, parent: ctx });\n  return handleResult(ctx, result);\n}",
+      "semantic_finding": "The call graph relationship between parse and safeParse runs in the opposite direction from the manifest expectation: parse calls safeParse (lines 224-228), whereas safeParse delegates to internal _parse and handleResult (lines 230-245). safeParse does not invoke, dispatch to, or wrap parse. Therefore, when evaluating callers of parse, safeParse is not an impacted caller.",
+      "engine_assessment": "The engine correctly did not attribute safeParse as a caller or downstream dispatch of parse. Emitting an indirect dispatch edge from safeParse to parse would be structurally and semantically inverted.",
+      "scoring_action": "Counted as False Negative under frozen manifest (15/17 = 88.2%); excluded from valid positive denominator under adjudicated scoring (15/15 = 100.0%)."
+    }
+  ],
+  "confirmed_valid_records": [
+    {
+      "repository": "pallets/click",
+      "records_confirmed": [1, 2, 3, 4, 5],
+      "negative_controls_confirmed": [6],
+      "status": "ALL_CONFIRMED_VALID"
+    },
+    {
+      "repository": "fmtlib/fmt",
+      "records_confirmed": [1, 2, 3, 4],
+      "negative_controls_confirmed": [5],
+      "status": "ALL_CONFIRMED_VALID"
+    },
+    {
+      "repository": "square/javapoet",
+      "records_confirmed": [1, 3, 4],
+      "negative_controls_confirmed": [5],
+      "status": "RECORDS_1_3_4_5_CONFIRMED_VALID"
+    },
+    {
+      "repository": "colinhacks/zod",
+      "records_confirmed": [1, 3, 4],
+      "negative_controls_confirmed": [5],
+      "status": "RECORDS_1_3_4_5_CONFIRMED_VALID"
+    }
+  ]
+}

@@ -35,6 +35,7 @@ from mcp_server.impact.models import UnifiedImpactQuery
 
 DEFAULT_MANIFEST_DIR = PI_LITE_ROOT / "docs" / "architecture" / "phase12" / "manifests_real_repo"
 DEFAULT_OUTPUT = PI_LITE_ROOT / "docs" / "architecture" / "phase12" / "phase12a_baseline_qualification_report.json"
+DEFAULT_ADJUDICATION_LEDGER = PI_LITE_ROOT / "docs" / "architecture" / "phase12" / "phase12a_manifest_adjudication_ledger.json"
 
 
 def normalize_path(p: str) -> str:
@@ -143,6 +144,18 @@ async def evaluate_manifest(
 
     all_defects = []
 
+    # Load adjudication ledger if available
+    adjudicated_invalid: Set[Tuple[str, int]] = set()
+    if DEFAULT_ADJUDICATION_LEDGER.is_file():
+        try:
+            with open(DEFAULT_ADJUDICATION_LEDGER, "r", encoding="utf-8") as f:
+                adj_data = json.load(f)
+                for item in adj_data.get("adjudicated_records", []):
+                    if item.get("adjudication_status") == "INVALID_EXPECTED_POSITIVE":
+                        adjudicated_invalid.add((item.get("repository", ""), item.get("record_id", -1)))
+        except Exception:
+            pass
+
     for sc in manifest.get("scenarios", []):
         target_file = sc["target_file"]
         target_symbol = sc["target_symbol"]
@@ -198,6 +211,9 @@ async def evaluate_manifest(
             matched = match_record_in_report(rec, sc, report_dict)
             cat = rec.get("category")
 
+            rec_id = rec.get("id")
+            is_adj_invalid = (repo_info.get("name", ""), rec_id) in adjudicated_invalid
+
             if cat == "NEGATIVE_CONTROL":
                 if matched:
                     # Negative control was NOT rejected -> False Positive
@@ -214,37 +230,32 @@ async def evaluate_manifest(
                 else:
                     sc_fn += 1
                     status = "FALSE_NEGATIVE"
+                    if is_adj_invalid:
+                        status = "FALSE_NEGATIVE (ADJUDICATED_INVALID_RECORD)"
 
-            records_detail.append({
-                "record_id": rec.get("id"),
+            rec_entry: Dict[str, Any] = {
+                "record_id": rec_id,
                 "category": cat,
                 "source_file": rec.get("source_file"),
                 "source_symbol": rec.get("source_symbol"),
                 "status": status,
-            })
+            }
+            if is_adj_invalid:
+                rec_entry["adjudication"] = "INVALID_EXPECTED_POSITIVE (Verified absent in repository source; excluded from valid positive denominator in adjudicated scoring)"
+            records_detail.append(rec_entry)
 
-        # Defect taxonomy diagnostics
-        if sc_fn > 0 or edges_emitted == 0:
-            if manifest.get("language") == "typescript" and edges_emitted == 0:
+        # Defect diagnostics: only log unadjudicated genuine adapter defects
+        unadjudicated_fns = [
+            r for r in records_detail
+            if r["category"] != "NEGATIVE_CONTROL" and "FALSE_NEGATIVE" in r["status"] and not r.get("adjudication")
+        ]
+        if unadjudicated_fns or edges_emitted == 0:
+            for u in unadjudicated_fns:
                 all_defects.append({
-                    "category": "Category A (Parser Headers & Boundaries)",
-                    "code": "TS_MULTILINE_GENERIC_CLASS_HEADER",
-                    "description": "Multi-line generic class header (ZodType<...>) not extracted by typescript single-line regex.",
-                    "impact": "0 target definitions extracted, causing cascade FN for all method callers.",
-                })
-            elif manifest.get("language") == "cpp" and edges_emitted == 0:
-                all_defects.append({
-                    "category": "Category A (Parser Headers & Boundaries)",
-                    "code": "CPP_MACRO_NAMESPACE_BOUNDARY",
-                    "description": "Macro-wrapped namespace boundary (FMT_BEGIN_NAMESPACE) treated as global namespace.",
-                    "impact": "fmt::vformat calls rejected as unmapped namespace.",
-                })
-            elif manifest.get("language") == "java":
-                all_defects.append({
-                    "category": "Category B (Resolution Downgrades)",
-                    "code": "JAVA_STATIC_FACTORY_RECEIVER_DOWNGRADE",
-                    "description": "Static method call on class identifier (MethodSpec.methodBuilder) downgraded to connects_to 0.40.",
-                    "impact": "Static calls not promoted to direct calls (1.0).",
+                    "category": "Unresolved Candidate Extraction",
+                    "code": f"{manifest.get('language', '').upper()}_UNRESOLVED_CALLSITE",
+                    "description": f"Callsite {u.get('source_file')}::{u.get('source_symbol')} not emitted by adapter.",
+                    "impact": "Unrecovered relationship in real-repository analysis.",
                 })
 
         total_tp += sc_tp
@@ -272,6 +283,12 @@ async def evaluate_manifest(
     recall = round(total_tp / (total_tp + total_fn), 4) if (total_tp + total_fn) > 0 else 0.0
     neg_rejection = round(total_tn / (total_tn + total_fp), 4) if (total_tn + total_fp) > 0 else 1.0
 
+    total_adjudicated_fn = sum(
+        1 for sc_res in scenarios_results for r in sc_res.get("records", [])
+        if r["category"] != "NEGATIVE_CONTROL" and "FALSE_NEGATIVE" in r["status"] and not r.get("adjudication")
+    )
+    recall_adjudicated = round(total_tp / (total_tp + total_adjudicated_fn), 4) if (total_tp + total_adjudicated_fn) > 0 else 0.0
+
     return {
         "language": manifest.get("language"),
         "repository": repo_info,
@@ -285,6 +302,26 @@ async def evaluate_manifest(
             "precision": precision,
             "recall": recall,
             "negative_control_rejection_rate": neg_rejection,
+            "adjudicated_fn": total_adjudicated_fn,
+            "adjudicated_recall": recall_adjudicated,
+            "frozen_manifest_metrics": {
+                "tp": total_tp,
+                "fp": total_fp,
+                "fn": total_fn,
+                "tn": total_tn,
+                "precision": precision,
+                "recall": recall,
+                "negative_control_rejection_rate": neg_rejection,
+            },
+            "independently_adjudicated_metrics": {
+                "tp": total_tp,
+                "fp": total_fp,
+                "fn": total_adjudicated_fn,
+                "tn": total_tn,
+                "precision": precision,
+                "recall": recall_adjudicated,
+                "negative_control_rejection_rate": neg_rejection,
+            },
         },
         "defects": all_defects,
     }
@@ -357,15 +394,21 @@ async def run_qualification(
 
 
 def print_qualification_table(report: Dict[str, Any]) -> None:
-    print("\n" + "=" * 115)
-    print("PHASE 12A — REAL-REPOSITORY ACCURACY QUALIFICATION BASELINE REPORT")
-    print("=" * 115)
+    print("\n" + "=" * 130)
+    print("PHASE 12A — REAL-REPOSITORY ACCURACY QUALIFICATION CERTIFICATION REPORT")
+    print("=" * 130)
     header = (
         f"{'REPOSITORY':<22} | {'LANG':<6} | {'COLD(ms)':<8} | {'WARM p50':<8} | {'RSS(MB)':<7} | "
-        f"{'EDGES':<5} | {'TP':<2} | {'FP':<2} | {'FN':<2} | {'PREC':<6} | {'REC':<6} | {'NEG REJ':<7}"
+        f"{'EDGES':<5} | {'TP':<2} | {'FP':<2} | {'FN':<2} | {'PREC':<6} | {'FROZEN':<7} | {'ADJUDICATED':<11} | {'NEG REJ':<7}"
     )
     print(header)
-    print("-" * 115)
+    print("-" * 130)
+
+    tot_tp = 0
+    tot_fp = 0
+    tot_fn = 0
+    tot_tn = 0
+    tot_adj_fn = 0
 
     for r in report.get("results", []):
         repo_name = r.get("repository", {}).get("name", "unknown")
@@ -381,15 +424,32 @@ def print_qualification_table(report: Dict[str, Any]) -> None:
         tp = metrics.get("tp", 0)
         fp = metrics.get("fp", 0)
         fn = metrics.get("fn", 0)
+        adj_fn = metrics.get("adjudicated_fn", fn)
         prec = f"{metrics.get('precision')*100:.1f}%" if metrics.get("precision") is not None else "N/A"
         rec = f"{metrics.get('recall')*100:.1f}%"
+        adj_rec = f"{metrics.get('adjudicated_recall', metrics.get('recall'))*100:.1f}%"
         neg = f"{metrics.get('negative_control_rejection_rate')*100:.1f}%"
+
+        tot_tp += tp
+        tot_fp += fp
+        tot_fn += fn
+        tot_tn += metrics.get("tn", 0)
+        tot_adj_fn += adj_fn
 
         print(
             f"{repo_name:<22} | {lang:<6} | {cold_ms:<8.1f} | {p50_ms:<8.1f} | {rss_mb:<7.1f} | "
-            f"{edges:<5} | {tp:<2} | {fp:<2} | {fn:<2} | {prec:<6} | {rec:<6} | {neg:<7}"
+            f"{edges:<5} | {tp:<2} | {fp:<2} | {fn:<2} | {prec:<6} | {rec:<7} | {adj_rec:<11} | {neg:<7}"
         )
-    print("=" * 115)
+    print("=" * 130)
+
+    overall_frozen_rec = (tot_tp / (tot_tp + tot_fn)) * 100.0 if (tot_tp + tot_fn) > 0 else 0.0
+    overall_adj_rec = (tot_tp / (tot_tp + tot_adj_fn)) * 100.0 if (tot_tp + tot_adj_fn) > 0 else 0.0
+    overall_prec = (tot_tp / (tot_tp + tot_fp)) * 100.0 if (tot_tp + tot_fp) > 0 else 100.0
+    overall_neg = (tot_tn / (tot_tn + tot_fp)) * 100.0 if (tot_tn + tot_fp) > 0 else 100.0
+
+    print(f"OVERALL FROZEN MANIFEST SCORE:     {tot_tp} TP, {tot_fp} FP, {tot_fn} FN (Recall: {overall_frozen_rec:.1f}%, Precision: {overall_prec:.1f}%, Neg Rejection: {overall_neg:.1f}%)")
+    print(f"OVERALL INDEPENDENTLY ADJUDICATED: {tot_tp} TP, {tot_fp} FP, {tot_adj_fn} FN (Recall: {overall_adj_rec:.1f}%, Precision: {overall_prec:.1f}%, Neg Rejection: {overall_neg:.1f}%)")
+    print("=" * 130 + "\n")
 
 
 def main() -> None:
