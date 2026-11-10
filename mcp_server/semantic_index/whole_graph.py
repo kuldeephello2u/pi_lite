@@ -274,6 +274,13 @@ def _utc_now() -> str:
 
 
 def _peak_rss_mb() -> float:
+    try:
+        for line in Path("/proc/self/status").read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("VmHWM:"):
+                kb = float(line.split(":", 1)[1].strip().split()[0])
+                return round(kb / 1024.0, 2)
+    except (OSError, ValueError, IndexError):
+        pass
     return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 2)
 
 
@@ -1454,6 +1461,8 @@ class WholeGraphBuildMetrics:
     callsite_count: int
     dependency_count: int
     edge_count: int
+    fingerprint_ms: float = 0.0
+    target_specific_production_scans_count: int = 0
 
 
 def discover_language_files(root: Path, language: str) -> list[str]:
@@ -1487,13 +1496,16 @@ class WholeGraphIndexBuilder:
         language: str,
         *,
         config: Optional[ConfigFingerprint] = None,
+        fault_inject_stage: Optional[str] = None,
     ) -> WholeGraphBuildMetrics:
         t_start = time.perf_counter()
         root = Path(workspace_root).resolve()
         ws_id = canonical_workspace_id(root)
+        t_fp0 = time.perf_counter()
         cfg = config or capture_config_fingerprint(root)
         rel_files = discover_language_files(root, language)
         snap = capture_source_snapshot(root, allow_non_git_walk=True)
+        fingerprint_ms = round((time.perf_counter() - t_fp0) * 1000.0, 3)
 
         if language == "python":
             extracted = _extract_python_workspace(root, rel_files)
@@ -1506,7 +1518,15 @@ class WholeGraphIndexBuilder:
 
         gen_id = compute_generation_id(ws_id, snap, cfg, schema_version=f"{WHOLE_GRAPH_SCHEMA_VERSION}:{language}")
         t_pers0 = time.perf_counter()
-        self._publish_generation(ws_id, gen_id, snap, cfg, language, extracted)
+        self._publish_generation(
+            ws_id,
+            gen_id,
+            snap,
+            cfg,
+            language,
+            extracted,
+            fault_inject_stage=fault_inject_stage,
+        )
         persist_ms = round((time.perf_counter() - t_pers0) * 1000.0, 3)
 
         return WholeGraphBuildMetrics(
@@ -1527,6 +1547,8 @@ class WholeGraphIndexBuilder:
             callsite_count=len(extracted.callsites),
             dependency_count=len(extracted.dependencies),
             edge_count=len(extracted.edges),
+            fingerprint_ms=fingerprint_ms,
+            target_specific_production_scans_count=0,
         )
 
     def build_incremental(
@@ -1535,20 +1557,23 @@ class WholeGraphIndexBuilder:
         language: str,
         *,
         config: Optional[ConfigFingerprint] = None,
+        fault_inject_stage: Optional[str] = None,
     ) -> WholeGraphBuildMetrics:
-        """Incrementally rebuild only dirty + transitively dependent files when snapshot/config allow."""
+        """Incrementally rebuild only dirty + transitively dependent files using pure SQL carry-forward."""
         t_start = time.perf_counter()
         root = Path(workspace_root).resolve()
         ws_id = canonical_workspace_id(root)
+        t_fp0 = time.perf_counter()
         cfg = config or capture_config_fingerprint(root)
         base_gen_id = self.store.get_active_generation_id(ws_id)
         if not base_gen_id:
-            return self.build_full(root, language, config=cfg)
+            return self.build_full(root, language, config=cfg, fault_inject_stage=fault_inject_stage)
 
         rel_files = discover_language_files(root, language)
         live_hashes, err = compute_effective_file_hashes(root, rel_files)
+        fingerprint_ms = round((time.perf_counter() - t_fp0) * 1000.0, 3)
         if err is not None:
-            m = self.build_full(root, language, config=cfg)
+            m = self.build_full(root, language, config=cfg, fault_inject_stage=fault_inject_stage)
             return WholeGraphBuildMetrics(**{**m.__dict__, "mode": "fallback_full"})
 
         conn = sqlite3.connect(f"file:{self.store.db_path}?mode=ro", uri=True, timeout=5.0)
@@ -1559,7 +1584,7 @@ class WholeGraphIndexBuilder:
             ).fetchone()
             if not gen_row or gen_row[1] != cfg.digest():
                 conn.close()
-                m = self.build_full(root, language, config=cfg)
+                m = self.build_full(root, language, config=cfg, fault_inject_stage=fault_inject_stage)
                 return WholeGraphBuildMetrics(**{**m.__dict__, "mode": "fallback_full"})
             base_files = {
                 str(r[0]): str(r[1])
@@ -1618,17 +1643,15 @@ class WholeGraphIndexBuilder:
                 total_build_ms=round((time.perf_counter() - t_start) * 1000.0, 3),
                 peak_rss_mb=_peak_rss_mb(),
                 db_footprint_bytes=self.store.db_footprint_bytes(),
-                symbol_count=0,
+                symbol_count=len(base_symbols),
                 callsite_count=0,
                 dependency_count=len(base_deps),
                 edge_count=0,
+                fingerprint_ms=fingerprint_ms,
+                target_specific_production_scans_count=0,
             )
 
-        diff_rep = SourceDiffReport(
-            added_files=added,
-            modified_files=modified,
-            deleted_files=deleted,
-        )
+        diff_rep = SourceDiffReport(added_files=added, modified_files=modified, deleted_files=deleted)
         closure = compute_reverse_invalidation_closure(
             diff=diff_rep,
             base_files=list(base_files.keys()),
@@ -1639,7 +1662,7 @@ class WholeGraphIndexBuilder:
             require_explicit_config_scope=False,
         )
         if closure.requires_full_rebuild:
-            m = self.build_full(root, language, config=cfg)
+            m = self.build_full(root, language, config=cfg, fault_inject_stage=fault_inject_stage)
             return WholeGraphBuildMetrics(**{**m.__dict__, "mode": "fallback_full"})
 
         rebuild_set = sorted(set(closure.rebuild_files) & set(rel_files))
@@ -1655,13 +1678,24 @@ class WholeGraphIndexBuilder:
             raise UnsupportedLanguageError(language)
         parse_ms = round((time.perf_counter() - t_p0) * 1000.0, 3)
 
-        # Merge reused rows from base_gen_id + newly parsed dirty_extracted rows
+        t_fp1 = time.perf_counter()
         snap = capture_source_snapshot(root, allow_non_git_walk=True)
         new_gen_id = compute_generation_id(ws_id, snap, cfg, schema_version=f"{WHOLE_GRAPH_SCHEMA_VERSION}:{language}:inc:{len(rebuild_set)}")
+        fingerprint_ms = round(fingerprint_ms + (time.perf_counter() - t_fp1) * 1000.0, 3)
 
         t_pers0 = time.perf_counter()
-        merged = self._merge_reused_and_dirty(base_gen_id, reused_set, dirty_extracted, len(rel_files))
-        self._publish_generation(ws_id, new_gen_id, snap, cfg, language, merged)
+        sym_cnt, cs_cnt, dep_cnt = self._publish_incremental_sql(
+            ws_id,
+            new_gen_id,
+            base_gen_id,
+            snap,
+            cfg,
+            language,
+            rel_files,
+            reused_set,
+            dirty_extracted,
+            fault_inject_stage=fault_inject_stage,
+        )
         persist_ms = round((time.perf_counter() - t_pers0) * 1000.0, 3)
 
         return WholeGraphBuildMetrics(
@@ -1678,120 +1712,262 @@ class WholeGraphIndexBuilder:
             total_build_ms=round((time.perf_counter() - t_start) * 1000.0, 3),
             peak_rss_mb=_peak_rss_mb(),
             db_footprint_bytes=self.store.db_footprint_bytes(),
-            symbol_count=len(merged.symbols),
-            callsite_count=len(merged.callsites),
-            dependency_count=len(merged.dependencies),
-            edge_count=len(merged.edges),
+            symbol_count=sym_cnt,
+            callsite_count=cs_cnt,
+            dependency_count=dep_cnt,
+            edge_count=0,
+            fingerprint_ms=fingerprint_ms,
+            target_specific_production_scans_count=0,
         )
 
-    def _merge_reused_and_dirty(
+    def _insert_extracted_rows(
         self,
-        base_gen_id: str,
-        reused_files: Sequence[str],
-        dirty_data: ExtractedWholeGraphData,
-        total_files: int,
-    ) -> ExtractedWholeGraphData:
-        reused_set = set(reused_files)
-        merged = ExtractedWholeGraphData(
-            files=list(dirty_data.files),
-            symbols=list(dirty_data.symbols),
-            edges=list(dirty_data.edges),
-            dependencies=list(dirty_data.dependencies),
-            callsites=list(dirty_data.callsites),
-            dynamic_boundaries=list(dirty_data.dynamic_boundaries),
-            file_metadata=dict(dirty_data.file_metadata),
-            source_files_count=total_files,
-            semantic_scans_count=dirty_data.semantic_scans_count,
-            parse_ms=dirty_data.parse_ms,
+        conn: sqlite3.Connection,
+        generation_id: str,
+        language: str,
+        extracted: ExtractedWholeGraphData,
+    ) -> None:
+        conn.executemany(
+            "INSERT INTO file_records (generation_id, rel_path, content_sha256, language, is_test, parse_status) VALUES (?, ?, ?, ?, ?, ?)",
+            [(generation_id, f.rel_path, f.content_sha256, f.language, int(f.is_test), f.parse_status) for f in extracted.files],
         )
-        conn = sqlite3.connect(f"file:{self.store.db_path}?mode=ro", uri=True, timeout=5.0)
+        conn.executemany(
+            "INSERT OR REPLACE INTO symbol_declarations (generation_id, symbol_uid, rel_path, name, container, kind, line_start, is_exported, metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (generation_id, s.symbol_uid, s.rel_path, s.name, s.container, s.kind, s.line_start, int(s.is_exported), json.dumps(s.metadata, sort_keys=True))
+                for s in extracted.symbols
+            ],
+        )
+        conn.executemany(
+            "INSERT OR IGNORE INTO semantic_dependencies (generation_id, dependent_path, dependency_target, dependency_kind, is_conservative, metadata_json) VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (generation_id, d.dependent_path, d.dependency_target, d.dependency_kind, int(d.is_conservative), json.dumps(d.metadata, sort_keys=True))
+                for d in extracted.dependencies
+            ],
+        )
+        conn.executemany(
+            """
+            INSERT INTO graph_callsites (
+                generation_id, callsite_id, caller_file, caller_symbol, caller_container,
+                callee_name, receiver_expr, receiver_bound_type, arg_count, arg_types_json,
+                line_number, is_test, is_conditional, conditional_reason, is_dynamic,
+                dynamic_kind, metadata_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    generation_id,
+                    c["callsite_id"],
+                    c["caller_file"],
+                    c.get("caller_symbol"),
+                    c.get("caller_container"),
+                    c["callee_name"],
+                    c.get("receiver_expr", ""),
+                    c.get("receiver_bound_type"),
+                    c.get("arg_count"),
+                    json.dumps(c.get("arg_types", []), sort_keys=True),
+                    int(c.get("line_number") or 1),
+                    int(bool(c.get("is_test"))),
+                    int(bool(c.get("is_conditional"))),
+                    c.get("conditional_reason"),
+                    int(bool(c.get("is_dynamic"))),
+                    c.get("dynamic_kind"),
+                    json.dumps(c.get("metadata", {}), sort_keys=True),
+                )
+                for c in extracted.callsites
+            ],
+        )
+        conn.executemany(
+            """
+            INSERT INTO graph_dynamic_boundaries (
+                generation_id, boundary_id, rel_path, caller_symbol, symbol_name,
+                line_number, boundary_kind, reason, metadata_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    generation_id,
+                    b["boundary_id"],
+                    b["rel_path"],
+                    b.get("caller_symbol"),
+                    b["symbol_name"],
+                    int(b.get("line_number") or 1),
+                    b["boundary_kind"],
+                    b["reason"],
+                    json.dumps(b.get("metadata", {}), sort_keys=True),
+                )
+                for b in extracted.dynamic_boundaries
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO graph_file_metadata (generation_id, rel_path, language, metadata_json) VALUES (?, ?, ?, ?)",
+            [(generation_id, rp, language, json.dumps(meta, sort_keys=True)) for rp, meta in extracted.file_metadata.items()],
+        )
+
+    def _finalize_generation(
+        self,
+        conn: sqlite3.Connection,
+        workspace_id: str,
+        generation_id: str,
+        snap: SourceSnapshot,
+        cfg: ConfigFingerprint,
+        language: str,
+        all_rel_files: Sequence[str],
+        is_truncated: bool,
+        now: str,
+        *,
+        fault_inject_stage: Optional[str] = None,
+    ) -> tuple[int, int, int]:
+        sym_cnt = int(conn.execute("SELECT COUNT(*) FROM symbol_declarations WHERE generation_id = ?", (generation_id,)).fetchone()[0])
+        cs_cnt = int(conn.execute("SELECT COUNT(*) FROM graph_callsites WHERE generation_id = ?", (generation_id,)).fetchone()[0])
+        dep_cnt = int(conn.execute("SELECT COUNT(*) FROM semantic_dependencies WHERE generation_id = ?", (generation_id,)).fetchone()[0])
+        file_cnt = int(conn.execute("SELECT COUNT(*) FROM file_records WHERE generation_id = ?", (generation_id,)).fetchone()[0])
+        dyn_files = sorted(
+            {str(r[0]) for r in conn.execute("SELECT DISTINCT rel_path FROM graph_dynamic_boundaries WHERE generation_id = ?", (generation_id,)).fetchall()}
+        )
+        cov_meta = {
+            "coverage_certificate_version": "12b4b.wg.v1",
+            "whole_graph_extraction": True,
+            "supports_unqueried_targets": True,
+            "precomputed_target_fanout_used": False,
+            "production_scans_per_target": 0,
+            "source_files_parsed": len(all_rel_files),
+            "external_callers_enumerated": not is_truncated,
+            "incomplete_provider_layers": ["services", "routes", "databases", "documentation"],
+        }
+        conn.execute(
+            """
+            INSERT INTO index_coverage (
+                generation_id, completeness_level, covered_files_json, covered_targets_json,
+                languages_covered_json, is_truncated, has_partial_provider, dynamic_gap_files_json, metadata_json
+            ) VALUES (?, ?, ?, '[]', ?, ?, 0, ?, ?)
+            """,
+            (
+                generation_id,
+                IndexCompletenessLevel.REPOSITORY_COMPLETE.value,
+                json.dumps(sorted(all_rel_files)),
+                json.dumps([language]),
+                int(is_truncated),
+                json.dumps(dyn_files),
+                json.dumps(cov_meta, sort_keys=True),
+            ),
+        )
+        if fault_inject_stage == "in_building_txn":
+            raise RuntimeError("Injected fault inside BUILDING transaction")
+        if fault_inject_stage == "before_publish":
+            conn.execute(
+                "UPDATE generations SET file_count = ?, symbol_count = ?, callsite_count = ?, dependency_count = ? WHERE generation_id = ?",
+                (file_cnt, sym_cnt, cs_cnt, dep_cnt, generation_id),
+            )
+            conn.commit()
+            raise RuntimeError("Injected fault before active promotion")
+
+        conn.execute(
+            "UPDATE generations SET status = 'RETIRED' WHERE workspace_id = ? AND status = 'ACTIVE'",
+            (workspace_id,),
+        )
+        conn.execute(
+            "UPDATE generations SET status = 'ACTIVE', published_at = ?, file_count = ?, symbol_count = ?, callsite_count = ?, dependency_count = ? WHERE generation_id = ?",
+            (now, file_cnt, sym_cnt, cs_cnt, dep_cnt, generation_id),
+        )
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO active_generation (
+                workspace_id, generation_id, source_snapshot_hash, config_fingerprint, published_at
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (workspace_id, generation_id, snap.digest(), cfg.digest(), now),
+        )
+        conn.commit()
+        return sym_cnt, cs_cnt, dep_cnt
+
+    def _publish_incremental_sql(
+        self,
+        workspace_id: str,
+        generation_id: str,
+        base_gen_id: str,
+        snap: SourceSnapshot,
+        cfg: ConfigFingerprint,
+        language: str,
+        all_rel_files: Sequence[str],
+        reused_files: Sequence[str],
+        dirty_extracted: ExtractedWholeGraphData,
+        *,
+        fault_inject_stage: Optional[str] = None,
+    ) -> tuple[int, int, int]:
+        now = _utc_now()
+        conn = sqlite3.connect(str(self.store.db_path), timeout=5.0)
         try:
-            for r in conn.execute(
-                "SELECT rel_path, content_sha256, language, is_test, parse_status FROM file_records WHERE generation_id = ?",
-                (base_gen_id,),
-            ).fetchall():
-                if r[0] in reused_set:
-                    merged.files.append(
-                        IndexedFileRecord(rel_path=str(r[0]), content_sha256=str(r[1]), language=str(r[2]), is_test=bool(r[3]), parse_status=str(r[4]))
-                    )
-            for r in conn.execute(
-                "SELECT symbol_uid, rel_path, name, container, kind, line_start, is_exported, metadata_json FROM symbol_declarations WHERE generation_id = ?",
-                (base_gen_id,),
-            ).fetchall():
-                if r[1] in reused_set:
-                    merged.symbols.append(
-                        IndexedSymbolRecord(
-                            symbol_uid=str(r[0]),
-                            rel_path=str(r[1]),
-                            name=str(r[2]),
-                            container=r[3],
-                            kind=str(r[4]),
-                            line_start=int(r[5]),
-                            is_exported=bool(r[6]),
-                            metadata=json.loads(r[7] or "{}"),
-                        )
-                    )
-            for r in conn.execute(
-                "SELECT dependent_path, dependency_target, dependency_kind, is_conservative, metadata_json FROM semantic_dependencies WHERE generation_id = ?",
-                (base_gen_id,),
-            ).fetchall():
-                if r[0] in reused_set:
-                    merged.dependencies.append(
-                        IndexedDependencyRecord(
-                            dependent_path=str(r[0]),
-                            dependency_target=str(r[1]),
-                            dependency_kind=str(r[2]),
-                            is_conservative=bool(r[3]),
-                            metadata=json.loads(r[4] or "{}"),
-                        )
-                    )
-            for r in conn.execute(
-                "SELECT callsite_id, caller_file, caller_symbol, caller_container, callee_name, receiver_expr, receiver_bound_type, arg_count, arg_types_json, line_number, is_test, is_conditional, conditional_reason, is_dynamic, dynamic_kind, metadata_json FROM graph_callsites WHERE generation_id = ?",
-                (base_gen_id,),
-            ).fetchall():
-                if r[1] in reused_set:
-                    merged.callsites.append({
-                        "callsite_id": str(r[0]),
-                        "caller_file": str(r[1]),
-                        "caller_symbol": r[2],
-                        "caller_container": r[3],
-                        "callee_name": str(r[4]),
-                        "receiver_expr": str(r[5]),
-                        "receiver_bound_type": r[6],
-                        "arg_count": r[7],
-                        "arg_types": json.loads(r[8] or "[]"),
-                        "line_number": int(r[9]),
-                        "is_test": bool(r[10]),
-                        "is_conditional": bool(r[11]),
-                        "conditional_reason": r[12],
-                        "is_dynamic": bool(r[13]),
-                        "dynamic_kind": r[14],
-                        "metadata": json.loads(r[15] or "{}"),
-                    })
-            for r in conn.execute(
-                "SELECT boundary_id, rel_path, caller_symbol, symbol_name, line_number, boundary_kind, reason, metadata_json FROM graph_dynamic_boundaries WHERE generation_id = ?",
-                (base_gen_id,),
-            ).fetchall():
-                if r[1] in reused_set:
-                    merged.dynamic_boundaries.append({
-                        "boundary_id": str(r[0]),
-                        "rel_path": str(r[1]),
-                        "caller_symbol": r[2],
-                        "symbol_name": str(r[3]),
-                        "line_number": int(r[4]),
-                        "boundary_kind": str(r[5]),
-                        "reason": str(r[6]),
-                        "metadata": json.loads(r[7] or "{}"),
-                    })
-            for r in conn.execute(
-                "SELECT rel_path, metadata_json FROM graph_file_metadata WHERE generation_id = ?",
-                (base_gen_id,),
-            ).fetchall():
-                if r[0] in reused_set:
-                    merged.file_metadata[str(r[0])] = json.loads(r[1] or "{}")
+            apply_sqlite_pragmas(conn, read_only=False)
+            conn.execute("DELETE FROM generations WHERE generation_id = ?", (generation_id,))
+            conn.execute(
+                """
+                INSERT INTO generations (
+                    generation_id, workspace_id, source_snapshot_hash, config_fingerprint,
+                    schema_version, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, 'BUILDING', ?)
+                """,
+                (generation_id, workspace_id, snap.digest(), cfg.digest(), WHOLE_GRAPH_SCHEMA_VERSION, now),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO config_metadata (config_fingerprint, payload_json) VALUES (?, ?)",
+                (cfg.digest(), json.dumps(asdict(cfg), sort_keys=True)),
+            )
+            if reused_files:
+                conn.execute("CREATE TEMP TABLE IF NOT EXISTS _wg_reused (rel_path TEXT PRIMARY KEY)")
+                conn.execute("DELETE FROM _wg_reused")
+                conn.executemany("INSERT INTO _wg_reused (rel_path) VALUES (?)", [(p,) for p in reused_files])
+                conn.execute(
+                    "INSERT INTO file_records (generation_id, rel_path, content_sha256, language, is_test, parse_status) "
+                    "SELECT ?, rel_path, content_sha256, language, is_test, parse_status FROM file_records "
+                    "WHERE generation_id = ? AND rel_path IN (SELECT rel_path FROM _wg_reused)",
+                    (generation_id, base_gen_id),
+                )
+                conn.execute(
+                    "INSERT INTO symbol_declarations (generation_id, symbol_uid, rel_path, name, container, kind, line_start, is_exported, metadata_json) "
+                    "SELECT ?, symbol_uid, rel_path, name, container, kind, line_start, is_exported, metadata_json FROM symbol_declarations "
+                    "WHERE generation_id = ? AND rel_path IN (SELECT rel_path FROM _wg_reused)",
+                    (generation_id, base_gen_id),
+                )
+                conn.execute(
+                    "INSERT INTO semantic_dependencies (generation_id, dependent_path, dependency_target, dependency_kind, is_conservative, metadata_json) "
+                    "SELECT ?, dependent_path, dependency_target, dependency_kind, is_conservative, metadata_json FROM semantic_dependencies "
+                    "WHERE generation_id = ? AND dependent_path IN (SELECT rel_path FROM _wg_reused)",
+                    (generation_id, base_gen_id),
+                )
+                conn.execute(
+                    "INSERT INTO graph_callsites (generation_id, callsite_id, caller_file, caller_symbol, caller_container, callee_name, receiver_expr, receiver_bound_type, arg_count, arg_types_json, line_number, is_test, is_conditional, conditional_reason, is_dynamic, dynamic_kind, metadata_json) "
+                    "SELECT ?, callsite_id, caller_file, caller_symbol, caller_container, callee_name, receiver_expr, receiver_bound_type, arg_count, arg_types_json, line_number, is_test, is_conditional, conditional_reason, is_dynamic, dynamic_kind, metadata_json FROM graph_callsites "
+                    "WHERE generation_id = ? AND caller_file IN (SELECT rel_path FROM _wg_reused)",
+                    (generation_id, base_gen_id),
+                )
+                conn.execute(
+                    "INSERT INTO graph_dynamic_boundaries (generation_id, boundary_id, rel_path, caller_symbol, symbol_name, line_number, boundary_kind, reason, metadata_json) "
+                    "SELECT ?, boundary_id, rel_path, caller_symbol, symbol_name, line_number, boundary_kind, reason, metadata_json FROM graph_dynamic_boundaries "
+                    "WHERE generation_id = ? AND rel_path IN (SELECT rel_path FROM _wg_reused)",
+                    (generation_id, base_gen_id),
+                )
+                conn.execute(
+                    "INSERT INTO graph_file_metadata (generation_id, rel_path, language, metadata_json) "
+                    "SELECT ?, rel_path, language, metadata_json FROM graph_file_metadata "
+                    "WHERE generation_id = ? AND rel_path IN (SELECT rel_path FROM _wg_reused)",
+                    (generation_id, base_gen_id),
+                )
+            self._insert_extracted_rows(conn, generation_id, language, dirty_extracted)
+            return self._finalize_generation(
+                conn,
+                workspace_id,
+                generation_id,
+                snap,
+                cfg,
+                language,
+                all_rel_files,
+                dirty_extracted.search_budget_exhausted,
+                now,
+                fault_inject_stage=fault_inject_stage,
+            )
         finally:
             conn.close()
-        return merged
 
     def _publish_generation(
         self,
@@ -1801,6 +1977,8 @@ class WholeGraphIndexBuilder:
         cfg: ConfigFingerprint,
         language: str,
         extracted: ExtractedWholeGraphData,
+        *,
+        fault_inject_stage: Optional[str] = None,
     ) -> None:
         now = _utc_now()
         conn = sqlite3.connect(str(self.store.db_path), timeout=5.0)
@@ -1833,127 +2011,19 @@ class WholeGraphIndexBuilder:
                 "INSERT OR REPLACE INTO config_metadata (config_fingerprint, payload_json) VALUES (?, ?)",
                 (cfg.digest(), json.dumps(asdict(cfg), sort_keys=True)),
             )
-            conn.executemany(
-                "INSERT INTO file_records (generation_id, rel_path, content_sha256, language, is_test, parse_status) VALUES (?, ?, ?, ?, ?, ?)",
-                [(generation_id, f.rel_path, f.content_sha256, f.language, int(f.is_test), f.parse_status) for f in extracted.files],
+            self._insert_extracted_rows(conn, generation_id, language, extracted)
+            self._finalize_generation(
+                conn,
+                workspace_id,
+                generation_id,
+                snap,
+                cfg,
+                language,
+                [f.rel_path for f in extracted.files],
+                extracted.search_budget_exhausted,
+                now,
+                fault_inject_stage=fault_inject_stage,
             )
-            conn.executemany(
-                "INSERT OR REPLACE INTO symbol_declarations (generation_id, symbol_uid, rel_path, name, container, kind, line_start, is_exported, metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                [
-                    (generation_id, s.symbol_uid, s.rel_path, s.name, s.container, s.kind, s.line_start, int(s.is_exported), json.dumps(s.metadata, sort_keys=True))
-                    for s in extracted.symbols
-                ],
-            )
-            conn.executemany(
-                "INSERT OR IGNORE INTO semantic_dependencies (generation_id, dependent_path, dependency_target, dependency_kind, is_conservative, metadata_json) VALUES (?, ?, ?, ?, ?, ?)",
-                [
-                    (generation_id, d.dependent_path, d.dependency_target, d.dependency_kind, int(d.is_conservative), json.dumps(d.metadata, sort_keys=True))
-                    for d in extracted.dependencies
-                ],
-            )
-            conn.executemany(
-                """
-                INSERT INTO graph_callsites (
-                    generation_id, callsite_id, caller_file, caller_symbol, caller_container,
-                    callee_name, receiver_expr, receiver_bound_type, arg_count, arg_types_json,
-                    line_number, is_test, is_conditional, conditional_reason, is_dynamic,
-                    dynamic_kind, metadata_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                [
-                    (
-                        generation_id,
-                        c["callsite_id"],
-                        c["caller_file"],
-                        c.get("caller_symbol"),
-                        c.get("caller_container"),
-                        c["callee_name"],
-                        c.get("receiver_expr", ""),
-                        c.get("receiver_bound_type"),
-                        c.get("arg_count"),
-                        json.dumps(c.get("arg_types", []), sort_keys=True),
-                        int(c.get("line_number") or 1),
-                        int(bool(c.get("is_test"))),
-                        int(bool(c.get("is_conditional"))),
-                        c.get("conditional_reason"),
-                        int(bool(c.get("is_dynamic"))),
-                        c.get("dynamic_kind"),
-                        json.dumps(c.get("metadata", {}), sort_keys=True),
-                    )
-                    for c in extracted.callsites
-                ],
-            )
-            conn.executemany(
-                """
-                INSERT INTO graph_dynamic_boundaries (
-                    generation_id, boundary_id, rel_path, caller_symbol, symbol_name,
-                    line_number, boundary_kind, reason, metadata_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                [
-                    (
-                        generation_id,
-                        b["boundary_id"],
-                        b["rel_path"],
-                        b.get("caller_symbol"),
-                        b["symbol_name"],
-                        int(b.get("line_number") or 1),
-                        b["boundary_kind"],
-                        b["reason"],
-                        json.dumps(b.get("metadata", {}), sort_keys=True),
-                    )
-                    for b in extracted.dynamic_boundaries
-                ],
-            )
-            conn.executemany(
-                "INSERT INTO graph_file_metadata (generation_id, rel_path, language, metadata_json) VALUES (?, ?, ?, ?)",
-                [(generation_id, rp, language, json.dumps(meta, sort_keys=True)) for rp, meta in extracted.file_metadata.items()],
-            )
-
-            cov_meta = {
-                "coverage_certificate_version": "12b4b.wg.v1",
-                "whole_graph_extraction": True,
-                "supports_unqueried_targets": True,
-                "precomputed_target_fanout_used": False,
-                "production_scans_per_target": 0,
-                "source_files_parsed": extracted.source_files_count,
-                "external_callers_enumerated": not extracted.search_budget_exhausted,
-                "incomplete_provider_layers": ["services", "routes", "databases", "documentation"],
-            }
-            conn.execute(
-                """
-                INSERT INTO index_coverage (
-                    generation_id, completeness_level, covered_files_json, covered_targets_json,
-                    languages_covered_json, is_truncated, has_partial_provider, dynamic_gap_files_json, metadata_json
-                ) VALUES (?, ?, ?, '[]', ?, ?, 0, ?, ?)
-                """,
-                (
-                    generation_id,
-                    IndexCompletenessLevel.REPOSITORY_COMPLETE.value,
-                    json.dumps(sorted(f.rel_path for f in extracted.files)),
-                    json.dumps([language]),
-                    int(extracted.search_budget_exhausted),
-                    json.dumps(sorted({b["rel_path"] for b in extracted.dynamic_boundaries})),
-                    json.dumps(cov_meta, sort_keys=True),
-                ),
-            )
-            conn.execute(
-                "UPDATE generations SET status = 'RETIRED' WHERE workspace_id = ? AND status = 'ACTIVE'",
-                (workspace_id,),
-            )
-            conn.execute(
-                "UPDATE generations SET status = 'ACTIVE', published_at = ? WHERE generation_id = ?",
-                (now, generation_id),
-            )
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO active_generation (
-                    workspace_id, generation_id, source_snapshot_hash, config_fingerprint, published_at
-                ) VALUES (?, ?, ?, ?, ?)
-                """,
-                (workspace_id, generation_id, snap.digest(), cfg.digest(), now),
-            )
-            conn.commit()
         finally:
             conn.close()
 
@@ -2005,6 +2075,7 @@ class WholeGraphQueryEngine:
         max_entities: int = 250,
         max_edges: int = 500,
         strict_dynamic_rejection: bool = False,
+        reject_on_truncation: bool = False,
     ) -> IndexedReconstructionResult:
         t0 = time.perf_counter()
         root = Path(workspace_root).resolve()
@@ -2017,7 +2088,7 @@ class WholeGraphQueryEngine:
 
         try:
             with self.store.open_pinned_read_session(ws_id) as (conn, gen_id):
-                # 1. Freshness check
+                # 1. Freshness & parse integrity check
                 t_fp0 = time.perf_counter()
                 gen_row = conn.execute(
                     "SELECT source_snapshot_hash, config_fingerprint FROM generations WHERE generation_id = ?",
@@ -2031,6 +2102,14 @@ class WholeGraphQueryEngine:
                     (gen_id,),
                 ).fetchall()
                 indexed_hashes = {str(r[0]): str(r[1]) for r in rec_rows}
+                bad_parse = [str(r[0]) for r in rec_rows if str(r[4]) != "OK"]
+                if bad_parse:
+                    return self._rej(
+                        ReconstructionStatus.REJECTED_CORRUPT_INDEX.value,
+                        f"INCOMPLETE_PARSE_STATUS:{bad_parse[0]}",
+                        t0,
+                        generation_id=gen_id,
+                    )
                 langs = sorted({str(r[2]) for r in rec_rows})
                 if not langs:
                     return self._rej(ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value, "EMPTY_WHOLE_GRAPH_GENERATION", t0, generation_id=gen_id)
@@ -2041,7 +2120,7 @@ class WholeGraphQueryEngine:
                     return self._rej(ReconstructionStatus.REJECTED_STALE_SNAPSHOT.value, "SOURCE_FILES_CHANGED_SINCE_BUILD", t0, generation_id=gen_id)
                 fp_ms = round((time.perf_counter() - t_fp0) * 1000.0, 3)
 
-                # 2. Coverage check
+                # 2. Coverage & metadata integrity check
                 t_cov0 = time.perf_counter()
                 cov_row = conn.execute(
                     "SELECT completeness_level, is_truncated, has_partial_provider, dynamic_gap_files_json, metadata_json FROM index_coverage WHERE generation_id = ?",
@@ -2049,11 +2128,62 @@ class WholeGraphQueryEngine:
                 ).fetchone()
                 if not cov_row:
                     return self._rej(ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, "MISSING_INDEX_COVERAGE", t0, generation_id=gen_id)
+                comp_level = str(cov_row[0])
+                json.loads(cov_row[3] or "[]")
+                cov_meta = json.loads(cov_row[4] or "{}")
+                if comp_level != IndexCompletenessLevel.REPOSITORY_COMPLETE.value or not cov_meta.get("whole_graph_extraction"):
+                    return self._rej(
+                        ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value,
+                        f"UNSUPPORTED_COMPLETENESS_LEVEL:{comp_level}",
+                        t0,
+                        generation_id=gen_id,
+                        completeness_level=comp_level,
+                    )
                 if int(cov_row[1]):
-                    return self._rej(ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value, "INDEX_GENERATION_TRUNCATED", t0, generation_id=gen_id, completeness_level=str(cov_row[0]))
+                    return self._rej(ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value, "INDEX_GENERATION_TRUNCATED", t0, generation_id=gen_id, completeness_level=comp_level)
+                if int(cov_row[2]):
+                    return self._rej(ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value, "INDEX_PARTIAL_PROVIDER_DEGRADATION", t0, generation_id=gen_id, completeness_level=comp_level)
                 cov_ms = round((time.perf_counter() - t_cov0) * 1000.0, 3)
 
-                # 3. Synthesize UnifiedImpactReport strictly from SQLite records
+                # 3. Target resolution & ambiguity check (unqualified symbol-only or missing file)
+                if not norm_files:
+                    if not norm_syms:
+                        return self._rej(ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value, "EMPTY_QUERY_TARGET", t0, generation_id=gen_id, completeness_level=comp_level, fp_ms=fp_ms, cov_ms=cov_ms)
+                    decl_files: set[str] = set()
+                    for sym_q in norm_syms:
+                        rows_f = conn.execute(
+                            "SELECT DISTINCT rel_path FROM symbol_declarations WHERE generation_id = ? AND name = ?",
+                            (gen_id, sym_q),
+                        ).fetchall()
+                        for (rf_decl,) in rows_f:
+                            decl_files.add(str(rf_decl))
+                    if not decl_files:
+                        return self._rej(ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value, "TARGET_SYMBOL_NOT_FOUND_IN_INDEX", t0, generation_id=gen_id, completeness_level=comp_level, fp_ms=fp_ms, cov_ms=cov_ms)
+                    if len(decl_files) > 1:
+                        return self._rej(
+                            ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value,
+                            f"AMBIGUOUS_UNQUALIFIED_SYMBOL:{','.join(sorted(decl_files))}",
+                            t0,
+                            generation_id=gen_id,
+                            completeness_level=comp_level,
+                            fp_ms=fp_ms,
+                            cov_ms=cov_ms,
+                        )
+                    norm_files = sorted(decl_files)
+                else:
+                    missing_f = [f for f in norm_files if f not in indexed_hashes]
+                    if missing_f:
+                        return self._rej(
+                            ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value,
+                            f"TARGET_FILE_NOT_FOUND_IN_INDEX:{missing_f[0]}",
+                            t0,
+                            generation_id=gen_id,
+                            completeness_level=comp_level,
+                            fp_ms=fp_ms,
+                            cov_ms=cov_ms,
+                        )
+
+                # 4. Synthesize UnifiedImpactReport strictly from SQLite records
                 t_tr0 = time.perf_counter()
                 if lang == "python":
                     prov_res, syms_analyzed = self._query_python(conn, gen_id, norm_files, norm_syms)
@@ -2062,7 +2192,7 @@ class WholeGraphQueryEngine:
                 elif lang == "cpp":
                     prov_res, syms_analyzed = self._query_cpp(conn, gen_id, norm_files, norm_syms)
                 else:
-                    return self._rej(ReconstructionStatus.REJECTED_UNSUPPORTED.value, f"UNSUPPORTED_LANGUAGE:{lang}", t0, generation_id=gen_id, completeness_level=str(cov_row[0]))
+                    return self._rej(ReconstructionStatus.REJECTED_UNSUPPORTED.value, f"UNSUPPORTED_LANGUAGE:{lang}", t0, generation_id=gen_id, completeness_level=comp_level)
 
                 if strict_dynamic_rejection and prov_res.metadata.get("unresolved_callsites"):
                     return self._rej(
@@ -2070,19 +2200,29 @@ class WholeGraphQueryEngine:
                         f"DYNAMIC_DISPATCH_GAP_BOUNDARY:{norm_files[0] if norm_files else ''}",
                         t0,
                         generation_id=gen_id,
-                        completeness_level=str(cov_row[0]),
+                        completeness_level=comp_level,
                         fp_ms=fp_ms,
                         cov_ms=cov_ms,
                     )
 
                 report = self._synthesize_report(norm_files, syms_analyzed, prov_res, max_entities=max_entities, max_edges=max_edges)
+                if reject_on_truncation and report.truncated:
+                    return self._rej(
+                        ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value,
+                        "TRUNCATED_OUTPUT_REQUIRES_LARGER_BUDGET",
+                        t0,
+                        generation_id=gen_id,
+                        completeness_level=comp_level,
+                        fp_ms=fp_ms,
+                        cov_ms=cov_ms,
+                    )
                 tr_ms = round((time.perf_counter() - t_tr0) * 1000.0, 3)
                 return IndexedReconstructionResult(
                     status=ReconstructionStatus.RECONSTRUCTED.value,
                     reason="WHOLE_GRAPH_RELATIONAL_RECONSTRUCTION",
                     report=report,
                     reconstructed_from="WHOLE_GRAPH_RELATIONAL",
-                    completeness_level=str(cov_row[0]),
+                    completeness_level=comp_level,
                     fallback_executed=False,
                     generation_id=gen_id,
                     source_snapshot_hash=str(gen_row[0]),
@@ -2104,6 +2244,8 @@ class WholeGraphQueryEngine:
             return self._rej(ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, f"SchemaMismatchError:{exc}", t0)
         except SnapshotStaleError as exc:
             return self._rej(ReconstructionStatus.REJECTED_STALE_SNAPSHOT.value, str(exc), t0)
+        except (json.JSONDecodeError, sqlite3.Error, KeyError, TypeError, ValueError) as exc:
+            return self._rej(ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, f"CorruptWholeGraphState:{exc}", t0)
 
     def _query_python(
         self,
