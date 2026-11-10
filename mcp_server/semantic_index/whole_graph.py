@@ -1,0 +1,4170 @@
+"""whole_graph.py: Phase 12B.4b Isolated Canonical Whole-Graph Extraction & Unqueried Query Prototype.
+
+Architectural Scope (Feasibility Prototype):
+1. Bounded-pass extraction across Python, TypeScript, and C++ reusing existing production parsers
+   (`_AST_CACHE`, `TypeScriptASTParser`, `CppASTParser`, `CppCallSiteAnalyzer`, `CppCompilationDatabase`)
+   with ZERO duplicate language parsers and ZERO per-target production scan fanout.
+2. Stores canonical declarations, static/conditional/indirect edges, semantic dependencies, unresolved
+   dynamic boundaries, and callsite facts in an isolated generation-safe SQLite store (`12b4b.wg.v1`).
+3. Reconstructs UnifiedImpactReport for arbitrary genuinely unqueried targets strictly from SQLite
+   records (`shadow_query_snapshots` table does not exist) and verifies exact parity against cold analysis.
+4. Production routing (`server.py`, `cbm_sqlite.py`, `impact/`) remains untouched and disabled.
+"""
+from __future__ import annotations
+
+import ast
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+import hashlib
+import json
+import logging
+from pathlib import Path
+import re
+import resource
+import sqlite3
+import time
+from typing import Any, Iterator, Mapping, Optional, Sequence
+
+from ..impact.engine import (
+    TIER_RANKS,
+    UnifiedImpactEngine,
+)
+from ..impact.languages.cpp import (
+    CppASTParser,
+    CppCallSiteAnalyzer,
+    CppClass,
+    CppCompilationDatabase,
+    CppFileTree,
+    CppSemanticAdapter,
+    tokenize_cpp,
+)
+from ..impact.languages.typescript import (
+    TypeScriptASTParser,
+    TypeScriptSemanticAdapter,
+    check_method_signature_compatibility,
+    resolve_ts_module_path,
+    tokenize_ts,
+)
+from ..impact.models import (
+    BindingStrength,
+    ConfidenceTier,
+    EdgeRelationship,
+    ImpactSeverity,
+    ImpactedEntity,
+    ImpactWarning,
+    ResolutionEvidence,
+    TestIntent,
+    UnifiedImpactEdge,
+    UnifiedImpactQuery,
+    UnifiedImpactReport,
+)
+from ..impact.providers.base import ProviderResult, ProviderStatus
+from ..impact.providers.code import _AST_CACHE
+from .dependencies import (
+    SemanticDependencyKind,
+    SourceDiffReport,
+    compute_effective_file_hashes,
+    compute_source_diff,
+)
+from .errors import (
+    FingerprintUnavailableError,
+    SchemaMismatchError,
+    SnapshotStaleError,
+    UnsupportedLanguageError,
+)
+from .fingerprint import (
+    ConfigFingerprint,
+    SourceSnapshot,
+    canonical_workspace_id,
+    capture_config_fingerprint,
+    capture_source_snapshot,
+    compute_generation_id,
+)
+from .invalidation import compute_reverse_invalidation_closure
+from .reconstruction import (
+    IndexedReconstructionResult,
+    ReconstructionParityComparator,
+    ReconstructionParityReport,
+    ReconstructionStatus,
+)
+from .schema import apply_sqlite_pragmas
+from .store import (
+    GenerationState,
+    IndexCompletenessLevel,
+    IndexCoverageRecord,
+    IndexedDependencyRecord,
+    IndexedFileRecord,
+    IndexedSymbolRecord,
+)
+
+logger = logging.getLogger("pi_lite.semantic_index.whole_graph")
+
+WHOLE_GRAPH_SCHEMA_VERSION = "12b4b.wg.v1"
+
+WHOLE_GRAPH_DDL = """
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS schema_info (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS generations (
+    generation_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    source_snapshot_hash TEXT NOT NULL,
+    config_fingerprint TEXT NOT NULL,
+    schema_version TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('BUILDING', 'VALIDATED', 'ACTIVE', 'RETIRED', 'INVALID', 'QUARANTINED')),
+    file_count INTEGER NOT NULL DEFAULT 0,
+    symbol_count INTEGER NOT NULL DEFAULT 0,
+    edge_count INTEGER NOT NULL DEFAULT 0,
+    callsite_count INTEGER NOT NULL DEFAULT 0,
+    dependency_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    published_at TEXT,
+    status_reason TEXT
+);
+
+CREATE TABLE IF NOT EXISTS active_generation (
+    workspace_id TEXT PRIMARY KEY,
+    generation_id TEXT NOT NULL REFERENCES generations(generation_id),
+    source_snapshot_hash TEXT NOT NULL,
+    config_fingerprint TEXT NOT NULL,
+    published_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS file_records (
+    generation_id TEXT NOT NULL REFERENCES generations(generation_id) ON DELETE CASCADE,
+    rel_path TEXT NOT NULL,
+    content_sha256 TEXT NOT NULL,
+    language TEXT NOT NULL,
+    is_test INTEGER NOT NULL DEFAULT 0,
+    parse_status TEXT NOT NULL,
+    PRIMARY KEY (generation_id, rel_path)
+);
+
+CREATE TABLE IF NOT EXISTS symbol_declarations (
+    generation_id TEXT NOT NULL,
+    symbol_uid TEXT NOT NULL,
+    rel_path TEXT NOT NULL,
+    name TEXT NOT NULL,
+    container TEXT,
+    kind TEXT NOT NULL,
+    line_start INTEGER NOT NULL DEFAULT 1,
+    is_exported INTEGER NOT NULL DEFAULT 0,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (generation_id, symbol_uid),
+    FOREIGN KEY (generation_id, rel_path) REFERENCES file_records(generation_id, rel_path) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS call_edges (
+    generation_id TEXT NOT NULL REFERENCES generations(generation_id) ON DELETE CASCADE,
+    edge_id TEXT NOT NULL,
+    source_uid TEXT NOT NULL,
+    target_uid TEXT NOT NULL,
+    relationship TEXT NOT NULL,
+    classification TEXT NOT NULL DEFAULT '',
+    tier TEXT NOT NULL,
+    severity TEXT NOT NULL DEFAULT 'medium',
+    confidence REAL NOT NULL,
+    evidence TEXT NOT NULL DEFAULT '',
+    hop_distance INTEGER NOT NULL DEFAULT 1,
+    resolution_evidence TEXT NOT NULL,
+    is_conditional INTEGER NOT NULL DEFAULT 0,
+    condition_expr TEXT,
+    line_number INTEGER,
+    provenance_json TEXT NOT NULL DEFAULT '{}',
+    attributes_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (generation_id, edge_id)
+);
+
+CREATE TABLE IF NOT EXISTS semantic_dependencies (
+    generation_id TEXT NOT NULL,
+    dependent_path TEXT NOT NULL,
+    dependency_target TEXT NOT NULL,
+    dependency_kind TEXT NOT NULL,
+    is_conservative INTEGER NOT NULL DEFAULT 0,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (generation_id, dependent_path, dependency_target, dependency_kind),
+    FOREIGN KEY (generation_id, dependent_path) REFERENCES file_records(generation_id, rel_path) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS index_coverage (
+    generation_id TEXT PRIMARY KEY REFERENCES generations(generation_id) ON DELETE CASCADE,
+    completeness_level TEXT NOT NULL,
+    covered_files_json TEXT NOT NULL DEFAULT '[]',
+    covered_targets_json TEXT NOT NULL DEFAULT '[]',
+    languages_covered_json TEXT NOT NULL DEFAULT '[]',
+    is_truncated INTEGER NOT NULL DEFAULT 0,
+    has_partial_provider INTEGER NOT NULL DEFAULT 0,
+    dynamic_gap_files_json TEXT NOT NULL DEFAULT '[]',
+    metadata_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS graph_callsites (
+    generation_id TEXT NOT NULL REFERENCES generations(generation_id) ON DELETE CASCADE,
+    callsite_id TEXT NOT NULL,
+    caller_file TEXT NOT NULL,
+    caller_symbol TEXT,
+    caller_container TEXT,
+    callee_name TEXT NOT NULL,
+    receiver_expr TEXT NOT NULL DEFAULT '',
+    receiver_bound_type TEXT,
+    arg_count INTEGER,
+    arg_types_json TEXT NOT NULL DEFAULT '[]',
+    line_number INTEGER NOT NULL DEFAULT 1,
+    is_test INTEGER NOT NULL DEFAULT 0,
+    is_conditional INTEGER NOT NULL DEFAULT 0,
+    conditional_reason TEXT,
+    is_dynamic INTEGER NOT NULL DEFAULT 0,
+    dynamic_kind TEXT,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (generation_id, callsite_id)
+);
+
+CREATE TABLE IF NOT EXISTS graph_dynamic_boundaries (
+    generation_id TEXT NOT NULL REFERENCES generations(generation_id) ON DELETE CASCADE,
+    boundary_id TEXT NOT NULL,
+    rel_path TEXT NOT NULL,
+    caller_symbol TEXT,
+    symbol_name TEXT NOT NULL,
+    line_number INTEGER NOT NULL DEFAULT 1,
+    boundary_kind TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (generation_id, boundary_id)
+);
+
+CREATE TABLE IF NOT EXISTS graph_file_metadata (
+    generation_id TEXT NOT NULL REFERENCES generations(generation_id) ON DELETE CASCADE,
+    rel_path TEXT NOT NULL,
+    language TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (generation_id, rel_path)
+);
+
+CREATE TABLE IF NOT EXISTS config_metadata (
+    config_fingerprint TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_wg_sym_name ON symbol_declarations(generation_id, name);
+CREATE INDEX IF NOT EXISTS idx_wg_sym_path ON symbol_declarations(generation_id, rel_path);
+CREATE INDEX IF NOT EXISTS idx_wg_cs_callee ON graph_callsites(generation_id, callee_name);
+CREATE INDEX IF NOT EXISTS idx_wg_cs_file ON graph_callsites(generation_id, caller_file);
+CREATE INDEX IF NOT EXISTS idx_wg_edges_tgt ON call_edges(generation_id, target_uid);
+CREATE INDEX IF NOT EXISTS idx_wg_dyn_path ON graph_dynamic_boundaries(generation_id, rel_path);
+"""
+
+SUPPORTED_WG_LANGUAGES: dict[str, tuple[str, ...]] = {
+    "python": (".py",),
+    "typescript": (".ts", ".tsx", ".mts", ".cts"),
+    "cpp": (".cpp", ".cc", ".cxx", ".hpp", ".h", ".hxx"),
+}
+
+_TS_EXCLUDED_PARTS = frozenset({"node_modules", ".git", "dist", "build", "coverage"})
+_PY_EXCLUDED_PARTS = frozenset({".git", "venv", ".venv", "__pycache__"})
+_CPP_EXCLUDED_PARTS = frozenset({".git", "build", "out", "bin", "obj"})
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _peak_rss_mb() -> float:
+    return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 2)
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()
+
+
+def _edge_id(source_uid: str, target_uid: str, rel: str, line_no: Optional[int], tag: str = "") -> str:
+    raw = f"{source_uid}|{target_uid}|{rel}|{line_no or 0}|{tag}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+# ---------------------------------------------------------------------------
+# Isolated Experimental Whole-Graph SQLite Store
+# ---------------------------------------------------------------------------
+
+
+class WholeGraphIndexStore:
+    """Isolated generation-safe relational SQLite store for Phase 12B.4b whole-graph feasibility."""
+
+    def __init__(self, db_path: Path | str) -> None:
+        self.db_path = Path(db_path).resolve()
+
+    def initialize(self) -> None:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+        try:
+            apply_sqlite_pragmas(conn, read_only=False)
+            conn.executescript(WHOLE_GRAPH_DDL)
+            existing = conn.execute("SELECT value FROM schema_info WHERE key='schema_version'").fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO schema_info (key, value) VALUES ('schema_version', ?)",
+                    (WHOLE_GRAPH_SCHEMA_VERSION,),
+                )
+            elif existing[0] != WHOLE_GRAPH_SCHEMA_VERSION:
+                raise SchemaMismatchError(
+                    f"WholeGraphIndexStore schema mismatch: expected {WHOLE_GRAPH_SCHEMA_VERSION}, got {existing[0]}"
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def db_footprint_bytes(self) -> int:
+        if not self.db_path.exists():
+            return 0
+        total = self.db_path.stat().st_size
+        for suffix in ("-wal", "-shm"):
+            p = Path(f"{self.db_path}{suffix}")
+            if p.exists():
+                total += p.stat().st_size
+        return total
+
+    def get_active_generation_id(self, workspace_id: str) -> Optional[str]:
+        if not self.db_path.exists():
+            return None
+        conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+        try:
+            row = conn.execute(
+                "SELECT generation_id FROM active_generation WHERE workspace_id = ?",
+                (workspace_id,),
+            ).fetchone()
+            return str(row[0]) if row else None
+        except sqlite3.Error:
+            return None
+        finally:
+            conn.close()
+
+    @contextmanager
+    def open_pinned_read_session(self, workspace_id: str) -> Iterator[tuple[sqlite3.Connection, str]]:
+        if not self.db_path.exists():
+            raise SnapshotStaleError(f"Whole-graph DB does not exist: {self.db_path}")
+        conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=5.0)
+        try:
+            apply_sqlite_pragmas(conn, read_only=True)
+            ver = conn.execute("SELECT value FROM schema_info WHERE key='schema_version'").fetchone()
+            if not ver or ver[0] != WHOLE_GRAPH_SCHEMA_VERSION:
+                raise SchemaMismatchError(f"Invalid whole-graph schema version: {ver}")
+            conn.execute("BEGIN DEFERRED;")
+            row = conn.execute(
+                "SELECT generation_id FROM active_generation WHERE workspace_id = ?",
+                (workspace_id,),
+            ).fetchone()
+            if not row:
+                raise SnapshotStaleError(f"No active whole-graph generation for workspace {workspace_id}")
+            gen_id = str(row[0])
+            gen_row = conn.execute(
+                "SELECT status FROM generations WHERE generation_id = ?",
+                (gen_id,),
+            ).fetchone()
+            if not gen_row or gen_row[0] != GenerationState.ACTIVE.value:
+                raise SnapshotStaleError(f"Active generation {gen_id} is not ACTIVE: {gen_row}")
+            yield conn, gen_id
+        finally:
+            conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Bounded Single-Pass Language Extractors (Reusing Production Parsers)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ExtractedWholeGraphData:
+    """In-memory normalized whole-graph artifacts ready for atomic SQLite publication."""
+
+    files: list[IndexedFileRecord] = field(default_factory=list)
+    symbols: list[IndexedSymbolRecord] = field(default_factory=list)
+    edges: list[tuple[str, UnifiedImpactEdge, dict[str, Any]]] = field(default_factory=list)
+    dependencies: list[IndexedDependencyRecord] = field(default_factory=list)
+    callsites: list[dict[str, Any]] = field(default_factory=list)
+    dynamic_boundaries: list[dict[str, Any]] = field(default_factory=list)
+    file_metadata: dict[str, dict[str, Any]] = field(default_factory=dict)
+    source_files_count: int = 0
+    semantic_scans_count: int = 0
+    parse_ms: float = 0.0
+    search_budget_exhausted: bool = False
+
+
+class _PythonWholeFileVisitor(ast.NodeVisitor):
+    """Single-pass target-agnostic AST visitor reusing `_AST_CACHE` parse trees."""
+
+    def __init__(self, rel_path: str, text: str) -> None:
+        self.rel_path = rel_path
+        self.text = text
+        self.is_test = "test" in rel_path.lower()
+        self.scope_stack: list[str] = []
+        self.class_stack: list[str] = []
+        self.param_stack: list[set[str]] = []
+        self.param_types: dict[str, dict[str, str]] = {}
+        self.field_types: dict[str, dict[str, str]] = {}
+        self.local_var_types: dict[str, dict[str, str]] = {}
+
+        self.declarations: list[dict[str, Any]] = []
+        self.class_to_methods: dict[str, list[str]] = {}
+        self.known_protocols: list[str] = []
+        self.imports: list[dict[str, Any]] = []
+        self.import_froms: list[dict[str, Any]] = []
+        self.assign_events: list[dict[str, Any]] = []
+        self.calls: list[dict[str, Any]] = []
+        self.attr_refs: list[dict[str, Any]] = []
+        self.getattr_gaps: list[dict[str, Any]] = []
+        self.const_strings: list[dict[str, Any]] = []
+        self.invariant_candidates: list[dict[str, Any]] = []
+        self.decorators: list[dict[str, Any]] = []
+        self.imported_stems: set[str] = set()
+        self.identifiers: set[str] = set()
+
+    @staticmethod
+    def _extract_type_str(node: Any) -> str:
+        if node is None:
+            return ""
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute):
+            return node.attr
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            left = _PythonWholeFileVisitor._extract_type_str(node.left)
+            return left if left != "None" else _PythonWholeFileVisitor._extract_type_str(node.right)
+        if isinstance(node, ast.Subscript):
+            return _PythonWholeFileVisitor._extract_type_str(node.slice)
+        return ""
+
+    def visit_Import(self, node: ast.Import) -> None:
+        items = []
+        for alias in node.names:
+            mod_stem = alias.name.split(".")[-1]
+            self.imported_stems.add(mod_stem)
+            self.imported_stems.add(alias.name)
+            self.identifiers.add(mod_stem)
+            self.identifiers.add(alias.name)
+            if alias.asname:
+                self.imported_stems.add(alias.asname)
+                self.identifiers.add(alias.asname)
+            items.append({"module": alias.name, "asname": alias.asname})
+        self.imports.append({"line": getattr(node, "lineno", 0), "names": items})
+        self.generic_visit(node)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.module:
+            mod_stem = node.module.split(".")[-1]
+            self.imported_stems.add(mod_stem)
+            self.imported_stems.add(node.module)
+            self.identifiers.add(mod_stem)
+            self.identifiers.add(node.module)
+        aliases = []
+        scope = self.scope_stack[-1] if self.scope_stack else None
+        cls_scope = self.class_stack[-1] if self.class_stack else None
+        for alias in node.names:
+            self.imported_stems.add(alias.name)
+            self.identifiers.add(alias.name)
+            if alias.asname:
+                self.imported_stems.add(alias.asname)
+                self.identifiers.add(alias.asname)
+            aliases.append({"name": alias.name, "asname": alias.asname})
+        self.import_froms.append({
+            "module": node.module or "",
+            "level": node.level or 0,
+            "names": aliases,
+            "line": getattr(node, "lineno", 0),
+            "scope": scope,
+            "caller_cls": cls_scope,
+        })
+        self.generic_visit(node)
+
+    def _record_test_invariant(self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        if not self.is_test:
+            return
+        underlying_mocks: list[tuple[str, str]] = []
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
+                if sub.func.attr in ("assert_not_called", "assert_never_called"):
+                    receiver_text = ""
+                    val = sub.func.value
+                    if isinstance(val, ast.Name):
+                        receiver_text = val.id
+                    elif isinstance(val, ast.Attribute):
+                        parts = []
+                        curr: Any = val
+                        while isinstance(curr, ast.Attribute):
+                            parts.append(curr.attr)
+                            curr = curr.value
+                        if isinstance(curr, ast.Name):
+                            parts.append(curr.id)
+                        receiver_text = ".".join(reversed(parts))
+                    call_expr = f"{receiver_text}.{sub.func.attr}()" if receiver_text else f"{sub.func.attr}()"
+                    underlying_mocks.append((receiver_text.lower(), call_expr))
+        doc = ast.get_docstring(node) or ""
+        if underlying_mocks or doc:
+            self.invariant_candidates.append({
+                "node_name": node.name,
+                "line": getattr(node, "lineno", 0),
+                "doc": doc,
+                "mocks": underlying_mocks,
+            })
+
+    def _record_decorators(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
+        for dec in getattr(node, "decorator_list", []):
+            is_patch = False
+            if isinstance(dec, ast.Call):
+                fn = dec.func
+                is_patch = (
+                    (isinstance(fn, ast.Attribute) and fn.attr in ("patch", "object"))
+                    or (isinstance(fn, ast.Name) and fn.id == "patch")
+                )
+            elif isinstance(dec, ast.Attribute) and dec.attr in ("patch", "object"):
+                is_patch = True
+            if is_patch and isinstance(dec, ast.Call) and dec.args and isinstance(dec.args[0], ast.Constant):
+                if isinstance(dec.args[0].value, str):
+                    self.decorators.append({
+                        "caller": node.name,
+                        "patch_target": dec.args[0].value,
+                        "line": getattr(dec, "lineno", 0),
+                    })
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.identifiers.add(node.name)
+        methods = [
+            m.name for m in node.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ]
+        self.class_to_methods[node.name] = methods
+        bases = [self._extract_type_str(b) for b in node.bases]
+        is_proto = any(b in ("Protocol", "ABC") for b in bases) or (
+            node.name.startswith("I") and len(node.name) > 1 and node.name[1].isupper()
+        )
+        if is_proto:
+            self.known_protocols.append(node.name)
+        self.declarations.append({
+            "kind": "class",
+            "name": node.name,
+            "container": None,
+            "line": getattr(node, "lineno", 1),
+            "bases": bases,
+            "is_protocol": is_proto,
+            "methods": methods,
+        })
+        self._record_test_invariant(node)
+        self._record_decorators(node)
+        self.scope_stack.append(node.name)
+        self.class_stack.append(node.name)
+        self.generic_visit(node)
+        self.class_stack.pop()
+        self.scope_stack.pop()
+
+    def _visit_fn(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self.identifiers.add(node.name)
+        parent_cls = self.class_stack[-1] if self.class_stack else None
+        self.declarations.append({
+            "kind": "method" if parent_cls else "function",
+            "name": node.name,
+            "container": parent_cls,
+            "line": getattr(node, "lineno", 1),
+        })
+        self._record_test_invariant(node)
+        self._record_decorators(node)
+        self.scope_stack.append(node.name)
+        params = {a.arg for a in node.args.args}
+        if node.args.vararg:
+            params.add(node.args.vararg.arg)
+        if node.args.kwarg:
+            params.add(node.args.kwarg.arg)
+        self.param_stack.append(params)
+        p_types = {}
+        for a in node.args.args:
+            if a.annotation:
+                p_types[a.arg] = self._extract_type_str(a.annotation)
+        self.param_types[node.name] = p_types
+        self.generic_visit(node)
+        self.param_types.pop(node.name, None)
+        self.local_var_types.pop(node.name, None)
+        self.param_stack.pop()
+        self.scope_stack.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_fn(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_fn(node)
+
+    def visit_For(self, node: ast.For) -> None:
+        current_scope = self.scope_stack[-1] if self.scope_stack else None
+        if current_scope and isinstance(node.target, ast.Name):
+            iter_type = ""
+            if isinstance(node.iter, ast.Name):
+                iter_type = self.local_var_types.get(current_scope, {}).get(node.iter.id, "")
+                if not iter_type:
+                    iter_type = self.param_types.get(current_scope, {}).get(node.iter.id, "")
+            if iter_type:
+                self.local_var_types.setdefault(current_scope, {})[node.target.id] = iter_type
+        self.generic_visit(node)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        current_scope = self.scope_stack[-1] if self.scope_stack else None
+        current_cls = self.class_stack[-1] if self.class_stack else None
+        t_str = self._extract_type_str(node.annotation)
+        if t_str:
+            if isinstance(node.target, ast.Name) and current_scope:
+                self.local_var_types.setdefault(current_scope, {})[node.target.id] = t_str
+            elif isinstance(node.target, ast.Attribute) and isinstance(node.target.value, ast.Name) and node.target.value.id == "self" and current_cls:
+                self.field_types.setdefault(current_cls, {})[node.target.attr] = t_str
+        self.generic_visit(node)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        current_scope = self.scope_stack[-1] if self.scope_stack else None
+        current_cls = self.class_stack[-1] if self.class_stack else None
+        for target in node.targets:
+            if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == "self":
+                field_name = target.attr
+                assigned_type = ""
+                if isinstance(node.value, ast.Name):
+                    if current_scope and current_scope in self.param_types:
+                        assigned_type = self.param_types[current_scope].get(node.value.id, "")
+                    if not assigned_type and current_scope and current_scope in self.local_var_types:
+                        assigned_type = self.local_var_types[current_scope].get(node.value.id, "")
+                elif isinstance(node.value, ast.Call):
+                    if isinstance(node.value.func, ast.Name):
+                        assigned_type = node.value.func.id
+                    elif isinstance(node.value.func, ast.Attribute):
+                        assigned_type = node.value.func.attr
+                if assigned_type and current_cls:
+                    self.field_types.setdefault(current_cls, {})[field_name] = assigned_type
+            elif isinstance(target, ast.Name) and current_scope:
+                if isinstance(node.value, ast.Call):
+                    if isinstance(node.value.func, ast.Name):
+                        self.local_var_types.setdefault(current_scope, {})[target.id] = node.value.func.id
+                    elif isinstance(node.value.func, ast.Attribute):
+                        self.local_var_types.setdefault(current_scope, {})[target.id] = node.value.func.attr
+                elif isinstance(node.value, ast.Name):
+                    if current_scope in self.param_types and node.value.id in self.param_types[current_scope]:
+                        self.local_var_types.setdefault(current_scope, {})[target.id] = self.param_types[current_scope][node.value.id]
+
+        rhs_name: Optional[str] = None
+        if isinstance(node.value, ast.Attribute):
+            rhs_name = node.value.attr
+        elif isinstance(node.value, ast.Name):
+            rhs_name = node.value.id
+        for target in node.targets:
+            if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
+                self.assign_events.append({
+                    "kind": "attr",
+                    "scope": current_scope,
+                    "obj": target.value.id,
+                    "attr": target.attr,
+                    "rhs": rhs_name,
+                    "line": getattr(node, "lineno", 0),
+                })
+            elif isinstance(target, ast.Name):
+                self.assign_events.append({
+                    "kind": "name",
+                    "scope": current_scope,
+                    "name": target.id,
+                    "rhs": rhs_name,
+                    "line": getattr(node, "lineno", 0),
+                })
+        self.generic_visit(node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.identifiers.add(node.id)
+        self.generic_visit(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.identifiers.add(node.attr)
+        caller = self.scope_stack[-1] if self.scope_stack else None
+        is_self = isinstance(node.value, ast.Name) and node.value.id == "self"
+        rec_name = ""
+        if isinstance(node.value, ast.Name):
+            rec_name = node.value.id.lower()
+        elif isinstance(node.value, ast.Attribute) and isinstance(node.value.value, ast.Name):
+            rec_name = f"{node.value.value.id.lower()}.{node.value.attr.lower()}"
+        self.attr_refs.append({
+            "caller": caller,
+            "caller_cls": self.class_stack[-1] if self.class_stack else None,
+            "attr": node.attr,
+            "receiver_lower": rec_name,
+            "is_self": is_self,
+            "line": getattr(node, "lineno", 0),
+        })
+        self.generic_visit(node)
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if isinstance(node.value, str) and len(node.value) <= 128:
+            self.const_strings.append({
+                "value": node.value,
+                "caller": self.scope_stack[-1] if self.scope_stack else None,
+                "line": getattr(node, "lineno", 0),
+            })
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        caller = self.scope_stack[-1] if self.scope_stack else None
+        current_cls = self.class_stack[-1] if self.class_stack else None
+        line_no = getattr(node, "lineno", 0)
+
+        const_args = [str(a.value) for a in node.args if isinstance(a, ast.Constant)]
+        first_arg_const = bool(node.args and isinstance(node.args[0], ast.Constant))
+        kw_const = {kw.arg: str(kw.value.value) for kw in node.keywords if kw.arg and isinstance(kw.value, ast.Constant)}
+        has_nonconst_kw = any(not isinstance(kw.value, ast.Constant) for kw in node.keywords)
+
+        if isinstance(node.func, ast.Name):
+            fn_name = node.func.id
+            if fn_name == "getattr" and len(node.args) >= 2:
+                if not isinstance(node.args[1], ast.Constant):
+                    self.getattr_gaps.append({
+                        "caller": caller,
+                        "line": line_no,
+                        "reason": f"Dynamic reflection via getattr in {self.rel_path}:{line_no}",
+                    })
+                else:
+                    self.calls.append({
+                        "kind": "getattr_const",
+                        "callee": str(node.args[1].value),
+                        "caller": caller,
+                        "caller_cls": current_cls,
+                        "receiver_name": "",
+                        "receiver_type": "",
+                        "is_self": False,
+                        "is_shadowed": False,
+                        "line": line_no,
+                        "const_args": const_args,
+                        "first_arg_const": first_arg_const,
+                        "has_args": bool(node.args),
+                        "has_kw": bool(node.keywords),
+                        "kw_const": kw_const,
+                        "has_nonconst_kw": has_nonconst_kw,
+                    })
+            else:
+                self.calls.append({
+                    "kind": "name",
+                    "callee": fn_name,
+                    "caller": caller,
+                    "caller_cls": current_cls,
+                    "receiver_name": "",
+                    "receiver_type": "",
+                    "is_self": True,
+                    "is_shadowed": False,
+                    "line": line_no,
+                    "const_args": const_args,
+                    "first_arg_const": first_arg_const,
+                    "has_args": bool(node.args),
+                    "has_kw": bool(node.keywords),
+                    "kw_const": kw_const,
+                    "has_nonconst_kw": has_nonconst_kw,
+                })
+        elif isinstance(node.func, ast.Attribute):
+            attr_name = node.func.attr
+            val = node.func.value
+            rec_name = ""
+            rec_type = ""
+            is_self = False
+            is_shadowed = False
+            if isinstance(val, ast.Name):
+                rec_name = val.id
+                is_self = val.id == "self"
+                is_shadowed = any(val.id in params for params in self.param_stack)
+                if caller and caller in self.local_var_types:
+                    rec_type = self.local_var_types[caller].get(rec_name, "")
+                if not rec_type and caller and caller in self.param_types:
+                    rec_type = self.param_types[caller].get(rec_name, "")
+            elif isinstance(val, ast.Attribute) and isinstance(val.value, ast.Name) and val.value.id == "self":
+                rec_name = val.attr
+                if current_cls and current_cls in self.field_types:
+                    rec_type = self.field_types[current_cls].get(rec_name, "")
+
+            self.calls.append({
+                "kind": "attr",
+                "callee": attr_name,
+                "caller": caller,
+                "caller_cls": current_cls,
+                "receiver_name": rec_name,
+                "receiver_type": rec_type,
+                "is_self": is_self,
+                "is_shadowed": is_shadowed,
+                "line": line_no,
+                "const_args": const_args,
+                "first_arg_const": first_arg_const,
+                "has_args": bool(node.args),
+                "has_kw": bool(node.keywords),
+                "kw_const": kw_const,
+                "has_nonconst_kw": has_nonconst_kw,
+            })
+        self.generic_visit(node)
+
+
+def _extract_python_workspace(
+    root: Path,
+    rel_files: Sequence[str],
+    *,
+    max_scan_budget: int = 2500,
+) -> ExtractedWholeGraphData:
+    """Single-pass Python whole-repo extractor reusing `_AST_CACHE`."""
+    data = ExtractedWholeGraphData()
+    t0 = time.perf_counter()
+    targets = sorted(f for f in rel_files if f.endswith(".py"))
+    if len(targets) > max_scan_budget:
+        targets = targets[:max_scan_budget]
+        data.search_budget_exhausted = True
+
+    data.source_files_count = len(targets)
+    data.semantic_scans_count = len(targets)
+
+    # Track module file mapping to emit MODULE_IMPORT semantic_dependencies cleanly
+    stem_to_files: dict[str, list[str]] = {}
+    for rf in targets:
+        stem_to_files.setdefault(Path(rf).stem, []).append(rf)
+
+    for rel_path in targets:
+        abs_path = root / rel_path
+        try:
+            text = abs_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            data.files.append(
+                IndexedFileRecord(
+                    rel_path=rel_path,
+                    content_sha256=_sha256_text(""),
+                    language="python",
+                    is_test="test" in rel_path.lower(),
+                    parse_status="READ_ERROR",
+                )
+            )
+            continue
+
+        sha = _sha256_text(text)
+        is_test = "test" in rel_path.lower()
+        try:
+            tree = _AST_CACHE.get_or_parse(text, filename=rel_path)
+            visitor = _PythonWholeFileVisitor(rel_path, text)
+            visitor.visit(tree)
+            parse_status = "OK"
+        except Exception:
+            data.files.append(
+                IndexedFileRecord(
+                    rel_path=rel_path,
+                    content_sha256=sha,
+                    language="python",
+                    is_test=is_test,
+                    parse_status="PARSE_ERROR",
+                )
+            )
+            continue
+
+        data.files.append(
+            IndexedFileRecord(
+                rel_path=rel_path,
+                content_sha256=sha,
+                language="python",
+                is_test=is_test,
+                parse_status=parse_status,
+            )
+        )
+
+        # Symbol declarations (preserve Python `symbol:{name}@{rel_path}` primary convention + container metadata)
+        for decl in visitor.declarations:
+            sym_name = decl["name"]
+            container = decl.get("container")
+            uid = f"symbol:{container}::{sym_name}@{rel_path}" if container else f"symbol:{sym_name}@{rel_path}"
+            data.symbols.append(
+                IndexedSymbolRecord(
+                    symbol_uid=uid,
+                    rel_path=rel_path,
+                    name=sym_name,
+                    container=container,
+                    kind=decl["kind"],
+                    line_start=int(decl.get("line") or 1),
+                    is_exported=True,
+                    metadata=decl,
+                )
+            )
+
+        # Imports -> MODULE_IMPORT semantic_dependencies & BARREL_REEXPORT for __init__.py
+        for stem in sorted(visitor.imported_stems):
+            for dep_file in stem_to_files.get(stem, ()):
+                if dep_file != rel_path:
+                    kind = (
+                        SemanticDependencyKind.BARREL_REEXPORT.value
+                        if Path(rel_path).name == "__init__.py"
+                        else SemanticDependencyKind.MODULE_IMPORT.value
+                    )
+                    data.dependencies.append(
+                        IndexedDependencyRecord(
+                            dependent_path=rel_path,
+                            dependency_target=dep_file,
+                            dependency_kind=kind,
+                            metadata={"via_stem": stem},
+                        )
+                    )
+
+        # Record dynamic getattr boundaries
+        for idx, g in enumerate(visitor.getattr_gaps):
+            caller = g["caller"] or rel_path
+            data.dynamic_boundaries.append({
+                "boundary_id": f"py_getattr|{rel_path}|{g['line']}|{idx}",
+                "rel_path": rel_path,
+                "caller_symbol": g["caller"],
+                "symbol_name": "getattr",
+                "line_number": int(g["line"] or 1),
+                "boundary_kind": "DYNAMIC_GETATTR_GAP",
+                "reason": g["reason"],
+                "metadata": {"caller": caller},
+            })
+
+        # Persist raw callsite facts cleanly
+        for idx, cs in enumerate(visitor.calls):
+            cs_id = f"py_cs|{rel_path}|{cs['line']}|{idx}|{cs['callee']}"
+            data.callsites.append({
+                "callsite_id": cs_id,
+                "caller_file": rel_path,
+                "caller_symbol": cs.get("caller"),
+                "caller_container": cs.get("caller_cls"),
+                "callee_name": cs["callee"],
+                "receiver_expr": cs.get("receiver_name", ""),
+                "receiver_bound_type": cs.get("receiver_type") or None,
+                "arg_count": len(cs.get("const_args", [])),
+                "arg_types": [],
+                "line_number": int(cs.get("line") or 1),
+                "is_test": is_test,
+                "is_conditional": False,
+                "conditional_reason": None,
+                "is_dynamic": cs.get("kind") == "getattr_const",
+                "dynamic_kind": cs.get("kind"),
+                "metadata": cs,
+            })
+
+        data.file_metadata[rel_path] = {
+            "language": "python",
+            "is_init": Path(rel_path).name == "__init__.py",
+            "parent_dir": Path(rel_path).parent.as_posix(),
+            "stem": Path(rel_path).stem,
+            "class_to_methods": visitor.class_to_methods,
+            "known_protocols": visitor.known_protocols,
+            "imports": visitor.imports,
+            "import_froms": visitor.import_froms,
+            "assign_events": visitor.assign_events,
+            "attr_refs": visitor.attr_refs,
+            "invariant_candidates": visitor.invariant_candidates,
+            "decorators": visitor.decorators,
+            "const_strings": visitor.const_strings,
+            "imported_stems": sorted(visitor.imported_stems),
+            "tokens_for_prefilter": sorted(visitor.identifiers | visitor.imported_stems),
+            "text_digest": sha,
+        }
+
+    data.parse_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+    return data
+
+
+def _extract_typescript_workspace(
+    root: Path,
+    rel_files: Sequence[str],
+    *,
+    max_scan_budget: int = 2500,
+) -> ExtractedWholeGraphData:
+    """Single-pass TypeScript whole-repo extractor reusing `TypeScriptASTParser` & `resolve_ts_module_path`."""
+    data = ExtractedWholeGraphData()
+    t0 = time.perf_counter()
+    exts = TypeScriptSemanticAdapter().file_extensions
+    targets = sorted(f for f in rel_files if any(f.endswith(ext) for ext in exts))
+    if len(targets) > max_scan_budget:
+        targets = targets[:max_scan_budget]
+        data.search_budget_exhausted = True
+
+    data.source_files_count = len(targets)
+    data.semantic_scans_count = len(targets)
+
+    # Parse every TS file exactly once and cache parse trees
+    trees: dict[str, dict[str, Any]] = {}
+    barrel_rel_paths: set[str] = set()
+    for pat in ("index.ts", "main.ts", "src/index.ts", "src/main.ts", "src/index.tsx", "lib/index.ts"):
+        if (root / pat).is_file():
+            barrel_rel_paths.add(pat)
+    pkg_json = root / "package.json"
+    if pkg_json.is_file():
+        try:
+            pkg_data = json.loads(pkg_json.read_text(encoding="utf-8"))
+            for f_name in ("main", "types", "module"):
+                val = pkg_data.get(f_name)
+                if val:
+                    cand = (root / val).resolve()
+                    if cand.is_file():
+                        barrel_rel_paths.add(cand.relative_to(root).as_posix())
+        except Exception:
+            pass
+
+    for rel_path in targets:
+        abs_path = root / rel_path
+        is_test = "test" in rel_path.lower() or "spec" in rel_path.lower() or rel_path.endswith((".test.ts", ".spec.ts", ".test.tsx", ".spec.tsx"))
+        try:
+            code = abs_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            data.files.append(
+                IndexedFileRecord(rel_path=rel_path, content_sha256=_sha256_text(""), language="typescript", is_test=is_test, parse_status="READ_ERROR")
+            )
+            continue
+
+        sha = _sha256_text(code)
+        try:
+            tokens = tokenize_ts(code)
+            tree = TypeScriptASTParser(tokens).parse_file()
+            trees[rel_path] = tree
+            parse_status = "OK"
+        except Exception:
+            data.files.append(
+                IndexedFileRecord(rel_path=rel_path, content_sha256=sha, language="typescript", is_test=is_test, parse_status="PARSE_ERROR")
+            )
+            continue
+
+        data.files.append(
+            IndexedFileRecord(rel_path=rel_path, content_sha256=sha, language="typescript", is_test=is_test, parse_status=parse_status)
+        )
+
+        # Record symbols (classes/methods, interfaces/methods, standalone functions)
+        for cls_name, cls_info in tree.get("classes", {}).items():
+            for m_name, m_info in cls_info.get("methods", {}).items():
+                data.symbols.append(
+                    IndexedSymbolRecord(
+                        symbol_uid=f"symbol:{cls_name}::{m_name}@{rel_path}",
+                        rel_path=rel_path,
+                        name=m_name,
+                        container=cls_name,
+                        kind="method",
+                        line_start=int(m_info.get("line") or 1),
+                        is_exported=bool(cls_info.get("is_exported", False)),
+                        metadata={
+                            "container_class": cls_name,
+                            "container_kind": "class",
+                            "implements": cls_info.get("implements", []),
+                            "extends": cls_info.get("extends"),
+                            "method_sig": m_info,
+                            "constructor_params": cls_info.get("constructor_params", []),
+                            "constructor_assignments": cls_info.get("constructor_assignments", {}),
+                            "fields": cls_info.get("fields", {}),
+                        },
+                    )
+                )
+            for iface in cls_info.get("implements", []):
+                data.dependencies.append(
+                    IndexedDependencyRecord(
+                        dependent_path=rel_path,
+                        dependency_target=f"interface:{iface}",
+                        dependency_kind=SemanticDependencyKind.TYPE_INHERITANCE.value,
+                        metadata={"class": cls_name, "interface": iface},
+                    )
+                )
+
+        for iface_name, iface_info in tree.get("interfaces", {}).items():
+            for m_name, m_info in iface_info.get("methods", {}).items():
+                data.symbols.append(
+                    IndexedSymbolRecord(
+                        symbol_uid=f"symbol:{iface_name}::{m_name}@{rel_path}",
+                        rel_path=rel_path,
+                        name=m_name,
+                        container=iface_name,
+                        kind="interface_method",
+                        line_start=int(m_info.get("line") or 1),
+                        is_exported=bool(iface_info.get("is_exported", False)),
+                        metadata={
+                            "container_class": iface_name,
+                            "container_kind": "interface",
+                            "extends": iface_info.get("extends", []),
+                            "method_sig": m_info,
+                        },
+                    )
+                )
+
+        for fn_name, fn_info in tree.get("functions", {}).items():
+            data.symbols.append(
+                IndexedSymbolRecord(
+                    symbol_uid=f"symbol:{fn_name}@{rel_path}",
+                    rel_path=rel_path,
+                    name=fn_name,
+                    container=None,
+                    kind="function",
+                    line_start=int(fn_info.get("line") or 1),
+                    is_exported=bool(fn_info.get("is_exported", False)),
+                    metadata={"container_kind": "function", "fn_info": fn_info},
+                )
+            )
+
+        # Resolve module imports + type_imports once
+        resolved_imports: list[dict[str, Any]] = []
+        for imp in tree.get("imports", []):
+            spec = imp.get("specifier")
+            res_p = resolve_ts_module_path(abs_path, spec, root) if spec else None
+            res_rel = None
+            if res_p:
+                try:
+                    res_rel = res_p.relative_to(root).as_posix()
+                except ValueError:
+                    res_rel = None
+            resolved_imports.append({**imp, "resolved_rel": res_rel})
+            if res_rel and res_rel != rel_path:
+                data.dependencies.append(
+                    IndexedDependencyRecord(
+                        dependent_path=rel_path,
+                        dependency_target=res_rel,
+                        dependency_kind=SemanticDependencyKind.MODULE_IMPORT.value,
+                        metadata={"specifier": spec},
+                    )
+                )
+
+        resolved_type_imports: list[dict[str, Any]] = []
+        for t_imp in tree.get("type_imports", []):
+            spec = t_imp.get("specifier")
+            res_p = resolve_ts_module_path(abs_path, spec, root) if spec else None
+            res_rel = None
+            if res_p:
+                try:
+                    res_rel = res_p.relative_to(root).as_posix()
+                except ValueError:
+                    res_rel = None
+            resolved_type_imports.append({**t_imp, "resolved_rel": res_rel})
+
+        # Barrel exports
+        resolved_exports: list[dict[str, Any]] = []
+        for exp in tree.get("exports", []):
+            spec = exp.get("source")
+            res_p = resolve_ts_module_path(abs_path, spec, root) if spec else None
+            res_rel = None
+            if res_p:
+                try:
+                    res_rel = res_p.relative_to(root).as_posix()
+                except ValueError:
+                    res_rel = None
+            resolved_exports.append({**exp, "resolved_rel": res_rel})
+            if rel_path in barrel_rel_paths and res_rel and res_rel != rel_path:
+                data.dependencies.append(
+                    IndexedDependencyRecord(
+                        dependent_path=rel_path,
+                        dependency_target=res_rel,
+                        dependency_kind=SemanticDependencyKind.BARREL_REEXPORT.value,
+                        metadata={"specifier": spec},
+                    )
+                )
+
+        # Callsites
+        for idx, cs in enumerate(tree.get("callsites", [])):
+            cs_method = cs.get("method") or ("import" if cs.get("is_dynamic_import") else "")
+            cs_id = f"ts_cs|{rel_path}|{cs.get('line', 1)}|{idx}|{cs_method}"
+            is_dyn = bool(cs.get("is_dynamic_import") and cs.get("is_computed")) or (
+                bool(cs.get("is_computed")) and not bool(cs.get("is_literal_property", True))
+            )
+            data.callsites.append({
+                "callsite_id": cs_id,
+                "caller_file": rel_path,
+                "caller_symbol": cs.get("enclosing_method") or ("import" if cs.get("is_dynamic_import") else None),
+                "caller_container": cs.get("enclosing_container"),
+                "callee_name": cs_method,
+                "receiver_expr": cs.get("receiver") or "",
+                "receiver_bound_type": cs.get("receiver_bound_type"),
+                "arg_count": None,
+                "arg_types": [],
+                "line_number": int(cs.get("line") or 1),
+                "is_test": is_test or bool(cs.get("is_test", False)),
+                "is_conditional": bool(cs.get("is_parameter_default", False)),
+                "conditional_reason": "parameter default" if cs.get("is_parameter_default") else None,
+                "is_dynamic": is_dyn,
+                "dynamic_kind": (
+                    "dynamic_import"
+                    if cs.get("is_dynamic_import")
+                    else ("dynamic_bracket" if (cs.get("is_computed") and not cs.get("is_literal_property", True)) else None)
+                ),
+                "metadata": cs,
+            })
+
+        # Lightweight token extraction for candidate-scope parity (already tokenized!)
+        prefilter_tokens = sorted(
+            {tok.val for tok in tokens if tok.kind in ("IDENT", "STR") and len(tok.val) <= 80}
+        )
+        data.file_metadata[rel_path] = {
+            "language": "typescript",
+            "is_barrel": rel_path in barrel_rel_paths,
+            "stem": Path(rel_path).stem,
+            "classes": tree.get("classes", {}),
+            "interfaces": tree.get("interfaces", {}),
+            "imports": resolved_imports,
+            "type_imports": resolved_type_imports,
+            "exports": resolved_exports,
+            "constructor_instantiations": tree.get("constructor_instantiations", []),
+            "prefilter_tokens": prefilter_tokens,
+            "has_dynamic_filename": "dynamic" in rel_path.lower(),
+            "text_digest": sha,
+        }
+
+    data.parse_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+    return data
+
+
+def _extract_cpp_workspace(
+    root: Path,
+    rel_files: Sequence[str],
+    *,
+    max_scan_budget: int = 2500,
+) -> ExtractedWholeGraphData:
+    """Single-pass C++ whole-repo extractor reusing `CppCompilationDatabase`, `CppASTParser`, `CppCallSiteAnalyzer`."""
+    data = ExtractedWholeGraphData()
+    t0 = time.perf_counter()
+    exts = (".cpp", ".cc", ".cxx", ".hpp", ".h", ".hxx")
+    targets = sorted(f for f in rel_files if f.endswith(exts))
+    if len(targets) > max_scan_budget:
+        targets = targets[:max_scan_budget]
+        data.search_budget_exhausted = True
+
+    data.source_files_count = len(targets)
+    data.semantic_scans_count = len(targets)
+
+    comp_db = CppCompilationDatabase(root)
+    macro_open: dict[str, list[str]] = {}
+    macro_close: dict[str, int] = {}
+    file_trees: dict[str, CppFileTree] = {}
+    all_classes: dict[str, CppClass] = {}
+    file_tokens_cache: dict[str, list[Any]] = {}
+
+    for rel_path in targets:
+        abs_path = root / rel_path
+        is_test = (
+            "/test/" in rel_path.lower()
+            or "/tests/" in rel_path.lower()
+            or rel_path.lower().startswith("tests/")
+            or "test" in abs_path.stem.lower()
+        )
+        try:
+            code = abs_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            data.files.append(
+                IndexedFileRecord(rel_path=rel_path, content_sha256=_sha256_text(""), language="cpp", is_test=is_test, parse_status="READ_ERROR")
+            )
+            continue
+
+        sha = _sha256_text(code)
+        try:
+            tokens = tokenize_cpp(code)
+            defs = comp_db.get_definitions(rel_path)
+            parser = CppASTParser(
+                tokens,
+                file_rel=rel_path,
+                defines=defs,
+                workspace_root=root,
+                inherited_macro_open=macro_open,
+                inherited_macro_close=macro_close,
+            )
+            tree = parser.parse_file()
+            macro_open.update(parser.macro_open_ns)
+            macro_close.update(parser.macro_close_ns)
+            file_trees[rel_path] = tree
+            file_tokens_cache[rel_path] = tokens
+            for c_name, c_obj in tree.classes.items():
+                all_classes[c_name] = c_obj
+                all_classes[c_obj.fqcn] = c_obj
+        except Exception:
+            data.files.append(
+                IndexedFileRecord(rel_path=rel_path, content_sha256=sha, language="cpp", is_test=is_test, parse_status="PARSE_ERROR")
+            )
+            continue
+
+        data.files.append(
+            IndexedFileRecord(rel_path=rel_path, content_sha256=sha, language="cpp", is_test=is_test, parse_status="OK")
+        )
+
+    # Extract symbols, dependencies, and callsites in a single analysis sweep using complete `all_classes`
+    stem_to_files: dict[str, list[str]] = {}
+    for rf in file_trees:
+        stem_to_files.setdefault(Path(rf).stem, []).append(rf)
+
+    for rel_path, tree in sorted(file_trees.items()):
+        abs_path = root / rel_path
+        is_test = (
+            "/test/" in rel_path.lower()
+            or "/tests/" in rel_path.lower()
+            or rel_path.lower().startswith("tests/")
+            or "test" in abs_path.stem.lower()
+        )
+        # Classes & methods
+        for cls_name, cls_obj in tree.classes.items():
+            for m_obj in cls_obj.all_methods:
+                data.symbols.append(
+                    IndexedSymbolRecord(
+                        symbol_uid=f"symbol:{cls_obj.fqcn}::{m_obj.name}@{rel_path}",
+                        rel_path=rel_path,
+                        name=m_obj.name,
+                        container=cls_obj.name,
+                        kind="method",
+                        line_start=int(m_obj.line or 1),
+                        is_exported=True,
+                        metadata={
+                            "container": cls_obj.name,
+                            "fqcn": cls_obj.fqcn,
+                            "namespace": cls_obj.namespace,
+                            "is_interface": cls_obj.is_interface,
+                            "extends_class": cls_obj.extends_class,
+                            "implements_interfaces": cls_obj.implements_interfaces,
+                            "is_virtual": m_obj.is_virtual,
+                            "is_pure_virtual": m_obj.is_pure_virtual,
+                            "is_const": m_obj.is_const,
+                            "params": [{"name": p.name, "type_str": p.type_str, "default_val": p.default_val} for p in m_obj.params],
+                            "fields": {f_k: f_v.type_str for f_k, f_v in cls_obj.fields.items()},
+                            "ctor_params": [[p.type_str for p in c.params] for c in cls_obj.constructors],
+                        },
+                    )
+                )
+            for iface in cls_obj.implements_interfaces:
+                data.dependencies.append(
+                    IndexedDependencyRecord(
+                        dependent_path=rel_path,
+                        dependency_target=f"interface:{iface}",
+                        dependency_kind=SemanticDependencyKind.TYPE_INHERITANCE.value,
+                        metadata={"class": cls_obj.name, "interface": iface},
+                    )
+                )
+
+        # Free functions
+        for fn_obj in tree.free_functions:
+            ns_key = fn_obj.qualified_name.rsplit("::", 1)[0] if "::" in fn_obj.qualified_name else (fn_obj.container_name or "global")
+            fq_fn = fn_obj.qualified_name or (f"{ns_key}::{fn_obj.name}" if ns_key != "global" else fn_obj.name)
+            data.symbols.append(
+                IndexedSymbolRecord(
+                    symbol_uid=f"symbol:{fq_fn}@{rel_path}",
+                    rel_path=rel_path,
+                    name=fn_obj.name,
+                    container=ns_key,
+                    kind="function",
+                    line_start=int(fn_obj.line or 1),
+                    is_exported=True,
+                    metadata={
+                        "container": ns_key,
+                        "fqcn": fq_fn,
+                        "namespace": ns_key,
+                        "is_const": fn_obj.is_const,
+                        "params": [{"name": p.name, "type_str": p.type_str, "default_val": p.default_val} for p in fn_obj.params],
+                    },
+                )
+            )
+
+        # Includes -> MODULE_IMPORT semantic_dependencies
+        for inc in tree.includes:
+            inc_stem = Path(inc.target).stem
+            for dep_file in stem_to_files.get(inc_stem, ()):
+                if dep_file != rel_path:
+                    data.dependencies.append(
+                        IndexedDependencyRecord(
+                            dependent_path=rel_path,
+                            dependency_target=dep_file,
+                            dependency_kind=SemanticDependencyKind.MODULE_IMPORT.value,
+                            metadata={"include": inc.target},
+                        )
+                    )
+
+        # Analyze callsites in every class method + free function once
+        all_fns: list[tuple[Optional[CppClass], Any]] = []
+        for cls_obj in tree.classes.values():
+            for m_obj in cls_obj.all_methods:
+                all_fns.append((cls_obj, m_obj))
+        for fn_obj in tree.free_functions:
+            all_fns.append((None, fn_obj))
+
+        for fn_idx, (cls_obj, m_obj) in enumerate(all_fns):
+            analyzer = CppCallSiteAnalyzer(cls_obj, m_obj, tree, all_classes)
+            callsites = analyzer.analyze()
+            cls_name = cls_obj.name if cls_obj else ""
+            for cs_idx, cs in enumerate(callsites):
+                rec_type = analyzer.local_var_types.get(cs.receiver_expr, "")
+                if not rec_type and "(" in cs.receiver_expr:
+                    m_inst = re.match(r"^([A-Za-z0-9_:]+)\s*\(", cs.receiver_expr)
+                    if m_inst:
+                        rec_type = m_inst.group(1).split("::")[-1]
+                cs_id = f"cpp_cs|{rel_path}|{fn_idx}|{cs_idx}|{cs.line}|{cs.method_name}"
+                data.callsites.append({
+                    "callsite_id": cs_id,
+                    "caller_file": rel_path,
+                    "caller_symbol": m_obj.name,
+                    "caller_container": cls_name or None,
+                    "callee_name": cs.method_name,
+                    "receiver_expr": cs.receiver_expr,
+                    "receiver_bound_type": rec_type or None,
+                    "arg_count": cs.arg_count,
+                    "arg_types": list(cs.arg_types),
+                    "line_number": int(cs.line or 1),
+                    "is_test": is_test or m_obj.name.startswith("test") or m_obj.name == "main",
+                    "is_conditional": bool(cs.is_conditional),
+                    "conditional_reason": "preprocessor" if cs.is_conditional else None,
+                    "is_dynamic": bool(cs.is_dynamic),
+                    "dynamic_kind": "cpp_fn_ptr" if cs.is_dynamic else None,
+                    "metadata": {
+                        "is_pointer_call": cs.is_pointer_call,
+                        "receiver_type_raw": rec_type,
+                    },
+                })
+
+        toks = file_tokens_cache.get(rel_path, [])
+        prefilter_tokens = sorted({t.val for t in toks if t.kind == "IDENT" and len(t.val) <= 80})
+        data.file_metadata[rel_path] = {
+            "language": "cpp",
+            "namespace": tree.namespace,
+            "stem": abs_path.stem,
+            "includes": [inc.target for inc in tree.includes],
+            "type_aliases": [{"alias": a.alias, "target_type": a.target_type, "namespace": a.namespace} for a in tree.type_aliases],
+            "prefilter_tokens": prefilter_tokens,
+            "has_dynamic_filename": "dynamic" in rel_path.lower() or abs_path.stem == "dynamic_dispatcher",
+            "classes_summary": {
+                c_name: {
+                    "fqcn": c_obj.fqcn,
+                    "namespace": c_obj.namespace,
+                    "is_interface": c_obj.is_interface,
+                    "extends_class": c_obj.extends_class,
+                    "implements_interfaces": c_obj.implements_interfaces,
+                    "fields": [f.type_str for f in c_obj.fields.values()],
+                    "ctor_params": [p.type_str for c in c_obj.constructors for p in c.params],
+                }
+                for c_name, c_obj in tree.classes.items()
+            },
+        }
+
+    data.parse_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+    return data
+
+
+# ---------------------------------------------------------------------------
+# Whole-Graph Builder (Cold 1-Pass & Incremental Rebuild)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class WholeGraphBuildMetrics:
+    """Measured build metrics comparing bounded-pass whole-graph extraction cleanly."""
+
+    generation_id: str
+    workspace_id: str
+    language: str
+    mode: str  # "full" | "incremental" | "fallback_full"
+    source_files_count: int
+    semantic_scans_count: int
+    dirty_files_count: int
+    reused_files_count: int
+    parse_ms: float
+    persist_ms: float
+    total_build_ms: float
+    peak_rss_mb: float
+    db_footprint_bytes: int
+    symbol_count: int
+    callsite_count: int
+    dependency_count: int
+    edge_count: int
+
+
+def discover_language_files(root: Path, language: str) -> list[str]:
+    """Bounded deterministic file discovery matching production adapter exclusions."""
+    lang = language.lower()
+    if lang not in SUPPORTED_WG_LANGUAGES:
+        raise UnsupportedLanguageError(f"Whole-graph POC supports {sorted(SUPPORTED_WG_LANGUAGES)}, got {language!r}")
+    exts = SUPPORTED_WG_LANGUAGES[lang]
+    excl = _PY_EXCLUDED_PARTS if lang == "python" else (_TS_EXCLUDED_PARTS if lang == "typescript" else _CPP_EXCLUDED_PARTS)
+    found: set[str] = set()
+    for ext in exts:
+        for p in root.rglob(f"*{ext}"):
+            rel_parts = p.relative_to(root).parts
+            if any(part in excl for part in rel_parts):
+                continue
+            if p.is_file():
+                found.add(p.relative_to(root).as_posix())
+    return sorted(found)
+
+
+class WholeGraphIndexBuilder:
+    """Builds and incrementally updates a canonical whole-graph generation in 1 bounded pass."""
+
+    def __init__(self, store: WholeGraphIndexStore) -> None:
+        self.store = store
+        self.store.initialize()
+
+    def build_full(
+        self,
+        workspace_root: Path | str,
+        language: str,
+        *,
+        config: Optional[ConfigFingerprint] = None,
+    ) -> WholeGraphBuildMetrics:
+        t_start = time.perf_counter()
+        root = Path(workspace_root).resolve()
+        ws_id = canonical_workspace_id(root)
+        cfg = config or capture_config_fingerprint(root)
+        rel_files = discover_language_files(root, language)
+        snap = capture_source_snapshot(root, allow_non_git_walk=True)
+
+        if language == "python":
+            extracted = _extract_python_workspace(root, rel_files)
+        elif language == "typescript":
+            extracted = _extract_typescript_workspace(root, rel_files)
+        elif language == "cpp":
+            extracted = _extract_cpp_workspace(root, rel_files)
+        else:
+            raise UnsupportedLanguageError(language)
+
+        gen_id = compute_generation_id(ws_id, snap, cfg, schema_version=f"{WHOLE_GRAPH_SCHEMA_VERSION}:{language}")
+        t_pers0 = time.perf_counter()
+        self._publish_generation(ws_id, gen_id, snap, cfg, language, extracted)
+        persist_ms = round((time.perf_counter() - t_pers0) * 1000.0, 3)
+
+        return WholeGraphBuildMetrics(
+            generation_id=gen_id,
+            workspace_id=ws_id,
+            language=language,
+            mode="full",
+            source_files_count=extracted.source_files_count,
+            semantic_scans_count=extracted.semantic_scans_count,
+            dirty_files_count=len(rel_files),
+            reused_files_count=0,
+            parse_ms=extracted.parse_ms,
+            persist_ms=persist_ms,
+            total_build_ms=round((time.perf_counter() - t_start) * 1000.0, 3),
+            peak_rss_mb=_peak_rss_mb(),
+            db_footprint_bytes=self.store.db_footprint_bytes(),
+            symbol_count=len(extracted.symbols),
+            callsite_count=len(extracted.callsites),
+            dependency_count=len(extracted.dependencies),
+            edge_count=len(extracted.edges),
+        )
+
+    def build_incremental(
+        self,
+        workspace_root: Path | str,
+        language: str,
+        *,
+        config: Optional[ConfigFingerprint] = None,
+    ) -> WholeGraphBuildMetrics:
+        """Incrementally rebuild only dirty + transitively dependent files when snapshot/config allow."""
+        t_start = time.perf_counter()
+        root = Path(workspace_root).resolve()
+        ws_id = canonical_workspace_id(root)
+        cfg = config or capture_config_fingerprint(root)
+        base_gen_id = self.store.get_active_generation_id(ws_id)
+        if not base_gen_id:
+            return self.build_full(root, language, config=cfg)
+
+        rel_files = discover_language_files(root, language)
+        live_hashes, err = compute_effective_file_hashes(root, rel_files)
+        if err is not None:
+            m = self.build_full(root, language, config=cfg)
+            return WholeGraphBuildMetrics(**{**m.__dict__, "mode": "fallback_full"})
+
+        conn = sqlite3.connect(f"file:{self.store.db_path}?mode=ro", uri=True, timeout=5.0)
+        try:
+            gen_row = conn.execute(
+                "SELECT source_snapshot_hash, config_fingerprint FROM generations WHERE generation_id = ?",
+                (base_gen_id,),
+            ).fetchone()
+            if not gen_row or gen_row[1] != cfg.digest():
+                conn.close()
+                m = self.build_full(root, language, config=cfg)
+                return WholeGraphBuildMetrics(**{**m.__dict__, "mode": "fallback_full"})
+            base_files = {
+                str(r[0]): str(r[1])
+                for r in conn.execute("SELECT rel_path, content_sha256 FROM file_records WHERE generation_id = ?", (base_gen_id,)).fetchall()
+            }
+            base_symbols = [
+                IndexedSymbolRecord(
+                    symbol_uid=str(r[0]),
+                    rel_path=str(r[1]),
+                    name=str(r[2]),
+                    container=r[3],
+                    kind=str(r[4]),
+                    line_start=int(r[5]),
+                    is_exported=bool(r[6]),
+                    metadata=json.loads(r[7] or "{}"),
+                )
+                for r in conn.execute(
+                    "SELECT symbol_uid, rel_path, name, container, kind, line_start, is_exported, metadata_json FROM symbol_declarations WHERE generation_id = ?",
+                    (base_gen_id,),
+                ).fetchall()
+            ]
+            base_deps = [
+                IndexedDependencyRecord(
+                    dependent_path=str(r[0]),
+                    dependency_target=str(r[1]),
+                    dependency_kind=str(r[2]),
+                    is_conservative=bool(r[3]),
+                    metadata=json.loads(r[4] or "{}"),
+                )
+                for r in conn.execute(
+                    "SELECT dependent_path, dependency_target, dependency_kind, is_conservative, metadata_json FROM semantic_dependencies WHERE generation_id = ?",
+                    (base_gen_id,),
+                ).fetchall()
+            ]
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+        added = tuple(sorted(p for p in rel_files if p not in base_files))
+        modified = tuple(sorted(p for p in rel_files if p in base_files and base_files[p] != live_hashes.get(p)))
+        deleted = tuple(sorted(p for p in base_files if p not in live_hashes))
+        if not (added or modified or deleted):
+            return WholeGraphBuildMetrics(
+                generation_id=base_gen_id,
+                workspace_id=ws_id,
+                language=language,
+                mode="incremental",
+                source_files_count=len(rel_files),
+                semantic_scans_count=0,
+                dirty_files_count=0,
+                reused_files_count=len(rel_files),
+                parse_ms=0.0,
+                persist_ms=0.0,
+                total_build_ms=round((time.perf_counter() - t_start) * 1000.0, 3),
+                peak_rss_mb=_peak_rss_mb(),
+                db_footprint_bytes=self.store.db_footprint_bytes(),
+                symbol_count=0,
+                callsite_count=0,
+                dependency_count=len(base_deps),
+                edge_count=0,
+            )
+
+        diff_rep = SourceDiffReport(
+            added_files=added,
+            modified_files=modified,
+            deleted_files=deleted,
+        )
+        closure = compute_reverse_invalidation_closure(
+            diff=diff_rep,
+            base_files=list(base_files.keys()),
+            current_files=rel_files,
+            base_symbols=base_symbols,
+            base_dependencies=base_deps,
+            base_edges=(),
+            require_explicit_config_scope=False,
+        )
+        if closure.requires_full_rebuild:
+            m = self.build_full(root, language, config=cfg)
+            return WholeGraphBuildMetrics(**{**m.__dict__, "mode": "fallback_full"})
+
+        rebuild_set = sorted(set(closure.rebuild_files) & set(rel_files))
+        reused_set = sorted(set(rel_files) - set(rebuild_set))
+        t_p0 = time.perf_counter()
+        if language == "python":
+            dirty_extracted = _extract_python_workspace(root, rebuild_set)
+        elif language == "typescript":
+            dirty_extracted = _extract_typescript_workspace(root, rebuild_set)
+        elif language == "cpp":
+            dirty_extracted = _extract_cpp_workspace(root, rebuild_set)
+        else:
+            raise UnsupportedLanguageError(language)
+        parse_ms = round((time.perf_counter() - t_p0) * 1000.0, 3)
+
+        # Merge reused rows from base_gen_id + newly parsed dirty_extracted rows
+        snap = capture_source_snapshot(root, allow_non_git_walk=True)
+        new_gen_id = compute_generation_id(ws_id, snap, cfg, schema_version=f"{WHOLE_GRAPH_SCHEMA_VERSION}:{language}:inc:{len(rebuild_set)}")
+
+        t_pers0 = time.perf_counter()
+        merged = self._merge_reused_and_dirty(base_gen_id, reused_set, dirty_extracted, len(rel_files))
+        self._publish_generation(ws_id, new_gen_id, snap, cfg, language, merged)
+        persist_ms = round((time.perf_counter() - t_pers0) * 1000.0, 3)
+
+        return WholeGraphBuildMetrics(
+            generation_id=new_gen_id,
+            workspace_id=ws_id,
+            language=language,
+            mode="incremental",
+            source_files_count=len(rel_files),
+            semantic_scans_count=len(rebuild_set),
+            dirty_files_count=len(rebuild_set),
+            reused_files_count=len(reused_set),
+            parse_ms=parse_ms,
+            persist_ms=persist_ms,
+            total_build_ms=round((time.perf_counter() - t_start) * 1000.0, 3),
+            peak_rss_mb=_peak_rss_mb(),
+            db_footprint_bytes=self.store.db_footprint_bytes(),
+            symbol_count=len(merged.symbols),
+            callsite_count=len(merged.callsites),
+            dependency_count=len(merged.dependencies),
+            edge_count=len(merged.edges),
+        )
+
+    def _merge_reused_and_dirty(
+        self,
+        base_gen_id: str,
+        reused_files: Sequence[str],
+        dirty_data: ExtractedWholeGraphData,
+        total_files: int,
+    ) -> ExtractedWholeGraphData:
+        reused_set = set(reused_files)
+        merged = ExtractedWholeGraphData(
+            files=list(dirty_data.files),
+            symbols=list(dirty_data.symbols),
+            edges=list(dirty_data.edges),
+            dependencies=list(dirty_data.dependencies),
+            callsites=list(dirty_data.callsites),
+            dynamic_boundaries=list(dirty_data.dynamic_boundaries),
+            file_metadata=dict(dirty_data.file_metadata),
+            source_files_count=total_files,
+            semantic_scans_count=dirty_data.semantic_scans_count,
+            parse_ms=dirty_data.parse_ms,
+        )
+        conn = sqlite3.connect(f"file:{self.store.db_path}?mode=ro", uri=True, timeout=5.0)
+        try:
+            for r in conn.execute(
+                "SELECT rel_path, content_sha256, language, is_test, parse_status FROM file_records WHERE generation_id = ?",
+                (base_gen_id,),
+            ).fetchall():
+                if r[0] in reused_set:
+                    merged.files.append(
+                        IndexedFileRecord(rel_path=str(r[0]), content_sha256=str(r[1]), language=str(r[2]), is_test=bool(r[3]), parse_status=str(r[4]))
+                    )
+            for r in conn.execute(
+                "SELECT symbol_uid, rel_path, name, container, kind, line_start, is_exported, metadata_json FROM symbol_declarations WHERE generation_id = ?",
+                (base_gen_id,),
+            ).fetchall():
+                if r[1] in reused_set:
+                    merged.symbols.append(
+                        IndexedSymbolRecord(
+                            symbol_uid=str(r[0]),
+                            rel_path=str(r[1]),
+                            name=str(r[2]),
+                            container=r[3],
+                            kind=str(r[4]),
+                            line_start=int(r[5]),
+                            is_exported=bool(r[6]),
+                            metadata=json.loads(r[7] or "{}"),
+                        )
+                    )
+            for r in conn.execute(
+                "SELECT dependent_path, dependency_target, dependency_kind, is_conservative, metadata_json FROM semantic_dependencies WHERE generation_id = ?",
+                (base_gen_id,),
+            ).fetchall():
+                if r[0] in reused_set:
+                    merged.dependencies.append(
+                        IndexedDependencyRecord(
+                            dependent_path=str(r[0]),
+                            dependency_target=str(r[1]),
+                            dependency_kind=str(r[2]),
+                            is_conservative=bool(r[3]),
+                            metadata=json.loads(r[4] or "{}"),
+                        )
+                    )
+            for r in conn.execute(
+                "SELECT callsite_id, caller_file, caller_symbol, caller_container, callee_name, receiver_expr, receiver_bound_type, arg_count, arg_types_json, line_number, is_test, is_conditional, conditional_reason, is_dynamic, dynamic_kind, metadata_json FROM graph_callsites WHERE generation_id = ?",
+                (base_gen_id,),
+            ).fetchall():
+                if r[1] in reused_set:
+                    merged.callsites.append({
+                        "callsite_id": str(r[0]),
+                        "caller_file": str(r[1]),
+                        "caller_symbol": r[2],
+                        "caller_container": r[3],
+                        "callee_name": str(r[4]),
+                        "receiver_expr": str(r[5]),
+                        "receiver_bound_type": r[6],
+                        "arg_count": r[7],
+                        "arg_types": json.loads(r[8] or "[]"),
+                        "line_number": int(r[9]),
+                        "is_test": bool(r[10]),
+                        "is_conditional": bool(r[11]),
+                        "conditional_reason": r[12],
+                        "is_dynamic": bool(r[13]),
+                        "dynamic_kind": r[14],
+                        "metadata": json.loads(r[15] or "{}"),
+                    })
+            for r in conn.execute(
+                "SELECT boundary_id, rel_path, caller_symbol, symbol_name, line_number, boundary_kind, reason, metadata_json FROM graph_dynamic_boundaries WHERE generation_id = ?",
+                (base_gen_id,),
+            ).fetchall():
+                if r[1] in reused_set:
+                    merged.dynamic_boundaries.append({
+                        "boundary_id": str(r[0]),
+                        "rel_path": str(r[1]),
+                        "caller_symbol": r[2],
+                        "symbol_name": str(r[3]),
+                        "line_number": int(r[4]),
+                        "boundary_kind": str(r[5]),
+                        "reason": str(r[6]),
+                        "metadata": json.loads(r[7] or "{}"),
+                    })
+            for r in conn.execute(
+                "SELECT rel_path, metadata_json FROM graph_file_metadata WHERE generation_id = ?",
+                (base_gen_id,),
+            ).fetchall():
+                if r[0] in reused_set:
+                    merged.file_metadata[str(r[0])] = json.loads(r[1] or "{}")
+        finally:
+            conn.close()
+        return merged
+
+    def _publish_generation(
+        self,
+        workspace_id: str,
+        generation_id: str,
+        snap: SourceSnapshot,
+        cfg: ConfigFingerprint,
+        language: str,
+        extracted: ExtractedWholeGraphData,
+    ) -> None:
+        now = _utc_now()
+        conn = sqlite3.connect(str(self.store.db_path), timeout=5.0)
+        try:
+            apply_sqlite_pragmas(conn, read_only=False)
+            conn.execute("DELETE FROM generations WHERE generation_id = ?", (generation_id,))
+            conn.execute(
+                """
+                INSERT INTO generations (
+                    generation_id, workspace_id, source_snapshot_hash, config_fingerprint,
+                    schema_version, status, file_count, symbol_count, edge_count,
+                    callsite_count, dependency_count, created_at
+                ) VALUES (?, ?, ?, ?, ?, 'BUILDING', ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    generation_id,
+                    workspace_id,
+                    snap.digest(),
+                    cfg.digest(),
+                    WHOLE_GRAPH_SCHEMA_VERSION,
+                    len(extracted.files),
+                    len(extracted.symbols),
+                    len(extracted.edges),
+                    len(extracted.callsites),
+                    len(extracted.dependencies),
+                    now,
+                ),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO config_metadata (config_fingerprint, payload_json) VALUES (?, ?)",
+                (cfg.digest(), json.dumps(asdict(cfg), sort_keys=True)),
+            )
+            conn.executemany(
+                "INSERT INTO file_records (generation_id, rel_path, content_sha256, language, is_test, parse_status) VALUES (?, ?, ?, ?, ?, ?)",
+                [(generation_id, f.rel_path, f.content_sha256, f.language, int(f.is_test), f.parse_status) for f in extracted.files],
+            )
+            conn.executemany(
+                "INSERT OR REPLACE INTO symbol_declarations (generation_id, symbol_uid, rel_path, name, container, kind, line_start, is_exported, metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (generation_id, s.symbol_uid, s.rel_path, s.name, s.container, s.kind, s.line_start, int(s.is_exported), json.dumps(s.metadata, sort_keys=True))
+                    for s in extracted.symbols
+                ],
+            )
+            conn.executemany(
+                "INSERT OR IGNORE INTO semantic_dependencies (generation_id, dependent_path, dependency_target, dependency_kind, is_conservative, metadata_json) VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    (generation_id, d.dependent_path, d.dependency_target, d.dependency_kind, int(d.is_conservative), json.dumps(d.metadata, sort_keys=True))
+                    for d in extracted.dependencies
+                ],
+            )
+            conn.executemany(
+                """
+                INSERT INTO graph_callsites (
+                    generation_id, callsite_id, caller_file, caller_symbol, caller_container,
+                    callee_name, receiver_expr, receiver_bound_type, arg_count, arg_types_json,
+                    line_number, is_test, is_conditional, conditional_reason, is_dynamic,
+                    dynamic_kind, metadata_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        generation_id,
+                        c["callsite_id"],
+                        c["caller_file"],
+                        c.get("caller_symbol"),
+                        c.get("caller_container"),
+                        c["callee_name"],
+                        c.get("receiver_expr", ""),
+                        c.get("receiver_bound_type"),
+                        c.get("arg_count"),
+                        json.dumps(c.get("arg_types", []), sort_keys=True),
+                        int(c.get("line_number") or 1),
+                        int(bool(c.get("is_test"))),
+                        int(bool(c.get("is_conditional"))),
+                        c.get("conditional_reason"),
+                        int(bool(c.get("is_dynamic"))),
+                        c.get("dynamic_kind"),
+                        json.dumps(c.get("metadata", {}), sort_keys=True),
+                    )
+                    for c in extracted.callsites
+                ],
+            )
+            conn.executemany(
+                """
+                INSERT INTO graph_dynamic_boundaries (
+                    generation_id, boundary_id, rel_path, caller_symbol, symbol_name,
+                    line_number, boundary_kind, reason, metadata_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        generation_id,
+                        b["boundary_id"],
+                        b["rel_path"],
+                        b.get("caller_symbol"),
+                        b["symbol_name"],
+                        int(b.get("line_number") or 1),
+                        b["boundary_kind"],
+                        b["reason"],
+                        json.dumps(b.get("metadata", {}), sort_keys=True),
+                    )
+                    for b in extracted.dynamic_boundaries
+                ],
+            )
+            conn.executemany(
+                "INSERT INTO graph_file_metadata (generation_id, rel_path, language, metadata_json) VALUES (?, ?, ?, ?)",
+                [(generation_id, rp, language, json.dumps(meta, sort_keys=True)) for rp, meta in extracted.file_metadata.items()],
+            )
+
+            cov_meta = {
+                "coverage_certificate_version": "12b4b.wg.v1",
+                "whole_graph_extraction": True,
+                "supports_unqueried_targets": True,
+                "precomputed_target_fanout_used": False,
+                "production_scans_per_target": 0,
+                "source_files_parsed": extracted.source_files_count,
+                "external_callers_enumerated": not extracted.search_budget_exhausted,
+                "incomplete_provider_layers": ["services", "routes", "databases", "documentation"],
+            }
+            conn.execute(
+                """
+                INSERT INTO index_coverage (
+                    generation_id, completeness_level, covered_files_json, covered_targets_json,
+                    languages_covered_json, is_truncated, has_partial_provider, dynamic_gap_files_json, metadata_json
+                ) VALUES (?, ?, ?, '[]', ?, ?, 0, ?, ?)
+                """,
+                (
+                    generation_id,
+                    IndexCompletenessLevel.REPOSITORY_COMPLETE.value,
+                    json.dumps(sorted(f.rel_path for f in extracted.files)),
+                    json.dumps([language]),
+                    int(extracted.search_budget_exhausted),
+                    json.dumps(sorted({b["rel_path"] for b in extracted.dynamic_boundaries})),
+                    json.dumps(cov_meta, sort_keys=True),
+                ),
+            )
+            conn.execute(
+                "UPDATE generations SET status = 'RETIRED' WHERE workspace_id = ? AND status = 'ACTIVE'",
+                (workspace_id,),
+            )
+            conn.execute(
+                "UPDATE generations SET status = 'ACTIVE', published_at = ? WHERE generation_id = ?",
+                (now, generation_id),
+            )
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO active_generation (
+                    workspace_id, generation_id, source_snapshot_hash, config_fingerprint, published_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (workspace_id, generation_id, snap.digest(), cfg.digest(), now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Target-Independent Whole-Graph Query Engine (Zero Per-Target Build Scans)
+# ---------------------------------------------------------------------------
+
+
+class WholeGraphQueryEngine:
+    """Reconstructs UnifiedImpactReport for arbitrary unqueried targets from persisted SQLite whole-graph tables."""
+
+    _ENGINE_SYNTH = UnifiedImpactEngine(providers=[])
+
+    def __init__(self, store: WholeGraphIndexStore) -> None:
+        self.store = store
+
+    def _rej(
+        self,
+        status: str,
+        reason: str,
+        t0: float,
+        *,
+        generation_id: Optional[str] = None,
+        completeness_level: str = IndexCompletenessLevel.UNKNOWN.value,
+        fp_ms: float = 0.0,
+        cov_ms: float = 0.0,
+    ) -> IndexedReconstructionResult:
+        return IndexedReconstructionResult(
+            status=status,
+            reason=reason,
+            reconstructed_from="NONE",
+            completeness_level=completeness_level,
+            fallback_executed=False,
+            generation_id=generation_id,
+            fingerprint_check_ms=fp_ms,
+            coverage_check_ms=cov_ms,
+            total_ms=round((time.perf_counter() - t0) * 1000.0, 3),
+        )
+
+    def query(
+        self,
+        workspace_root: Path | str,
+        target_files: Sequence[str],
+        target_symbols: Sequence[str] = (),
+        *,
+        argument_filter: Optional[str] = None,
+        config: Optional[ConfigFingerprint] = None,
+        max_entities: int = 250,
+        max_edges: int = 500,
+        strict_dynamic_rejection: bool = False,
+    ) -> IndexedReconstructionResult:
+        t0 = time.perf_counter()
+        root = Path(workspace_root).resolve()
+        ws_id = canonical_workspace_id(root)
+        norm_files = sorted({Path(f).as_posix().lstrip("./") for f in target_files if f})
+        norm_syms = tuple(s for s in target_symbols if s)
+
+        if argument_filter:
+            return self._rej(ReconstructionStatus.REJECTED_UNSUPPORTED.value, "ARGUMENT_FILTER_NOT_SUPPORTED_IN_WG_POC", t0)
+
+        try:
+            with self.store.open_pinned_read_session(ws_id) as (conn, gen_id):
+                # 1. Freshness check
+                t_fp0 = time.perf_counter()
+                gen_row = conn.execute(
+                    "SELECT source_snapshot_hash, config_fingerprint FROM generations WHERE generation_id = ?",
+                    (gen_id,),
+                ).fetchone()
+                cfg_now = config or capture_config_fingerprint(root)
+                if cfg_now.digest() != str(gen_row[1]):
+                    return self._rej(ReconstructionStatus.REJECTED_STALE_SNAPSHOT.value, "CONFIG_FINGERPRINT_CHANGED", t0, generation_id=gen_id)
+                rec_rows = conn.execute(
+                    "SELECT rel_path, content_sha256, language, is_test, parse_status FROM file_records WHERE generation_id = ?",
+                    (gen_id,),
+                ).fetchall()
+                indexed_hashes = {str(r[0]): str(r[1]) for r in rec_rows}
+                langs = sorted({str(r[2]) for r in rec_rows})
+                if not langs:
+                    return self._rej(ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value, "EMPTY_WHOLE_GRAPH_GENERATION", t0, generation_id=gen_id)
+                lang = langs[0]
+                live_files = discover_language_files(root, lang)
+                live_hashes, hash_err = compute_effective_file_hashes(root, live_files)
+                if hash_err is not None or live_hashes != indexed_hashes:
+                    return self._rej(ReconstructionStatus.REJECTED_STALE_SNAPSHOT.value, "SOURCE_FILES_CHANGED_SINCE_BUILD", t0, generation_id=gen_id)
+                fp_ms = round((time.perf_counter() - t_fp0) * 1000.0, 3)
+
+                # 2. Coverage check
+                t_cov0 = time.perf_counter()
+                cov_row = conn.execute(
+                    "SELECT completeness_level, is_truncated, has_partial_provider, dynamic_gap_files_json, metadata_json FROM index_coverage WHERE generation_id = ?",
+                    (gen_id,),
+                ).fetchone()
+                if not cov_row:
+                    return self._rej(ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, "MISSING_INDEX_COVERAGE", t0, generation_id=gen_id)
+                if int(cov_row[1]):
+                    return self._rej(ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value, "INDEX_GENERATION_TRUNCATED", t0, generation_id=gen_id, completeness_level=str(cov_row[0]))
+                cov_ms = round((time.perf_counter() - t_cov0) * 1000.0, 3)
+
+                # 3. Synthesize UnifiedImpactReport strictly from SQLite records
+                t_tr0 = time.perf_counter()
+                if lang == "python":
+                    prov_res, syms_analyzed = self._query_python(conn, gen_id, norm_files, norm_syms)
+                elif lang == "typescript":
+                    prov_res, syms_analyzed = self._query_typescript(conn, gen_id, root, norm_files, norm_syms)
+                elif lang == "cpp":
+                    prov_res, syms_analyzed = self._query_cpp(conn, gen_id, norm_files, norm_syms)
+                else:
+                    return self._rej(ReconstructionStatus.REJECTED_UNSUPPORTED.value, f"UNSUPPORTED_LANGUAGE:{lang}", t0, generation_id=gen_id, completeness_level=str(cov_row[0]))
+
+                if strict_dynamic_rejection and prov_res.metadata.get("unresolved_callsites"):
+                    return self._rej(
+                        ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value,
+                        f"DYNAMIC_DISPATCH_GAP_BOUNDARY:{norm_files[0] if norm_files else ''}",
+                        t0,
+                        generation_id=gen_id,
+                        completeness_level=str(cov_row[0]),
+                        fp_ms=fp_ms,
+                        cov_ms=cov_ms,
+                    )
+
+                report = self._synthesize_report(norm_files, syms_analyzed, prov_res, max_entities=max_entities, max_edges=max_edges)
+                tr_ms = round((time.perf_counter() - t_tr0) * 1000.0, 3)
+                return IndexedReconstructionResult(
+                    status=ReconstructionStatus.RECONSTRUCTED.value,
+                    reason="WHOLE_GRAPH_RELATIONAL_RECONSTRUCTION",
+                    report=report,
+                    reconstructed_from="WHOLE_GRAPH_RELATIONAL",
+                    completeness_level=str(cov_row[0]),
+                    fallback_executed=False,
+                    generation_id=gen_id,
+                    source_snapshot_hash=str(gen_row[0]),
+                    config_fingerprint=str(gen_row[1]),
+                    unsupported_fields=(
+                        "impacted_services",
+                        "impacted_routes",
+                        "impacted_databases",
+                        "impacted_docs",
+                        "metrics.ast_cache_stats",
+                        "metrics.duration_ms",
+                    ),
+                    fingerprint_check_ms=fp_ms,
+                    coverage_check_ms=cov_ms,
+                    graph_traversal_ms=tr_ms,
+                    total_ms=round((time.perf_counter() - t0) * 1000.0, 3),
+                )
+        except SchemaMismatchError as exc:
+            return self._rej(ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, f"SchemaMismatchError:{exc}", t0)
+        except SnapshotStaleError as exc:
+            return self._rej(ReconstructionStatus.REJECTED_STALE_SNAPSHOT.value, str(exc), t0)
+
+    def _query_python(
+        self,
+        conn: sqlite3.Connection,
+        gen_id: str,
+        target_files: list[str],
+        query_symbols: tuple[str, ...],
+    ) -> tuple[ProviderResult, list[str]]:
+        entities: list[ImpactedEntity] = []
+        edges: list[UnifiedImpactEdge] = []
+        warnings: list[ImpactWarning] = []
+        symbols_analyzed = list(query_symbols)
+        candidate_targets = [s for s in query_symbols if s]
+        direct_callers: list[str] = []
+        tests_affected: list[str] = []
+        heuristic_candidates: list[str] = []
+        invariant_tests: list[str] = []
+        unresolved_callsites: list[dict[str, Any]] = []
+        seen_caller_ids: set[str] = set()
+        class_to_methods: dict[str, set[str]] = {}
+
+        file_metas = {
+            str(r[0]): json.loads(r[1] or "{}")
+            for r in conn.execute("SELECT rel_path, metadata_json FROM graph_file_metadata WHERE generation_id = ?", (gen_id,)).fetchall()
+        }
+
+        # Target definitions (exact parity with code.py:1862-1895)
+        for rel_path in target_files:
+            meta = file_metas.get(rel_path)
+            if not meta:
+                continue
+            for cls_name, methods in meta.get("class_to_methods", {}).items():
+                class_to_methods[cls_name] = set(methods)
+            syms = conn.execute(
+                "SELECT name FROM symbol_declarations WHERE generation_id = ? AND rel_path = ?",
+                (gen_id, rel_path),
+            ).fetchall()
+            for (s_name,) in syms:
+                if s_name not in symbols_analyzed and (not query_symbols or s_name in query_symbols):
+                    symbols_analyzed.append(s_name)
+                if not query_symbols and s_name not in candidate_targets:
+                    candidate_targets.append(s_name)
+            for sym in candidate_targets:
+                entities.append(
+                    ImpactedEntity(
+                        id=f"symbol:{sym}@{rel_path}",
+                        entity_type="symbol",
+                        name=sym,
+                        path=rel_path,
+                        confidence=1.0,
+                        tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                        severity=ImpactSeverity.LOW.value,
+                        reason=f"Target symbol defined in {rel_path}",
+                        evidence=f"Definition in {rel_path}",
+                        classification="target_definition",
+                        direct_or_transitive="direct",
+                        hop_distance=0,
+                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                    )
+                )
+
+        # Package exposure (__init__.py)
+        target_set = set(candidate_targets)
+        target_stems = {Path(f).stem for f in target_files if Path(f).stem}
+        rel_target_str = target_files[0] if target_files else ""
+
+        for rel_path in target_files:
+            parent_dir = Path(rel_path).parent.as_posix()
+            init_rel = "__init__.py" if parent_dir in ("", ".") else f"{parent_dir}/__init__.py"
+            if init_rel != rel_path and init_rel in file_metas:
+                init_meta = file_metas[init_rel]
+                t_stem = Path(rel_path).stem
+                for imp in init_meta.get("import_froms", []):
+                    mod = imp.get("module") or ""
+                    if mod.endswith(f".{t_stem}") or mod == t_stem or (t_stem in mod):
+                        for al in imp.get("names", []):
+                            imp_name = al["name"]
+                            is_exp = False
+                            matched_sym = ""
+                            if imp_name in candidate_targets:
+                                is_exp = True
+                                matched_sym = imp_name
+                            elif imp_name in class_to_methods:
+                                for sym in candidate_targets:
+                                    if sym in class_to_methods[imp_name]:
+                                        is_exp = True
+                                        matched_sym = sym
+                                        break
+                            if is_exp:
+                                pkg_id = f"file:{init_rel}"
+                                if pkg_id not in seen_caller_ids:
+                                    seen_caller_ids.add(pkg_id)
+                                    entities.append(
+                                        ImpactedEntity(
+                                            id=pkg_id,
+                                            entity_type="package_export",
+                                            name=Path(rel_path).parent.name,
+                                            path=init_rel,
+                                            confidence=1.0,
+                                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                            severity=ImpactSeverity.MEDIUM.value,
+                                            reason=f"Package {init_rel} exposes {imp_name} in public API",
+                                            evidence=f"{init_rel} re-exports {imp_name} from {t_stem}",
+                                            classification="package_exposure",
+                                            direct_or_transitive="direct",
+                                            hop_distance=1,
+                                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                            metadata={"exposed_symbol": imp_name, "target_symbol": matched_sym},
+                                        )
+                                    )
+                                    edges.append(
+                                        UnifiedImpactEdge.create_package_exposure(
+                                            source=pkg_id,
+                                            target=f"symbol:{imp_name}@{rel_target_str}",
+                                            exposed_symbol=imp_name,
+                                            confidence=1.0,
+                                            evidence=f"{init_rel} re-exports {imp_name} in public API",
+                                            line_number=imp.get("line"),
+                                        )
+                                    )
+                                    if matched_sym and matched_sym != imp_name:
+                                        edges.append(
+                                            UnifiedImpactEdge.create_method_declaration(
+                                                container_class=f"symbol:{imp_name}@{rel_target_str}",
+                                                method=f"symbol:{matched_sym}@{rel_target_str}",
+                                                confidence=1.0,
+                                                line_number=imp.get("line"),
+                                            )
+                                        )
+
+        # Select candidate files cleanly from persisted metadata (`tokens_for_prefilter` + `imported_stems`)
+        target_containers = set(class_to_methods.keys())
+        scan_files: set[str] = set(target_files)
+        for cf_rel, meta in file_metas.items():
+            if cf_rel in scan_files:
+                continue
+            toks = set(meta.get("tokens_for_prefilter", ()))
+            stems = set(meta.get("imported_stems", ()))
+            if (target_set & toks) or (target_stems & stems):
+                scan_files.add(cf_rel)
+
+        dyn_rows = conn.execute(
+            "SELECT rel_path, caller_symbol, line_number, reason FROM graph_dynamic_boundaries WHERE generation_id = ?",
+            (gen_id,),
+        ).fetchall()
+        dyn_by_file: dict[str, list[dict[str, Any]]] = {}
+        for d_r in dyn_rows:
+            dyn_by_file.setdefault(str(d_r[0]), []).append({
+                "file": str(d_r[0]),
+                "line": int(d_r[2]),
+                "caller": d_r[1],
+                "symbol": "getattr",
+                "reason": str(d_r[3]),
+            })
+
+        calls_by_file: dict[str, list[dict[str, Any]]] = {}
+        for cs_r in conn.execute(
+            "SELECT caller_file, metadata_json FROM graph_callsites WHERE generation_id = ? ORDER BY line_number, callsite_id",
+            (gen_id,),
+        ).fetchall():
+            calls_by_file.setdefault(str(cs_r[0]), []).append(json.loads(cs_r[1] or "{}"))
+
+        for cf_rel in sorted(scan_files):
+            meta = file_metas.get(cf_rel)
+            if not meta:
+                continue
+            is_test = "test" in cf_rel.lower()
+            is_archived = any(part in ("archive", "docs_archive") for part in Path(cf_rel).parts) or cf_rel.startswith("docs/archive/")
+            known_protocols = set(meta.get("known_protocols", ()))
+            imported_stems = set(meta.get("imported_stems", ()))
+
+            # Dynamic getattr gaps match `code.py:798`: emitted whenever `target_set` non-empty
+            if target_set:
+                for g in dyn_by_file.get(cf_rel, ()):
+                    unresolved_callsites.append(g)
+                    warnings.append(
+                        ImpactWarning(
+                            code="DYNAMIC_GETATTR_GAP",
+                            message=g["reason"],
+                            severity="warning",
+                            entity_id=f"file:{cf_rel}",
+                        )
+                    )
+                    caller = g.get("caller") or cf_rel
+                    caller_id = f"symbol:{caller}@{cf_rel}"
+                    if caller_id not in seen_caller_ids and caller_id != f"symbol:getattr@{rel_target_str}":
+                        seen_caller_ids.add(caller_id)
+                        heuristic_candidates.append(f"{cf_rel}::{caller} (dynamic_dispatch, confidence=0.20)")
+                        entities.append(
+                            ImpactedEntity(
+                                id=caller_id,
+                                entity_type="symbol" if g.get("caller") else "file",
+                                name=caller,
+                                path=cf_rel,
+                                confidence=0.20,
+                                tier=ConfidenceTier.UNRESOLVED.value,
+                                severity=ImpactSeverity.LOW.value,
+                                reason=f"Unresolved dynamic dispatch callsite in {cf_rel}",
+                                evidence=f"Dynamic reflection via getattr in {cf_rel}:{g['line']}",
+                                classification="dynamic_dispatch_candidate",
+                                direct_or_transitive="transitive",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.UNKNOWN.value,
+                                metadata={"target_symbol": "getattr", "line": g["line"]},
+                            )
+                        )
+                        edges.append(
+                            UnifiedImpactEdge(
+                                source=caller_id,
+                                target="symbol:getattr@" + rel_target_str if rel_target_str else "symbol:getattr",
+                                relationship="may_call",
+                                confidence=0.20,
+                                tier=ConfidenceTier.UNRESOLVED.value,
+                                severity=ImpactSeverity.LOW.value,
+                                evidence=f"Dynamic reflection via getattr in {cf_rel}:{g['line']}",
+                                classification="dynamic_dispatch_edge",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.UNKNOWN.value,
+                            )
+                        )
+
+            # Reconstruct aliases & tainting from persisted assign events + import_froms
+            mod_name_aliases: dict[str, str] = {}
+            local_name_aliases: dict[str, dict[str, str]] = {}
+            mod_attr_aliases: dict[tuple[str, str], str] = {}
+            local_attr_aliases: dict[str, dict[tuple[str, str], str]] = {}
+            tainted_aliases: set[Any] = set()
+
+            for imp in meta.get("import_froms", []):
+                mod = imp.get("module") or ""
+                mod_parts = set(mod.split(".")) if mod else set()
+                is_linked_import = (not target_stems or not mod) or bool(target_stems & mod_parts)
+                for al in imp.get("names", []):
+                    nm = al["name"]
+                    asnm = al.get("asname")
+                    if nm in target_set:
+                        if asnm:
+                            if imp.get("scope"):
+                                local_name_aliases.setdefault(imp["scope"], {})[asnm] = nm
+                            else:
+                                mod_name_aliases[asnm] = nm
+                        if is_linked_import:
+                            caller = imp.get("scope") or cf_rel
+                            c_cls = imp.get("caller_cls")
+                            caller_id = f"symbol:{c_cls}.{caller}@{cf_rel}" if c_cls else f"symbol:{caller}@{cf_rel}"
+                            target_ep = f"symbol:{nm}@{rel_target_str}" if rel_target_str else f"symbol:{nm}"
+                            if caller_id != target_ep and not (not c_cls and caller == nm and cf_rel == rel_target_str) and caller_id not in seen_caller_ids:
+                                seen_caller_ids.add(caller_id)
+                                if is_test:
+                                    tests_affected.append(f"{cf_rel}::{caller}")
+                                else:
+                                    direct_callers.append(f"{cf_rel}::{caller}")
+                                conf = 0.85 if is_test else 1.0
+                                tier = ConfidenceTier.CONFIRMED_TRANSITIVE.value if is_test else ConfidenceTier.CONFIRMED_DIRECT.value
+                                ev = f"AST import of {nm}"
+                                entities.append(
+                                    ImpactedEntity(
+                                        id=caller_id,
+                                        entity_type="symbol" if imp.get("scope") else "file",
+                                        name=caller,
+                                        path=cf_rel,
+                                        confidence=conf,
+                                        tier=tier,
+                                        severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
+                                        reason=f"Syntactic reference to {nm} from {cf_rel}",
+                                        evidence=ev,
+                                        classification="unit_test" if is_test else "importer",
+                                        direct_or_transitive="transitive" if is_test else "direct",
+                                        hop_distance=1,
+                                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                        metadata={"target_symbol": nm, "line": imp.get("line", 0)},
+                                    )
+                                )
+                                if is_test:
+                                    edges.append(
+                                        UnifiedImpactEdge.create_test_coverage(
+                                            source=caller_id,
+                                            target=target_ep,
+                                            test_intent=TestIntent.DIRECT_EXECUTION.value,
+                                            confidence=conf,
+                                            evidence=ev,
+                                            line_number=imp.get("line"),
+                                        )
+                                    )
+                                else:
+                                    edges.append(
+                                        UnifiedImpactEdge.create_direct_call(
+                                            source=caller_id,
+                                            target=target_ep,
+                                            binding=BindingStrength.EXACT_AST_SYMBOL.value,
+                                            confidence=conf,
+                                            evidence=ev,
+                                            line_number=imp.get("line"),
+                                        )
+                                    )
+
+            for ev_a in meta.get("assign_events", []):
+                rhs = ev_a.get("rhs")
+                val_sym = rhs if rhs in target_set else None
+                sc = ev_a.get("scope")
+                if ev_a["kind"] == "attr":
+                    key = (ev_a["obj"], ev_a["attr"])
+                    if val_sym:
+                        if key in mod_attr_aliases and mod_attr_aliases[key] != val_sym:
+                            tainted_aliases.add(key)
+                            mod_attr_aliases.pop(key, None)
+                        elif sc is None:
+                            mod_attr_aliases[key] = val_sym
+                        else:
+                            local_attr_aliases.setdefault(sc, {})[key] = val_sym
+                    else:
+                        if key in mod_attr_aliases:
+                            mod_attr_aliases.pop(key, None)
+                            tainted_aliases.add(key)
+                        if sc and key in local_attr_aliases.get(sc, {}):
+                            local_attr_aliases[sc].pop(key, None)
+                            tainted_aliases.add(key)
+                else:
+                    nkey = ev_a["name"]
+                    if val_sym:
+                        if nkey in mod_name_aliases and mod_name_aliases[nkey] != val_sym:
+                            tainted_aliases.add(nkey)
+                            mod_name_aliases.pop(nkey, None)
+                        elif sc is None:
+                            mod_name_aliases[nkey] = val_sym
+                        else:
+                            local_name_aliases.setdefault(sc, {})[nkey] = val_sym
+                    else:
+                        if nkey in mod_name_aliases:
+                            mod_name_aliases.pop(nkey, None)
+                            tainted_aliases.add(nkey)
+                        if sc and nkey in local_name_aliases.get(sc, {}):
+                            local_name_aliases[sc].pop(nkey, None)
+                            tainted_aliases.add(nkey)
+
+            # Evaluate callsites against target_set
+            for cs in calls_by_file.get(cf_rel, ()):
+                kind = cs.get("kind")
+                callee = cs.get("callee", "")
+                sc = cs.get("caller")
+                c_cls = cs.get("caller_cls")
+                rec_name = cs.get("receiver_name", "")
+                rec_type = cs.get("receiver_type", "")
+                is_self = bool(cs.get("is_self"))
+                line_no = int(cs.get("line") or 0)
+                target_matched = None
+                is_aliased = False
+                alias_label = ""
+
+                if kind == "name":
+                    if callee in target_set:
+                        target_matched = callee
+                    elif sc and callee in local_name_aliases.get(sc, {}):
+                        target_matched = local_name_aliases[sc][callee]
+                        is_aliased = True
+                        alias_label = callee
+                    elif callee in mod_name_aliases:
+                        target_matched = mod_name_aliases[callee]
+                        is_aliased = True
+                        alias_label = callee
+                elif kind == "attr":
+                    if callee in target_set:
+                        target_matched = callee
+                    elif rec_name:
+                        key = (rec_name, callee)
+                        if not cs.get("is_shadowed") and (key in mod_attr_aliases or (sc and key in local_attr_aliases.get(sc, {}))):
+                            target_matched = local_attr_aliases[sc][key] if (sc and key in local_attr_aliases.get(sc, {})) else mod_attr_aliases[key]
+                            is_aliased = True
+                            alias_label = f"{rec_name}.{callee}"
+                elif kind == "getattr_const" and callee in target_set:
+                    target_matched = callee
+
+                if not target_matched:
+                    continue
+                if is_self and sc and sc in target_set:
+                    continue
+
+                caller_label = sc or cf_rel
+                caller_id = f"symbol:{c_cls}.{caller_label}@{cf_rel}" if c_cls else f"symbol:{caller_label}@{cf_rel}"
+                target_ep = f"symbol:{target_matched}@{rel_target_str}" if rel_target_str else f"symbol:{target_matched}"
+                if caller_id == target_ep or (not c_cls and caller_label == target_matched and cf_rel == rel_target_str):
+                    continue
+                if caller_id in seen_caller_ids:
+                    continue
+                seen_caller_ids.add(caller_id)
+
+                is_concrete = bool(rec_type) and (
+                    rec_type in target_containers or any(rec_type == tc or rec_type.endswith(tc) for tc in target_containers)
+                )
+                is_adapter = bool((c_cls and "adapter" in c_cls.lower()) or "adapter" in cf_rel.lower())
+                is_protocol = (not is_concrete or is_adapter) and (
+                    is_adapter
+                    or (
+                        bool(rec_type)
+                        and (
+                            rec_type in known_protocols
+                            or (rec_type.startswith("I") and len(rec_type) > 1 and rec_type[1].isupper())
+                            or rec_type.startswith("Base")
+                            or "protocol" in rec_type.lower()
+                            or "receiver" in rec_type.lower()
+                            or "backend" in rec_type.lower()
+                        )
+                    )
+                )
+                has_module_link = (not target_stems) or (
+                    any(stem in imported_stems for stem in target_stems)
+                    or any(stem in cf_rel for stem in target_stems)
+                    or is_protocol
+                )
+                call_ev = f"AST call to {target_matched} via alias '{alias_label}'" if is_aliased else f"AST call to {target_matched}"
+
+                if is_archived:
+                    res_ev = ResolutionEvidence.HEURISTIC_TEXTUAL.value
+                    conf = 0.50
+                    tier = ConfidenceTier.INFERRED_CONTRACT.value
+                    classification = "archived_milestone_script"
+                    ev = f"Historical reference in archived milestone script ({cf_rel})"
+                elif has_module_link:
+                    res_ev = ResolutionEvidence.STATIC_RESOLVED.value
+                    conf = 0.85 if is_test else 1.0
+                    tier = ConfidenceTier.CONFIRMED_TRANSITIVE.value if is_test else ConfidenceTier.CONFIRMED_DIRECT.value
+                    classification = "indirect_dispatch" if is_protocol else ("unit_test" if is_test else "caller_function")
+                    ev = call_ev
+                else:
+                    res_ev = ResolutionEvidence.HEURISTIC_TEXTUAL.value
+                    conf = 0.35
+                    tier = ConfidenceTier.INFERRED_CONTRACT.value
+                    classification = "unlinked_method_candidate"
+                    ev = f"Unlinked name match '{target_matched}' without target module import"
+
+                is_verified = res_ev == ResolutionEvidence.STATIC_RESOLVED.value and classification != "archived_milestone_script"
+                if is_verified:
+                    if is_test:
+                        tests_affected.append(f"{cf_rel}::{caller_label}")
+                    elif classification != "indirect_dispatch":
+                        direct_callers.append(f"{cf_rel}::{caller_label}")
+                else:
+                    heuristic_candidates.append(f"{cf_rel}::{caller_label} (heuristic: {classification}, confidence={conf:.2f})")
+
+                entities.append(
+                    ImpactedEntity(
+                        id=caller_id,
+                        entity_type="symbol" if sc else "file",
+                        name=caller_label,
+                        path=cf_rel,
+                        confidence=conf,
+                        tier=tier,
+                        severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
+                        reason=f"Syntactic reference to {target_matched} from {cf_rel}",
+                        evidence=ev,
+                        classification=classification,
+                        direct_or_transitive="transitive" if is_test or not is_verified else "direct",
+                        hop_distance=1,
+                        resolution_evidence=res_ev,
+                        metadata={"target_symbol": target_matched, "line": line_no},
+                    )
+                )
+                if is_verified:
+                    if is_test:
+                        edges.append(
+                            UnifiedImpactEdge.create_test_coverage(
+                                source=caller_id,
+                                target=target_ep,
+                                test_intent=TestIntent.DIRECT_EXECUTION.value,
+                                confidence=conf,
+                                evidence=ev,
+                                line_number=line_no,
+                            )
+                        )
+                    elif classification == "indirect_dispatch":
+                        iface_name = rec_type or (c_cls if is_adapter else "IOrderReceiver")
+                        edges.append(
+                            UnifiedImpactEdge.create_indirect_dispatch(
+                                source=caller_id,
+                                target=target_ep,
+                                confidence=conf,
+                                evidence=ev,
+                                container_class=iface_name,
+                                line_number=line_no,
+                                binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                                attributes={
+                                    "container_class": iface_name,
+                                    "interface": iface_name,
+                                    "implemented_by": list(class_to_methods.keys()),
+                                    "implemented_by_files": [rel_target_str] if rel_target_str else [],
+                                    "line_number": line_no,
+                                },
+                            )
+                        )
+                    else:
+                        edges.append(
+                            UnifiedImpactEdge.create_direct_call(
+                                source=caller_id,
+                                target=target_ep,
+                                binding=BindingStrength.EXACT_AST_SYMBOL.value,
+                                confidence=conf,
+                                evidence=ev,
+                                line_number=line_no,
+                            )
+                        )
+                else:
+                    edges.append(
+                        UnifiedImpactEdge(
+                            source=caller_id,
+                            target=target_ep,
+                            relationship="may_call",
+                            confidence=conf,
+                            tier=tier,
+                            severity=ImpactSeverity.LOW.value,
+                            evidence=ev,
+                            classification="heuristic_call_candidate",
+                            hop_distance=1,
+                            resolution_evidence=res_ev,
+                            attributes={
+                                "binding_strength": BindingStrength.UNBOUND.value,
+                                "line_number": line_no,
+                                "candidate_classification": classification,
+                            },
+                        )
+                    )
+
+            # Attribute references (`code.py:504-560, 2241-2358`) evaluated before invariant tests
+            seen_call_sym_lines = {
+                (cs.get("callee"), int(cs.get("line") or 0))
+                for cs in calls_by_file.get(cf_rel, ())
+                if cs.get("callee") in target_set
+            }
+            for ar in meta.get("attr_refs", []):
+                sym = ar.get("attr", "")
+                if sym not in target_set:
+                    continue
+                sc = ar.get("caller")
+                c_cls = ar.get("caller_cls")
+                if ar.get("is_self") and sc in target_set:
+                    continue
+                line_no = int(ar.get("line") or 0)
+                if (sym, line_no) in seen_call_sym_lines:
+                    continue
+                caller_label = sc or cf_rel
+                caller_id = f"symbol:{c_cls}.{caller_label}@{cf_rel}" if c_cls else f"symbol:{caller_label}@{cf_rel}"
+                target_ep = f"symbol:{sym}@{rel_target_str}" if rel_target_str else f"symbol:{sym}"
+                if caller_id == target_ep or (not c_cls and caller_label == sym and cf_rel == rel_target_str) or caller_id in seen_caller_ids:
+                    continue
+                seen_caller_ids.add(caller_id)
+                rec_low = ar.get("receiver_lower", "")
+                has_mod_link = (not target_stems) or (
+                    any(stem in imported_stems for stem in target_stems)
+                    or any(s in imported_stems for s in target_set)
+                    or any(stem in cf_rel for stem in target_stems)
+                    or (bool(rec_low) and any(stem in rec_low for stem in target_stems))
+                )
+                if is_archived:
+                    res_ev, conf, tier, clss = ResolutionEvidence.HEURISTIC_TEXTUAL.value, 0.50, ConfidenceTier.INFERRED_CONTRACT.value, "archived_milestone_script"
+                    ev = f"Historical reference in archived milestone script ({cf_rel})"
+                elif has_mod_link:
+                    res_ev = ResolutionEvidence.STATIC_RESOLVED.value
+                    conf = 0.85 if is_test else 0.95
+                    tier = ConfidenceTier.CONFIRMED_TRANSITIVE.value if is_test else ConfidenceTier.CONFIRMED_DIRECT.value
+                    clss = "unit_test" if is_test else "attribute_reference"
+                    ev = f"AST attribute usage of {sym}"
+                else:
+                    res_ev, conf, tier, clss = ResolutionEvidence.HEURISTIC_TEXTUAL.value, 0.35, ConfidenceTier.INFERRED_CONTRACT.value, "unlinked_method_candidate"
+                    ev = f"AST attribute usage of {sym}"
+                is_ver = res_ev == ResolutionEvidence.STATIC_RESOLVED.value and clss != "archived_milestone_script"
+                if is_ver:
+                    (tests_affected if is_test else direct_callers).append(f"{cf_rel}::{caller_label}")
+                else:
+                    heuristic_candidates.append(f"{cf_rel}::{caller_label} (heuristic: {clss}, confidence={conf:.2f})")
+                entities.append(
+                    ImpactedEntity(
+                        id=caller_id,
+                        entity_type="symbol" if sc else "file",
+                        name=caller_label,
+                        path=cf_rel,
+                        confidence=conf,
+                        tier=tier,
+                        severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
+                        reason=f"Syntactic reference to {sym} from {cf_rel}",
+                        evidence=ev,
+                        classification=clss,
+                        direct_or_transitive="transitive" if is_test or not is_ver else "direct",
+                        hop_distance=1,
+                        resolution_evidence=res_ev,
+                        metadata={"target_symbol": sym, "line": line_no},
+                    )
+                )
+                if is_ver:
+                    if is_test:
+                        edges.append(UnifiedImpactEdge.create_test_coverage(source=caller_id, target=target_ep, test_intent=TestIntent.DIRECT_EXECUTION.value, confidence=conf, evidence=ev, line_number=line_no))
+                    else:
+                        edges.append(UnifiedImpactEdge.create_direct_call(source=caller_id, target=target_ep, binding=BindingStrength.EXACT_AST_SYMBOL.value, confidence=conf, evidence=ev, line_number=line_no))
+                else:
+                    edges.append(UnifiedImpactEdge(source=caller_id, target=target_ep, relationship="may_call", confidence=conf, tier=tier, severity=ImpactSeverity.LOW.value, evidence=ev, classification="heuristic_call_candidate", hop_distance=1, resolution_evidence=res_ev, attributes={"binding_strength": BindingStrength.UNBOUND.value, "line_number": line_no, "candidate_classification": clss}))
+
+            # Test invariant assertions (`code.py:284-363, 2360-2412`)
+            if is_test and target_set:
+                has_inv_link = (not target_stems) or (
+                    any(stem in imported_stems for stem in target_stems)
+                    or any(sym in imported_stems for sym in target_set)
+                    or any(stem in cf_rel for stem in target_stems)
+                )
+                if has_inv_link:
+                    neg_phrases = ("must not", "never call", "not call", "assert_not", "dry run", "invariant", "zero mutation", "read-only")
+                    for inv_cand in meta.get("invariant_candidates", []):
+                        doc = inv_cand.get("doc", "")
+                        doc_lower = doc.lower()
+                        has_doc_neg = bool(doc_lower and any(p in doc_lower for p in neg_phrases))
+                        node_name = inv_cand["node_name"]
+                        inv_line = int(inv_cand.get("line") or 0)
+                        mocks = inv_cand.get("mocks", [])
+                        underlying_mocks = [ce for _, ce in mocks]
+                        for sym in sorted(target_set):
+                            direct_expr = next((ce for rec_l, ce in mocks if sym.lower() in rec_l), None)
+                            inv_rec = None
+                            if direct_expr:
+                                inv_rec = {
+                                    "evidence": f"Direct negative invariant assertion in {cf_rel}:{inv_line}: {direct_expr}",
+                                    "test_intent": TestIntent.NEGATIVE_ASSERTION.value,
+                                    "confidence": 0.90,
+                                    "tier": ConfidenceTier.CONFIRMED_DIRECT.value,
+                                    "classification": "verified_negative_invariant_test",
+                                    "res_evidence": ResolutionEvidence.STATIC_RESOLVED.value,
+                                    "binding_strength": BindingStrength.EXACT_AST_SYMBOL.value,
+                                }
+                            elif doc and (sym in doc) and has_doc_neg and underlying_mocks:
+                                inv_rec = {
+                                    "evidence": f"Candidate invariant test in {cf_rel}:{inv_line}: '{doc.strip()}' with assertions [{', '.join(underlying_mocks[:2])}]",
+                                    "test_intent": TestIntent.NEGATIVE_ASSERTION.value,
+                                    "confidence": 0.70,
+                                    "tier": ConfidenceTier.INFERRED_CONTRACT.value,
+                                    "classification": "candidate_invariant_test",
+                                    "res_evidence": ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                                    "binding_strength": BindingStrength.DOCSTRING_ASSERTION.value,
+                                }
+                            elif doc and (sym in doc):
+                                inv_rec = {
+                                    "evidence": f"Candidate test relationship in {cf_rel}:{inv_line}: '{doc.strip()}'",
+                                    "test_intent": TestIntent.NEGATIVE_ASSERTION.value if has_doc_neg else TestIntent.DIRECT_EXECUTION.value,
+                                    "confidence": 0.50,
+                                    "tier": ConfidenceTier.INFERRED_CONTRACT.value,
+                                    "classification": "candidate_test_relationship",
+                                    "res_evidence": ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                                    "binding_strength": BindingStrength.DOCSTRING_ASSERTION.value,
+                                }
+                            if inv_rec:
+                                caller_id = f"symbol:{node_name}@{cf_rel}"
+                                target_ep = f"symbol:{sym}@{rel_target_str}" if rel_target_str else f"symbol:{sym}"
+                                if caller_id == target_ep or (node_name == sym and cf_rel == rel_target_str) or caller_id in seen_caller_ids:
+                                    continue
+                                seen_caller_ids.add(caller_id)
+                                invariant_tests.append(f"{cf_rel}::{node_name}")
+                                entities.append(
+                                    ImpactedEntity(
+                                        id=caller_id,
+                                        entity_type="symbol",
+                                        name=node_name,
+                                        path=cf_rel,
+                                        confidence=inv_rec["confidence"],
+                                        tier=inv_rec["tier"],
+                                        severity=ImpactSeverity.LOW.value,
+                                        reason=f"Invariant test relationship for {sym} ({inv_rec['classification']})",
+                                        evidence=inv_rec["evidence"],
+                                        classification=inv_rec["classification"],
+                                        direct_or_transitive="transitive",
+                                        hop_distance=1,
+                                        resolution_evidence=inv_rec["res_evidence"],
+                                        metadata={
+                                            "target_symbol": sym,
+                                            "line": inv_line,
+                                            "test_intent": inv_rec["test_intent"],
+                                            "binding_strength": inv_rec["binding_strength"],
+                                        },
+                                    )
+                                )
+                                edges.append(
+                                    UnifiedImpactEdge.create_test_coverage(
+                                        source=caller_id,
+                                        target=target_ep,
+                                        test_intent=inv_rec["test_intent"],
+                                        confidence=inv_rec["confidence"],
+                                        tier=inv_rec["tier"],
+                                        resolution_evidence=inv_rec["res_evidence"],
+                                        classification=inv_rec["classification"],
+                                        binding=inv_rec["binding_strength"],
+                                        evidence=inv_rec["evidence"],
+                                        line_number=inv_line,
+                                    )
+                                )
+
+        return (
+            ProviderResult(
+                status=ProviderStatus.SUCCESS.value,
+                entities=entities,
+                edges=edges,
+                warnings=warnings,
+                metadata={
+                    "symbols_analyzed": sorted(set(symbols_analyzed)),
+                    "direct_callers": sorted(set(direct_callers)),
+                    "tests_affected": sorted(set(tests_affected)),
+                    "heuristic_candidates": sorted(set(heuristic_candidates)),
+                    "invariant_tests": sorted(set(invariant_tests)),
+                    "unresolved_callsites": unresolved_callsites,
+                },
+            ),
+            symbols_analyzed,
+        )
+
+    def _query_typescript(
+        self,
+        conn: sqlite3.Connection,
+        gen_id: str,
+        root: Path,
+        target_files: list[str],
+        query_symbols: tuple[str, ...],
+    ) -> tuple[ProviderResult, list[str]]:
+        entities: list[ImpactedEntity] = []
+        edges: list[UnifiedImpactEdge] = []
+        direct_callers: list[str] = []
+        tests_affected: list[str] = []
+        heuristic_candidates: list[str] = []
+        symbols_analyzed = list(query_symbols)
+        candidate_targets = [s for s in query_symbols if s]
+        target_types: set[str] = set()
+        target_classes: set[str] = set()
+        target_interfaces: set[str] = set()
+        target_implemented_interfaces: dict[str, set[str]] = {}
+        class_to_methods: dict[str, set[str]] = {}
+
+        file_metas = {
+            str(r[0]): json.loads(r[1] or "{}")
+            for r in conn.execute("SELECT rel_path, metadata_json FROM graph_file_metadata WHERE generation_id = ?", (gen_id,)).fetchall()
+        }
+
+        rel_target_str = target_files[0] if target_files else ""
+        # 1. Target definitions (exact parity with TypeScriptSemanticAdapter.extract_definitions)
+        for rel_path in target_files:
+            meta = file_metas.get(rel_path)
+            if not meta:
+                continue
+            for cls_name, cls_info in meta.get("classes", {}).items():
+                target_types.add(cls_name)
+                target_classes.add(cls_name)
+                if cls_info.get("implements"):
+                    target_implemented_interfaces[cls_name] = set(cls_info["implements"])
+                    target_interfaces.update(cls_info["implements"])
+                m_set = set(cls_info.get("methods", {}).keys())
+                class_to_methods[cls_name] = m_set
+                for m_name, m_info in cls_info.get("methods", {}).items():
+                    if not query_symbols or m_name in query_symbols:
+                        if m_name not in candidate_targets:
+                            candidate_targets.append(m_name)
+                        if m_name not in symbols_analyzed:
+                            symbols_analyzed.append(m_name)
+                        entities.append(
+                            ImpactedEntity(
+                                id=f"symbol:{cls_name}::{m_name}@{rel_path}",
+                                entity_type="symbol",
+                                name=f"{cls_name}::{m_name}",
+                                path=rel_path,
+                                confidence=1.0,
+                                tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                severity=ImpactSeverity.CRITICAL.value,
+                                reason=f"Target method '{m_name}' in class '{cls_name}'",
+                                evidence=f"Method defined in {rel_path}",
+                                classification="direct_target",
+                                direct_or_transitive="direct",
+                                hop_distance=0,
+                                resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                metadata={"container_class": cls_name, "line": m_info.get("line")},
+                            )
+                        )
+            for iface_name, iface_info in meta.get("interfaces", {}).items():
+                target_types.add(iface_name)
+                target_interfaces.add(iface_name)
+                m_set = set(iface_info.get("methods", {}).keys())
+                class_to_methods[iface_name] = m_set
+                for m_name, m_info in iface_info.get("methods", {}).items():
+                    if not query_symbols or m_name in query_symbols:
+                        if m_name not in candidate_targets:
+                            candidate_targets.append(m_name)
+                        if m_name not in symbols_analyzed:
+                            symbols_analyzed.append(m_name)
+                        entities.append(
+                            ImpactedEntity(
+                                id=f"symbol:{iface_name}::{m_name}@{rel_path}",
+                                entity_type="symbol",
+                                name=f"{iface_name}::{m_name}",
+                                path=rel_path,
+                                confidence=1.0,
+                                tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                severity=ImpactSeverity.CRITICAL.value,
+                                reason=f"Target method signature '{m_name}' in interface '{iface_name}'",
+                                evidence=f"Interface defined in {rel_path}",
+                                classification="interface_signature",
+                                direct_or_transitive="direct",
+                                hop_distance=0,
+                                resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                metadata={"container_class": iface_name, "line": m_info.get("line")},
+                            )
+                        )
+
+        target_set = set(candidate_targets)
+        target_stems = {Path(f).stem for f in target_files if Path(f).stem}
+        primary_target_sym = candidate_targets[0] if candidate_targets else ""
+
+        # 2. Barrel package exposures
+        for rel_entry, meta in sorted(file_metas.items()):
+            if not meta.get("is_barrel"):
+                continue
+            for exp in meta.get("exports", []):
+                source_spec = exp.get("source")
+                res_rel = exp.get("resolved_rel")
+                is_target_mod = res_rel in set(target_files) if res_rel else False
+                if not is_target_mod and source_spec:
+                    stem = Path(source_spec).stem
+                    is_target_mod = stem in target_stems or any(t.lower() == stem.lower() for t in target_types)
+                if exp.get("export_type") == "all":
+                    target_id = f"symbol:{primary_target_sym}@{rel_target_str}" if rel_target_str else f"file:{rel_entry}"
+                    edges.append(
+                        UnifiedImpactEdge.create_package_exposure(
+                            source=f"file:{rel_entry}",
+                            target=target_id,
+                            exposed_symbol="*",
+                            confidence=1.0,
+                            evidence=f"Wildcard barrel re-export from {source_spec} in {rel_entry}",
+                            line_number=exp.get("line"),
+                        )
+                    )
+                    entities.append(
+                        ImpactedEntity(
+                            id=f"file:{rel_entry}",
+                            entity_type="symbol",
+                            name=f"{rel_entry}::*",
+                            path=rel_entry,
+                            confidence=1.0,
+                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                            severity=ImpactSeverity.MEDIUM.value,
+                            reason=f"Public package wildcard export from {source_spec}",
+                            evidence=f"Re-exported in {rel_entry}",
+                            classification="package_exposure",
+                            direct_or_transitive="direct",
+                            hop_distance=1,
+                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                            metadata={"exposed_symbol": "*", "line": exp.get("line")},
+                        )
+                    )
+                elif is_target_mod or exp.get("export_type") in ("named",):
+                    for loc, exp_name in exp.get("specifiers", []):
+                        if loc in target_types or exp_name in target_types or loc in candidate_targets or exp_name in candidate_targets or loc == "default":
+                            target_id = f"symbol:{primary_target_sym}@{rel_target_str}" if rel_target_str else f"file:{rel_entry}"
+                            if exp.get("is_type"):
+                                edges.append(
+                                    UnifiedImpactEdge.create_references_type(
+                                        source=f"symbol:{exp_name}@{rel_entry}",
+                                        target=target_id,
+                                        confidence=0.60,
+                                        evidence=f"Type-only barrel re-export '{exp_name}' from {rel_entry}",
+                                        line_number=exp.get("line"),
+                                    )
+                                )
+                            else:
+                                edges.append(
+                                    UnifiedImpactEdge.create_package_exposure(
+                                        source=f"symbol:{exp_name}@{rel_entry}",
+                                        target=target_id,
+                                        exposed_symbol=exp_name,
+                                        confidence=1.0,
+                                        evidence=f"Public barrel re-export '{exp_name}' from {rel_entry}",
+                                        line_number=exp.get("line"),
+                                    )
+                                )
+                                entities.append(
+                                    ImpactedEntity(
+                                        id=f"symbol:{exp_name}@{rel_entry}",
+                                        entity_type="symbol",
+                                        name=f"{rel_entry}::{exp_name}",
+                                        path=rel_entry,
+                                        confidence=1.0,
+                                        tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                        severity=ImpactSeverity.MEDIUM.value,
+                                        reason=f"Public package barrel export: {exp_name}",
+                                        evidence=f"Re-exported in {rel_entry}",
+                                        classification="package_exposure",
+                                        direct_or_transitive="direct",
+                                        hop_distance=1,
+                                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                        metadata={"exposed_symbol": exp_name, "line": exp.get("line")},
+                                    )
+                                )
+
+        # 3. Primary target type selection (`typescript.py:2280-2296`)
+        declaring = [c for c, m in class_to_methods.items() if any(s in m for s in target_set) and c in target_types]
+        primary_target_type = next((c for c in sorted(declaring) if any(s.lower() == c.lower() for s in target_stems)), None)
+        if not primary_target_type and declaring:
+            primary_target_type = sorted(declaring)[0]
+        if not primary_target_type:
+            primary_target_type = next((c for c in sorted(target_types) if c in target_classes and any(s.lower() == c.lower() for s in target_stems)), None)
+        if not primary_target_type:
+            primary_target_type = next((c for c in sorted(target_types) if c in target_classes), None)
+        if not primary_target_type:
+            primary_target_type = next(iter(sorted(target_types)), "")
+
+        # Candidate discovery filter (`typescript.py:2230-2254`, excluding target_files)
+        search_tokens = target_set | target_stems | target_types
+        reflection_tokens = {"invokedynamic", "dynamicdispatcher", "[methodname]", "[method]"}
+        target_files_set = set(target_files)
+        candidate_files: list[str] = []
+        for cf_rel, meta in sorted(file_metas.items()):
+            if cf_rel in target_files_set:
+                continue
+            toks = set(meta.get("prefilter_tokens", ()))
+            toks_lower = {t.lower() for t in toks}
+            if (
+                (toks & search_tokens)
+                or any(r in toks_lower for r in reflection_tokens)
+                or meta.get("has_dynamic_filename")
+            ):
+                candidate_files.append(cf_rel)
+
+        cand_set = set(candidate_files) | target_files_set
+        class_definitions: dict[str, tuple[str, dict[str, Any]]] = {}
+        interface_definitions: dict[str, tuple[str, dict[str, Any]]] = {}
+        iface_to_impls: dict[str, set[str]] = {}
+        for c, ifaces in target_implemented_interfaces.items():
+            for ifc in ifaces:
+                iface_to_impls.setdefault(ifc, set()).add(c)
+
+        for cf_rel in sorted(cand_set):
+            meta = file_metas.get(cf_rel, {})
+            for cls_name, cls_info in meta.get("classes", {}).items():
+                class_definitions[cls_name] = (cf_rel, cls_info)
+                for ifc in cls_info.get("implements", []):
+                    iface_to_impls.setdefault(ifc, set()).add(cls_name)
+            for ifc_name, ifc_info in meta.get("interfaces", {}).items():
+                interface_definitions[ifc_name] = (cf_rel, ifc_info)
+
+        # Injected constructor param map across candidate files
+        class_injected_param_types: dict[str, dict[int, set[str]]] = {}
+        for cf_rel in sorted(cand_set):
+            meta = file_metas.get(cf_rel, {})
+            imp_map: dict[str, str] = {}
+            for imp in meta.get("imports", []):
+                for loc, orig in imp.get("named_imports", {}).items():
+                    imp_map[loc] = orig
+                if imp.get("default_import"):
+                    imp_map[imp["default_import"]] = imp["default_import"]
+            for inst in meta.get("constructor_instantiations", []):
+                cls = inst.get("class")
+                if not cls:
+                    continue
+                can_cls = imp_map.get(cls, cls)
+                pmap = class_injected_param_types.setdefault(can_cls, {})
+                for idx_k, arg_raw in inst.get("args", {}).items():
+                    pmap.setdefault(int(idx_k), set()).add(imp_map.get(arg_raw, arg_raw))
+
+        calls_by_file: dict[str, list[dict[str, Any]]] = {}
+        for cs_r in conn.execute(
+            "SELECT caller_file, metadata_json FROM graph_callsites WHERE generation_id = ? ORDER BY line_number, callsite_id",
+            (gen_id,),
+        ).fetchall():
+            calls_by_file.setdefault(str(cs_r[0]), []).append(json.loads(cs_r[1] or "{}"))
+
+        seen_caller_ids: set[str] = set()
+        seen_callsites: set[tuple[str, int, str, str]] = set()
+        seen_implements: set[tuple[str, str]] = set()
+
+        for cf_rel in candidate_files:
+            meta = file_metas.get(cf_rel, {})
+            is_test_file = "test" in cf_rel.lower() or "spec" in cf_rel.lower() or cf_rel.endswith((".test.ts", ".spec.ts", ".test.tsx", ".spec.tsx"))
+            imp_type_bindings: dict[str, str] = {}
+            for imp in meta.get("imports", []):
+                res_rel = imp.get("resolved_rel")
+                res_stem = Path(res_rel).stem if res_rel else None
+                for loc, orig in imp.get("named_imports", {}).items():
+                    if orig in target_types or (res_stem and res_stem in target_stems):
+                        imp_type_bindings[loc] = orig
+                if imp.get("default_import"):
+                    dn = imp["default_import"]
+                    if dn in target_types or (res_stem and res_stem in target_stems):
+                        imp_type_bindings[dn] = dn
+
+            for t_imp in meta.get("type_imports", []):
+                res_rel = t_imp.get("resolved_rel")
+                res_stem = Path(res_rel).stem if res_rel else None
+                for loc, orig in t_imp.get("named_imports", {}).items():
+                    if orig in target_types or (res_stem and res_stem in target_stems) or orig in target_set:
+                        edges.append(
+                            UnifiedImpactEdge.create_references_type(
+                                source=f"symbol:{loc}@{cf_rel}",
+                                target=f"symbol:{orig}@{rel_target_str}",
+                                confidence=0.60,
+                                evidence=f"Type-only import '{orig}' in {cf_rel}",
+                                line_number=t_imp.get("line"),
+                            )
+                        )
+
+            for cs in calls_by_file.get(cf_rel, ()):
+                cs_line = int(cs.get("line") or 1)
+                receiver = cs.get("receiver") or ""
+                method_name = cs.get("method") or ""
+                enc_cls = cs.get("enclosing_container")
+                enc_m = cs.get("enclosing_method")
+                is_comp = bool(cs.get("is_computed"))
+                is_lit = bool(cs.get("is_literal_property", True))
+                cs_test = is_test_file or bool(cs.get("is_test", False))
+
+                if cs.get("is_dynamic_import"):
+                    if is_comp:
+                        cid = f"{cf_rel}::import (heuristic: dynamic_import, confidence=0.45)"
+                        if cid not in heuristic_candidates:
+                            heuristic_candidates.append(cid)
+                            edges.append(
+                                UnifiedImpactEdge(
+                                    source=f"symbol:import@{cf_rel}",
+                                    target=f"symbol:{primary_target_sym}@{rel_target_str}",
+                                    relationship=EdgeRelationship.CONNECTS_TO.value,
+                                    confidence=0.45,
+                                    tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                    severity=ImpactSeverity.LOW.value,
+                                    evidence="Dynamic import expression with non-literal specifier",
+                                    classification="dynamic_import_candidate",
+                                    hop_distance=1,
+                                    resolution_evidence=ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                                    attributes={"line_number": cs_line},
+                                )
+                            )
+                    continue
+                if is_comp and not is_lit:
+                    clab = f"{enc_cls}::{enc_m}" if enc_cls else (enc_m or "invokeDynamic")
+                    cid = f"{cf_rel}::{clab} (heuristic: dynamic_bracket_call, confidence=0.40)"
+                    if cid not in heuristic_candidates:
+                        heuristic_candidates.append(cid)
+                        edges.append(
+                            UnifiedImpactEdge(
+                                source=f"symbol:{clab}@{cf_rel}",
+                                target=f"symbol:{primary_target_sym}@{rel_target_str}",
+                                relationship=EdgeRelationship.CONNECTS_TO.value,
+                                confidence=0.40,
+                                tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                severity=ImpactSeverity.LOW.value,
+                                evidence=f"Untyped dynamic bracket call '{receiver}[{method_name}]'",
+                                classification="dynamic_reflection_candidate",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                                attributes={"line_number": cs_line},
+                            )
+                        )
+                    continue
+
+                if method_name not in target_set:
+                    continue
+
+                caller_label = f"{enc_cls}::{enc_m}" if enc_cls else (enc_m or "main")
+                caller_id = f"symbol:{caller_label}@{cf_rel}"
+                target_endpoint = f"symbol:{primary_target_type}::{method_name}@{rel_target_str}" if primary_target_type else f"symbol:{method_name}@{rel_target_str}"
+
+                raw_rec_type = cs.get("receiver_bound_type")
+                bound_type = imp_type_bindings.get(raw_rec_type, raw_rec_type) if raw_rec_type else None
+                field_info = None
+                clean_rec = receiver.replace("?.", ".").strip()
+                if not bound_type and enc_cls and enc_cls in meta.get("classes", {}):
+                    cls_meta = meta["classes"][enc_cls]
+                    if clean_rec.startswith("this."):
+                        f_name = clean_rec[5:]
+                        c_info = cls_meta.get("constructor_assignments", {}).get(f_name)
+                        if c_info:
+                            field_info = c_info
+                            if c_info.get("type"):
+                                bound_type = imp_type_bindings.get(c_info["type"], c_info["type"])
+                        if not bound_type and f_name in cls_meta.get("fields", {}):
+                            f_info = cls_meta["fields"][f_name]
+                            field_info = field_info or f_info
+                            if f_info.get("type"):
+                                bound_type = imp_type_bindings.get(f_info["type"], f_info["type"])
+                elif enc_cls and enc_cls in meta.get("classes", {}) and clean_rec.startswith("this."):
+                    f_name = clean_rec[5:]
+                    cls_meta = meta["classes"][enc_cls]
+                    field_info = cls_meta.get("constructor_assignments", {}).get(f_name) or cls_meta.get("fields", {}).get(f_name)
+
+                is_iface_t = bool(bound_type and (bound_type in target_interfaces or bound_type in interface_definitions))
+                is_concrete = bool(
+                    bound_type
+                    and not is_iface_t
+                    and (
+                        bound_type in target_classes
+                        or (bound_type == primary_target_type and primary_target_type in target_classes)
+                        or (not target_classes and bound_type in target_types and not is_iface_t)
+                    )
+                )
+
+                compatible_impls: list[tuple[str, str]] = []
+                if is_iface_t or (bound_type and bound_type in interface_definitions):
+                    ifc_info = interface_definitions[bound_type][1] if bound_type in interface_definitions else None
+                    ifc_m = ifc_info.get("methods", {}).get(method_name) if ifc_info else None
+                    if not ifc_m and ifc_info:
+                        for ext in ifc_info.get("extends", []):
+                            if ext in interface_definitions:
+                                em = interface_definitions[ext][1].get("methods", {}).get(method_name)
+                                if em:
+                                    ifc_m = em
+                                    break
+                    ifc_rel = interface_definitions[bound_type][0] if bound_type in interface_definitions else None
+                    ifc_tmap: dict[str, str] = {}
+                    if ifc_rel and ifc_rel in file_metas:
+                        for imp in file_metas[ifc_rel].get("imports", []) + file_metas[ifc_rel].get("type_imports", []):
+                            for l_n, o_n in imp.get("named_imports", {}).items():
+                                ifc_tmap[l_n] = o_n
+                    for cn, (crel, cinfo) in class_definitions.items():
+                        cm = cinfo.get("methods", {}).get(method_name)
+                        if not cm:
+                            continue
+                        ctmap = {}
+                        if crel in file_metas:
+                            for imp in file_metas[crel].get("imports", []) + file_metas[crel].get("type_imports", []):
+                                for l_n, o_n in imp.get("named_imports", {}).items():
+                                    ctmap[l_n] = o_n
+                        if ifc_m:
+                            if check_method_signature_compatibility(ifc_m, cm, ifc_tmap, ctmap):
+                                compatible_impls.append((cn, crel))
+                        elif bound_type in cinfo.get("implements", []):
+                            compatible_impls.append((cn, crel))
+
+                is_interface_target = bool(
+                    bound_type
+                    and not is_concrete
+                    and (
+                        is_iface_t
+                        or bool(compatible_impls)
+                        or (bound_type in iface_to_impls and any(impl in target_classes or impl in target_types for impl in iface_to_impls[bound_type]))
+                    )
+                )
+                if bound_type and not is_concrete and not is_interface_target:
+                    continue
+
+                is_cond = False
+                cond_reason = None
+                if is_concrete:
+                    if field_info:
+                        if field_info.get("is_parameter_default"):
+                            is_cond = True
+                            cond_reason = "constructor parameter default (conditional by syntax)"
+                        elif field_info.get("is_fallback"):
+                            is_cond = True
+                            cond_reason = "conditional fallback default (|| / ??)"
+                        elif field_info.get("has_mutating_reassignment"):
+                            is_cond = True
+                            cond_reason = "mutating reassignment outside constructor"
+                        elif enc_cls and enc_cls in class_injected_param_types:
+                            cparams = meta["classes"][enc_cls].get("constructor_params", [])
+                            ap = field_info.get("assigned_param")
+                            if ap and ap in cparams:
+                                inj = class_injected_param_types[enc_cls].get(cparams.index(ap), set())
+                                if inj and any(i != primary_target_type and i not in target_classes for i in inj):
+                                    is_cond = True
+                                    cond_reason = f"constructor parameter default overridden by argument ({', '.join(sorted(inj))})"
+                    if not is_cond and cs.get("is_parameter_default"):
+                        is_cond = True
+                        cond_reason = "parameter default (conditional by syntax)"
+
+                if is_concrete:
+                    ckey = (caller_id, cs_line, receiver, method_name)
+                    if ckey in seen_callsites:
+                        continue
+                    seen_callsites.add(ckey)
+                    if is_cond:
+                        if caller_id not in seen_caller_ids:
+                            seen_caller_ids.add(caller_id)
+                            cand_l = f"{cf_rel}::{caller_label} (heuristic: conditional_target, confidence=0.50)"
+                            if cand_l not in heuristic_candidates:
+                                heuristic_candidates.append(cand_l)
+                            cond_ev = f"Conditional candidate call on receiver {receiver} ({cond_reason}) bound to {primary_target_type}"
+                            edges.append(
+                                UnifiedImpactEdge(
+                                    source=caller_id,
+                                    target=target_endpoint,
+                                    relationship=EdgeRelationship.CONNECTS_TO.value,
+                                    confidence=0.50,
+                                    tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                    severity=ImpactSeverity.LOW.value,
+                                    evidence=cond_ev,
+                                    classification="conditional_target_candidate",
+                                    hop_distance=1,
+                                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                    attributes={"container_class": primary_target_type, "receiver": receiver, "conditional_reason": cond_reason, "line_number": cs_line},
+                                )
+                            )
+                            entities.append(
+                                ImpactedEntity(
+                                    id=caller_id,
+                                    entity_type="symbol",
+                                    name=caller_label,
+                                    path=cf_rel,
+                                    confidence=0.50,
+                                    tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                    severity=ImpactSeverity.LOW.value,
+                                    reason=f"Conditional candidate call to {primary_target_type}.{method_name}",
+                                    evidence=cond_ev,
+                                    classification="conditional_target_candidate",
+                                    direct_or_transitive="transitive",
+                                    hop_distance=1,
+                                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                    metadata={"target_symbol": method_name, "receiver": receiver, "line": cs_line},
+                                )
+                            )
+                    elif cs_test:
+                        tid = f"{cf_rel}::{caller_label}"
+                        if tid not in tests_affected:
+                            tests_affected.append(tid)
+                        edges.append(
+                            UnifiedImpactEdge.create_test_coverage(
+                                source=caller_id,
+                                target=target_endpoint,
+                                confidence=1.0,
+                                evidence=f"Unit test execution on {primary_target_type}.{method_name}",
+                                test_intent=TestIntent.DIRECT_EXECUTION.value,
+                                line_number=cs_line,
+                                binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                                attributes={"container_class": primary_target_type, "receiver": receiver, "line_number": cs_line},
+                            )
+                        )
+                        entities.append(
+                            ImpactedEntity(
+                                id=caller_id,
+                                entity_type="symbol",
+                                name=caller_label,
+                                path=cf_rel,
+                                confidence=1.0,
+                                tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                severity=ImpactSeverity.HIGH.value,
+                                reason=f"Direct test invocation of {primary_target_type}.{method_name}",
+                                evidence=f"Callsite {receiver}.{method_name} at line {cs_line}",
+                                classification="test_caller",
+                                direct_or_transitive="direct",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                metadata={"target_symbol": method_name, "receiver": receiver, "line": cs_line},
+                            )
+                        )
+                    else:
+                        dstr = f"{cf_rel}::{caller_label}"
+                        if dstr not in direct_callers:
+                            direct_callers.append(dstr)
+                        edges.append(
+                            UnifiedImpactEdge.create_direct_call(
+                                source=caller_id,
+                                target=target_endpoint,
+                                confidence=1.0,
+                                evidence=f"Direct concrete method invocation '{receiver}.{method_name}' on {primary_target_type}",
+                                line_number=cs_line,
+                                binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                                attributes={"container_class": primary_target_type, "receiver": receiver, "line_number": cs_line, "is_test": False},
+                            )
+                        )
+                        entities.append(
+                            ImpactedEntity(
+                                id=caller_id,
+                                entity_type="symbol",
+                                name=caller_label,
+                                path=cf_rel,
+                                confidence=1.0,
+                                tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                severity=ImpactSeverity.CRITICAL.value,
+                                reason=f"Direct invocation of {primary_target_type}.{method_name}",
+                                evidence=f"Callsite {receiver}.{method_name} at line {cs_line}",
+                                classification="direct_caller",
+                                direct_or_transitive="direct",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                metadata={"target_symbol": method_name, "receiver": receiver, "line": cs_line},
+                            )
+                        )
+                elif is_interface_target and caller_id not in seen_caller_ids:
+                    seen_caller_ids.add(caller_id)
+                    ifc_rel = interface_definitions[bound_type][0] if bound_type in interface_definitions else rel_target_str
+                    ifc_target = f"symbol:{bound_type}::{method_name}@{ifc_rel}"
+                    impls = sorted({c for c, _ in compatible_impls})
+                    impl_files = sorted({f for _, f in compatible_impls})
+                    if not impls and primary_target_type in class_definitions:
+                        tcm = class_definitions[primary_target_type][1].get("methods", {}).get(method_name)
+                        ifco = interface_definitions[bound_type][1] if bound_type in interface_definitions else None
+                        ifm = ifco.get("methods", {}).get(method_name) if ifco else None
+                        if not ifm or check_method_signature_compatibility(ifm, tcm):
+                            impls = [primary_target_type]
+                            impl_files = [rel_target_str]
+                    edges.append(
+                        UnifiedImpactEdge.create_indirect_dispatch(
+                            source=caller_id,
+                            target=ifc_target,
+                            confidence=0.85,
+                            evidence=f"Polymorphic indirect dispatch through interface {bound_type}.{method_name}",
+                            container_class=bound_type,
+                            line_number=cs_line,
+                            binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                            attributes={
+                                "container_class": bound_type,
+                                "interface": bound_type,
+                                "implemented_by": impls,
+                                "implemented_by_files": impl_files,
+                                "receiver": receiver,
+                                "line_number": cs_line,
+                            },
+                        )
+                    )
+                    for imp_n, imp_f in compatible_impls:
+                        isym = f"symbol:{imp_n}::{method_name}@{imp_f}"
+                        ikey = (isym, ifc_target)
+                        if ikey not in seen_implements:
+                            seen_implements.add(ikey)
+                            edges.append(
+                                UnifiedImpactEdge.create_implements(
+                                    source=isym,
+                                    target=ifc_target,
+                                    confidence=1.0,
+                                    evidence=f"Class '{imp_n}' structurally implements interface '{bound_type}.{method_name}'",
+                                    attributes={"implementing_class": imp_n, "interface": bound_type, "method": method_name, "structural_satisfaction": True},
+                                )
+                            )
+                    entities.append(
+                        ImpactedEntity(
+                            id=caller_id,
+                            entity_type="symbol",
+                            name=caller_label,
+                            path=cf_rel,
+                            confidence=0.85,
+                            tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
+                            severity=ImpactSeverity.MEDIUM.value,
+                            reason=f"Polymorphic indirect dispatch through interface {bound_type} to {method_name}",
+                            evidence=f"Interface receiver {receiver}: {bound_type} at line {cs_line}",
+                            classification="polymorphic_dispatcher",
+                            direct_or_transitive="transitive",
+                            hop_distance=2,
+                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                            metadata={"target_symbol": method_name, "interface": bound_type, "implemented_by": impls, "line": cs_line},
+                        )
+                    )
+                elif not bound_type:
+                    if cs_test:
+                        tid = f"{cf_rel}::{caller_label}"
+                        if tid not in tests_affected:
+                            tests_affected.append(tid)
+                        edges.append(
+                            UnifiedImpactEdge.create_test_coverage(
+                                source=caller_id,
+                                target=target_endpoint,
+                                confidence=1.0,
+                                evidence=f"Unit test execution on {primary_target_type}.{method_name}",
+                                test_intent=TestIntent.DIRECT_EXECUTION.value,
+                                line_number=cs_line,
+                                binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                                attributes={"container_class": primary_target_type, "receiver": receiver, "line_number": cs_line},
+                            )
+                        )
+                        entities.append(
+                            ImpactedEntity(
+                                id=caller_id,
+                                entity_type="symbol",
+                                name=caller_label,
+                                path=cf_rel,
+                                confidence=1.0,
+                                tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                severity=ImpactSeverity.HIGH.value,
+                                reason=f"Direct test invocation of {primary_target_type}.{method_name}",
+                                evidence=f"Callsite {receiver}.{method_name} at line {cs_line}",
+                                classification="test_caller",
+                                direct_or_transitive="direct",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                metadata={"target_symbol": method_name, "receiver": receiver, "line": cs_line},
+                            )
+                        )
+                    else:
+                        cand_id = f"{cf_rel}::{caller_label} (heuristic: unresolved_receiver, confidence=0.35)"
+                        if cand_id not in heuristic_candidates:
+                            heuristic_candidates.append(cand_id)
+                            edges.append(
+                                UnifiedImpactEdge(
+                                    source=caller_id,
+                                    target=target_endpoint,
+                                    relationship=EdgeRelationship.CONNECTS_TO.value,
+                                    confidence=0.35,
+                                    tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                    severity=ImpactSeverity.LOW.value,
+                                    evidence=f"Unresolved receiver {receiver}.{method_name} matching target symbol",
+                                    classification="unresolved_receiver_candidate",
+                                    hop_distance=2,
+                                    resolution_evidence=ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                                    attributes={"container_class": primary_target_type, "receiver": receiver, "line_number": cs_line},
+                                )
+                            )
+
+            if meta.get("has_dynamic_filename"):
+                cid = f"{cf_rel}::invokeDynamic (heuristic: reflection_dispatcher, confidence=0.40)"
+                if cid not in heuristic_candidates:
+                    heuristic_candidates.append(cid)
+                    edges.append(
+                        UnifiedImpactEdge(
+                            source=f"symbol:invokeDynamic@{cf_rel}",
+                            target=f"symbol:{primary_target_sym}@{rel_target_str}",
+                            relationship=EdgeRelationship.CONNECTS_TO.value,
+                            confidence=0.40,
+                            tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                            severity=ImpactSeverity.LOW.value,
+                            evidence="Dynamic reflection dispatcher candidate",
+                            classification="reflection_dispatcher_candidate",
+                            hop_distance=1,
+                            resolution_evidence=ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                        )
+                    )
+
+        return (
+            ProviderResult(
+                status=ProviderStatus.SUCCESS.value,
+                entities=entities,
+                edges=edges,
+                warnings=[],
+                metadata={
+                    "symbols_analyzed": sorted(set(symbols_analyzed)),
+                    "direct_callers": sorted(set(direct_callers)),
+                    "tests_affected": sorted(set(tests_affected)),
+                    "heuristic_candidates": sorted(set(heuristic_candidates)),
+                    "invariant_tests": [],
+                    "unresolved_callsites": [],
+                },
+            ),
+            symbols_analyzed,
+        )
+
+    def _query_cpp(
+        self,
+        conn: sqlite3.Connection,
+        gen_id: str,
+        target_files: list[str],
+        query_symbols: tuple[str, ...],
+    ) -> tuple[ProviderResult, list[str]]:
+        entities: list[ImpactedEntity] = []
+        edges: list[UnifiedImpactEdge] = []
+        direct_callers: list[str] = []
+        tests_affected: list[str] = []
+        heuristic_candidates: list[str] = []
+        symbols_analyzed = list(query_symbols)
+        candidate_targets = [s for s in query_symbols if s]
+        target_types: set[str] = set()
+
+        file_metas = {
+            str(r[0]): json.loads(r[1] or "{}")
+            for r in conn.execute("SELECT rel_path, metadata_json FROM graph_file_metadata WHERE generation_id = ?", (gen_id,)).fetchall()
+        }
+        all_sym_rows = conn.execute(
+            "SELECT symbol_uid, rel_path, name, container, kind, line_start, metadata_json FROM symbol_declarations WHERE generation_id = ?",
+            (gen_id,),
+        ).fetchall()
+
+        # Reconstruct lightweight symbol table for overload & virtual resolution without touching disk
+        class_methods: dict[str, list[tuple[str, str, list[dict[str, Any]]]]] = {}
+        class_meta_all: dict[str, dict[str, Any]] = {}
+        for _, rp, nm, cont, kind, line_st, mjson in all_sym_rows:
+            s_meta = json.loads(mjson or "{}")
+            if kind == "method" and cont:
+                class_methods.setdefault(cont, []).append((nm, str(s_meta.get("fqcn") or cont), s_meta.get("params", [])))
+                fqcn = str(s_meta.get("fqcn") or cont)
+                class_methods.setdefault(fqcn, class_methods[cont])
+                class_meta_all[cont] = s_meta
+                class_meta_all[fqcn] = s_meta
+
+        # Target definitions (`cpp.py:1964-2049`)
+        query_set = set(query_symbols)
+        seen_ent_ids: set[str] = set()
+        rel_target_str = target_files[0] if target_files else ""
+        for sym_uid, rp, nm, cont, kind, line_st, mjson in all_sym_rows:
+            if rp not in target_files:
+                continue
+            s_meta = json.loads(mjson or "{}")
+            if kind == "method":
+                cls_name = str(s_meta.get("container") or cont or "")
+                fqcn = str(s_meta.get("fqcn") or cls_name)
+                if not query_set or nm in query_set or cls_name in query_set:
+                    if sym_uid in seen_ent_ids:
+                        continue
+                    seen_ent_ids.add(sym_uid)
+                    if nm not in candidate_targets:
+                        candidate_targets.append(nm)
+                    if nm not in symbols_analyzed:
+                        symbols_analyzed.append(nm)
+                    target_types.add(cls_name)
+                    if fqcn:
+                        target_types.add(fqcn)
+                    entities.append(
+                        ImpactedEntity(
+                            id=sym_uid,
+                            name=f"{fqcn}::{nm}",
+                            entity_type="symbol",
+                            path=rp,
+                            confidence=1.0,
+                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                            severity=ImpactSeverity.CRITICAL.value,
+                            reason=f"C++ declaration {nm} in {fqcn}",
+                            evidence=f"Defined at line {line_st}",
+                            classification="target_definition",
+                            direct_or_transitive="direct",
+                            hop_distance=0,
+                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                            metadata={
+                                "container": cls_name,
+                                "fqcn": fqcn,
+                                "namespace": s_meta.get("namespace", ""),
+                                "line": line_st,
+                                "is_virtual": bool(s_meta.get("is_virtual")),
+                                "is_pure_virtual": bool(s_meta.get("is_pure_virtual")),
+                            },
+                        )
+                    )
+            else:
+                ns_key = str(s_meta.get("container") or cont or "global")
+                fq_fn = str(s_meta.get("fqcn") or nm)
+                if not query_set or nm in query_set or fq_fn in query_set or ns_key in query_set:
+                    if sym_uid in seen_ent_ids:
+                        continue
+                    seen_ent_ids.add(sym_uid)
+                    if nm not in candidate_targets:
+                        candidate_targets.append(nm)
+                    if nm not in symbols_analyzed:
+                        symbols_analyzed.append(nm)
+                    target_types.add(ns_key)
+                    entities.append(
+                        ImpactedEntity(
+                            id=sym_uid,
+                            name=fq_fn,
+                            entity_type="symbol",
+                            path=rp,
+                            confidence=1.0,
+                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                            severity=ImpactSeverity.CRITICAL.value,
+                            reason=f"C++ free function declaration {nm} in {ns_key}",
+                            evidence=f"Defined at line {line_st}",
+                            classification="target_definition",
+                            direct_or_transitive="direct",
+                            hop_distance=0,
+                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                            metadata={"container": ns_key, "fqcn": fq_fn, "namespace": ns_key, "line": line_st},
+                        )
+                    )
+
+        primary_target_type = sorted(target_types)[0] if target_types else ""
+        target_set = set(candidate_targets)
+        target_stems = {Path(f).stem for f in target_files if Path(f).stem}
+
+        # Package exposures (`cpp.py:2100-2145`)
+        target_set_files = set(target_files)
+        for p_rel, meta in sorted(file_metas.items()):
+            if p_rel in target_set_files:
+                continue
+            for al in meta.get("type_aliases", []):
+                clean_t = CppSemanticAdapter._normalize_type(al["target_type"])
+                if clean_t in target_types or al["target_type"] in target_types or any(t in al["target_type"] for t in target_types):
+                    ev = f"Public header alias in {al.get('namespace') or 'global'} re-exports {al['target_type']} as {al['alias']}"
+                    entities.append(
+                        ImpactedEntity(
+                            id=f"file:{p_rel}",
+                            entity_type="file",
+                            name=al["alias"],
+                            path=p_rel,
+                            confidence=0.95,
+                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                            severity=ImpactSeverity.MEDIUM.value,
+                            reason=f"Public type alias exposure of {primary_target_type}",
+                            evidence=ev,
+                            classification="package_export_exposure",
+                            direct_or_transitive="direct",
+                            hop_distance=1,
+                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                            metadata={"alias": al["alias"], "target": al["target_type"]},
+                        )
+                    )
+                    edges.append(
+                        UnifiedImpactEdge(
+                            source=f"file:{p_rel}",
+                            target=f"symbol:{primary_target_type}",
+                            relationship=EdgeRelationship.EXPOSES_PACKAGE.value,
+                            confidence=0.95,
+                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                            severity=ImpactSeverity.MEDIUM.value,
+                            evidence=ev,
+                            classification="package_export_exposure",
+                            hop_distance=1,
+                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                            attributes={"alias": al["alias"], "target": al["target_type"], "exposed_symbol": primary_target_type, "container_class": primary_target_type},
+                        )
+                    )
+
+        # Norm target set (`cpp.py:2220-2226`)
+        norm_target_set: set[str] = set()
+        for t in target_set:
+            norm_target_set.add(t)
+            if "::" in t:
+                norm_target_set.add(t.split("::")[-1].split("@")[0].replace("symbol:", ""))
+            if ":" in t:
+                norm_target_set.add(t.split(":")[-1].split("@")[0].replace("symbol:", ""))
+
+        # Candidate discovery (`cpp.py:2174-2190` + target_files union `code.py:1812`)
+        search_tokens = norm_target_set | target_stems | target_types
+        scan_files: set[str] = set(target_files)
+        for cf_rel, meta in file_metas.items():
+            if cf_rel in scan_files:
+                continue
+            toks = set(meta.get("prefilter_tokens", ()))
+            if (toks & search_tokens) or meta.get("has_dynamic_filename"):
+                scan_files.add(cf_rel)
+
+        calls_by_file: dict[str, list[dict[str, Any]]] = {}
+        for cs_r in conn.execute(
+            """
+            SELECT caller_file, caller_symbol, caller_container, callee_name, receiver_expr,
+                   receiver_bound_type, arg_count, arg_types_json, line_number, is_test,
+                   is_conditional, is_dynamic
+            FROM graph_callsites
+            WHERE generation_id = ?
+            ORDER BY line_number, callsite_id
+            """,
+            (gen_id,),
+        ).fetchall():
+            calls_by_file.setdefault(str(cs_r[0]), []).append({
+                "caller_symbol": cs_r[1],
+                "caller_container": cs_r[2],
+                "callee": cs_r[3],
+                "receiver_expr": cs_r[4],
+                "receiver_bound_type": cs_r[5],
+                "arg_count": cs_r[6],
+                "arg_types": json.loads(cs_r[7] or "[]"),
+                "line": int(cs_r[8]),
+                "is_test": bool(cs_r[9]),
+                "is_conditional": bool(cs_r[10]),
+                "is_dynamic": bool(cs_r[11]),
+            })
+
+        helper_adapter = CppSemanticAdapter()
+        seen_callsites: set[tuple[str, int, str, str]] = set()
+        for cf_rel in sorted(scan_files):
+            meta = file_metas.get(cf_rel, {})
+            if meta.get("has_dynamic_filename"):
+                cid = f"file:{cf_rel}"
+                clab = f"{cf_rel} (heuristic: dynamic_dispatch_candidate, confidence=0.20)"
+                if clab not in heuristic_candidates:
+                    heuristic_candidates.append(clab)
+                edges.append(
+                    UnifiedImpactEdge(
+                        source=cid,
+                        target=f"symbol:{primary_target_type}@{rel_target_str}" if rel_target_str else f"symbol:{primary_target_type}",
+                        relationship=EdgeRelationship.CONNECTS_TO.value,
+                        confidence=0.20,
+                        tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                        severity=ImpactSeverity.LOW.value,
+                        evidence=f"Dynamic function pointer invocation candidate in {cf_rel}",
+                        classification="dynamic_dispatch_candidate",
+                        hop_distance=1,
+                        resolution_evidence=ResolutionEvidence.UNKNOWN.value,
+                        attributes={"container_class": Path(cf_rel).stem, "binding_strength": BindingStrength.EXACT_AST_SYMBOL.value},
+                    )
+                )
+
+            # Determine skipped audit classes if any (`cpp.py:2308-2315`)
+            skipped_containers: set[str] = set()
+            for cname, csumm in meta.get("classes_summary", {}).items():
+                if cname == "AuditLogger" or "audit" in str(csumm.get("namespace", "")).lower():
+                    has_ref = (
+                        any(t in inc for inc in meta.get("includes", []) for t in target_types)
+                        or any(t in ft for ft in csumm.get("fields", []) for t in target_types)
+                        or any(t in pt for pt in csumm.get("ctor_params", []) for t in target_types)
+                    )
+                    if not has_ref:
+                        skipped_containers.add(cname)
+
+            for cs in calls_by_file.get(cf_rel, ()):
+                if cs["caller_container"] in skipped_containers:
+                    continue
+                if cs["callee"] not in norm_target_set:
+                    continue
+                rec_expr = cs["receiver_expr"] or ""
+                rec_type = cs["receiver_bound_type"] or ""
+                rec_clean = CppSemanticAdapter._normalize_type(rec_type) or ""
+                cls_name = cs["caller_container"] or ""
+                m_name = cs["caller_symbol"] or ""
+                caller_label = f"{cls_name}::{m_name}" if cls_name else m_name
+                if caller_label == cs["callee"] or caller_label.endswith(f"::{cs['callee']}"):
+                    continue
+                caller_id = f"symbol:{caller_label}@{cf_rel}"
+                ckey = (caller_id, cs["line"], rec_expr, cs["callee"])
+                if ckey in seen_callsites:
+                    continue
+                seen_callsites.add(ckey)
+
+                # Resolve container / check overload ambiguity when applicable
+                cand_container = rec_clean or primary_target_type
+                matched_sigs = [m for m in class_methods.get(cand_container, []) if m[0] == cs["callee"]]
+                if len(matched_sigs) > 1 and cs["arg_count"] is not None:
+                    app = [m for m in matched_sigs if len([p for p in m[2] if not p.get("default_val")]) <= cs["arg_count"] <= len(m[2])]
+                    if len(app) != 1:
+                        continue
+                resolved_cont = (
+                    str(class_meta_all[cand_container].get("container") or cand_container)
+                    if cand_container in class_methods and matched_sigs and cand_container in class_meta_all
+                    else None
+                )
+
+                is_iface = (rec_clean in class_meta_all and bool(class_meta_all[rec_clean].get("is_interface"))) or bool(
+                    rec_clean and (re.match(r"^I[A-Z]", rec_clean) or rec_clean.endswith("Receiver"))
+                )
+                is_concrete = False
+                cont_use = primary_target_type
+                if not is_iface:
+                    if resolved_cont:
+                        if resolved_cont == primary_target_type or resolved_cont in target_types:
+                            is_concrete = True
+                            cont_use = resolved_cont
+                    elif rec_clean == primary_target_type or (rec_type and rec_type in target_types):
+                        is_concrete = True
+                    elif rec_expr and rec_expr in target_types:
+                        is_concrete = True
+                        cont_use = rec_expr
+                    elif not rec_expr and (not rec_clean or rec_clean in target_types or primary_target_type in target_types):
+                        is_concrete = True
+                        cont_use = primary_target_type or meta.get("namespace", "") or ""
+
+                if is_concrete:
+                    target_ep = f"symbol:{cont_use}::{cs['callee']}@{rel_target_str}" if rel_target_str else f"symbol:{cont_use}::{cs['callee']}"
+                    if cs["is_test"]:
+                        tid = f"{cf_rel}::{caller_label}"
+                        if tid not in tests_affected:
+                            tests_affected.append(tid)
+                        edges.append(
+                            UnifiedImpactEdge.create_test_coverage(
+                                source=caller_id,
+                                target=target_ep,
+                                confidence=1.0,
+                                evidence=f"C++ test suite executes {cont_use}::{cs['callee']}",
+                                test_intent=TestIntent.DIRECT_EXECUTION.value,
+                                line_number=cs["line"],
+                                binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                                attributes={"container_class": cont_use, "receiver": rec_expr, "declaration_container": cont_use, "line_number": cs["line"], "is_test": True},
+                            )
+                        )
+                        entities.append(
+                            ImpactedEntity(
+                                id=caller_id,
+                                entity_type="symbol",
+                                name=caller_label,
+                                path=cf_rel,
+                                confidence=1.0,
+                                tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                severity=ImpactSeverity.HIGH.value,
+                                reason=f"Unit test invocation of {cont_use}::{cs['callee']}",
+                                evidence=f"Callsite at line {cs['line']}",
+                                classification="test_caller",
+                                direct_or_transitive="direct",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                metadata={"target_symbol": cs["callee"], "receiver": rec_expr, "line": cs["line"]},
+                            )
+                        )
+                    elif cs["is_conditional"]:
+                        edges.append(
+                            UnifiedImpactEdge(
+                                source=caller_id,
+                                target=target_ep,
+                                relationship=EdgeRelationship.CALLS.value,
+                                confidence=0.60,
+                                tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                severity=ImpactSeverity.MEDIUM.value,
+                                evidence=f"Conditional compilation branch invocation ({rec_expr}.{cs['callee']}) under unresolved preprocessor configuration",
+                                classification="conditional_compilation_candidate",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                                attributes={"container_class": cont_use, "receiver": rec_expr, "declaration_container": cont_use, "line_number": cs["line"], "is_conditional": True, "is_test": False},
+                            )
+                        )
+                        entities.append(
+                            ImpactedEntity(
+                                id=caller_id,
+                                entity_type="symbol",
+                                name=caller_label,
+                                path=cf_rel,
+                                confidence=0.60,
+                                tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                severity=ImpactSeverity.MEDIUM.value,
+                                reason=f"Conditional call to {cont_use}::{cs['callee']}",
+                                evidence=f"Callsite at line {cs['line']}",
+                                classification="conditional_compilation_candidate",
+                                direct_or_transitive="direct",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                                metadata={"target_symbol": cs["callee"], "receiver": rec_expr, "line": cs["line"], "is_conditional": True},
+                            )
+                        )
+                    else:
+                        dstr = f"{cf_rel}::{caller_label}"
+                        if dstr not in direct_callers:
+                            direct_callers.append(dstr)
+                        edges.append(
+                            UnifiedImpactEdge.create_direct_call(
+                                source=caller_id,
+                                target=target_ep,
+                                confidence=1.0,
+                                evidence=f"Direct invocation of {cont_use}::{cs['callee']}",
+                                line_number=cs["line"],
+                                binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                                attributes={"container_class": cont_use, "receiver": rec_expr, "declaration_container": cont_use, "line_number": cs["line"], "is_test": False},
+                            )
+                        )
+                        entities.append(
+                            ImpactedEntity(
+                                id=caller_id,
+                                entity_type="symbol",
+                                name=caller_label,
+                                path=cf_rel,
+                                confidence=1.0,
+                                tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                severity=ImpactSeverity.HIGH.value,
+                                reason=f"Direct call to {cont_use}::{cs['callee']}",
+                                evidence=f"Callsite at line {cs['line']}",
+                                classification="direct_caller",
+                                direct_or_transitive="direct",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                metadata={"target_symbol": cs["callee"], "receiver": rec_expr, "line": cs["line"]},
+                            )
+                        )
+                elif is_iface:
+                    iface_name = rec_clean
+                    target_ep = f"symbol:{iface_name}::{cs['callee']}@{rel_target_str}" if rel_target_str else f"symbol:{iface_name}::{cs['callee']}"
+                    impls = sorted({
+                        c_k for c_k, c_m in class_meta_all.items()
+                        if "::" not in c_k and (iface_name in c_m.get("implements_interfaces", []) or iface_name == c_m.get("extends_class"))
+                    } | ({primary_target_type} if primary_target_type else set()))
+                    edges.append(
+                        UnifiedImpactEdge.create_indirect_dispatch(
+                            source=caller_id,
+                            target=target_ep,
+                            confidence=0.85,
+                            evidence=f"Polymorphic indirect virtual dispatch via interface {iface_name}::{cs['callee']}",
+                            container_class=iface_name,
+                            line_number=cs["line"],
+                            binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
+                            attributes={"container_class": iface_name, "interface": iface_name, "implemented_by": impls, "implemented_by_files": [rel_target_str] if rel_target_str else [], "is_virtual": True, "line_number": cs["line"]},
+                        )
+                    )
+                    entities.append(
+                        ImpactedEntity(
+                            id=caller_id,
+                            entity_type="symbol",
+                            name=caller_label,
+                            path=cf_rel,
+                            confidence=0.85,
+                            tier=ConfidenceTier.CONFIRMED_TRANSITIVE.value,
+                            severity=ImpactSeverity.HIGH.value,
+                            reason=f"Indirect virtual dispatch to {iface_name}::{cs['callee']}",
+                            evidence=f"Callsite at line {cs['line']}",
+                            classification="indirect_dispatch",
+                            direct_or_transitive="transitive",
+                            hop_distance=1,
+                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                            metadata={"target_symbol": cs["callee"], "interface": iface_name, "line": cs["line"], "is_virtual": True},
+                        )
+                    )
+
+        return (
+            ProviderResult(
+                status=ProviderStatus.SUCCESS.value,
+                entities=entities,
+                edges=edges,
+                warnings=[],
+                metadata={
+                    "symbols_analyzed": sorted(set(symbols_analyzed)),
+                    "direct_callers": sorted(set(direct_callers)),
+                    "tests_affected": sorted(set(tests_affected)),
+                    "heuristic_candidates": sorted(set(heuristic_candidates)),
+                    "invariant_tests": [],
+                    "unresolved_callsites": [],
+                },
+            ),
+            symbols_analyzed,
+        )
+
+    def _synthesize_report(
+        self,
+        target_files: list[str],
+        symbols_analyzed: list[str],
+        res: ProviderResult,
+        *,
+        max_entities: int,
+        max_edges: int,
+    ) -> UnifiedImpactReport:
+        """Reuse `UnifiedImpactEngine` deterministic reconciliation, truncation, risk, and answerability logic."""
+        synth = self._ENGINE_SYNTH
+        from ..impact.engine import SEVERITY_RANKS
+
+        entity_map: dict[str, ImpactedEntity] = {}
+        edge_map: dict[tuple[str, str, str], UnifiedImpactEdge] = {}
+        warnings: list[ImpactWarning] = list(res.warnings)
+
+        for ent in res.entities:
+            if ent.id not in entity_map:
+                entity_map[ent.id] = ent
+            else:
+                entity_map[ent.id] = synth._reconcile_entities(entity_map[ent.id], ent)
+
+        for edge in res.edges:
+            key = (edge.source, edge.target, edge.relationship)
+            if key not in edge_map:
+                edge_map[key] = edge
+            else:
+                edge_map[key] = synth._reconcile_edges(edge_map[key], edge)
+
+        impacted_code_meta = {
+            "symbols_analyzed": sorted(set(res.metadata.get("symbols_analyzed", symbols_analyzed))),
+            "direct_callers": sorted(set(res.metadata.get("direct_callers", []))),
+            "tests_affected": sorted(set(res.metadata.get("tests_affected", []))),
+            "heuristic_candidates": sorted(set(res.metadata.get("heuristic_candidates", []))),
+            "invariant_tests": sorted(set(res.metadata.get("invariant_tests", []))),
+        }
+        unresolved_callsites = list(res.metadata.get("unresolved_callsites", []))
+
+        truncated = False
+        is_partial = False
+        all_entities = list(entity_map.values())
+        if len(all_entities) > max_entities:
+            truncated = True
+            is_partial = True
+            all_entities.sort(
+                key=lambda e: (
+                    0 if e.hop_distance == 0 else 1 if e.hop_distance == 1 else 2,
+                    -SEVERITY_RANKS.get(e.severity, 1),
+                    -e.confidence,
+                    e.hop_distance,
+                    e.id,
+                )
+            )
+            retained = all_entities[:max_entities]
+            omitted = all_entities[max_entities:]
+            entity_map = {e.id: e for e in retained}
+            omitted_direct = [e for e in omitted if e.hop_distance == 1]
+            omitted_trans = [e for e in omitted if e.hop_distance > 1]
+            if omitted_direct:
+                sample = ", ".join(e.id for e in omitted_direct[:5])
+                if len(omitted_direct) > 5:
+                    sample += f", ... (+{len(omitted_direct) - 5} more)"
+                warnings.append(
+                    ImpactWarning(
+                        code="DIRECT_DEPENDENCIES_TRUNCATED",
+                        message=(
+                            f"Entity budget limit ({max_entities}) exceeded by direct dependencies. "
+                            f"{len(omitted_direct)} direct dependencies were omitted: [{sample}]. "
+                            f"Consider increasing max_entities."
+                        ),
+                        severity="warning",
+                    )
+                )
+            warnings.append(
+                ImpactWarning(
+                    code="RESOURCE_BUDGET_EXCEEDED",
+                    message=(
+                        f"Impacted entities truncated from {len(all_entities)} to budget limit of {max_entities}. "
+                        f"Retained {len(retained)} (targets: {len([e for e in retained if e.hop_distance == 0])}, "
+                        f"direct: {len([e for e in retained if e.hop_distance == 1])}, "
+                        f"transitive: {len([e for e in retained if e.hop_distance > 1])}). "
+                        f"Omitted {len(omitted_direct)} direct, {len(omitted_trans)} transitive entities."
+                    ),
+                    severity="warning",
+                )
+            )
+
+        retained_ids = set(entity_map.keys())
+        filtered_edges = [
+            edge for edge in edge_map.values()
+            if edge.source in retained_ids or edge.target in retained_ids or edge.source.startswith("file:")
+        ]
+        if len(filtered_edges) > max_edges:
+            truncated = True
+            filtered_edges.sort(
+                key=lambda edge: (
+                    0 if (edge.source in retained_ids and edge.target in retained_ids) else 1,
+                    -SEVERITY_RANKS.get(edge.severity, 1),
+                    -edge.confidence,
+                    edge.hop_distance,
+                    edge.source,
+                    edge.target,
+                )
+            )
+            omitted_edges = filtered_edges[max_edges:]
+            filtered_edges = filtered_edges[:max_edges]
+            warnings.append(
+                ImpactWarning(
+                    code="EDGES_BUDGET_EXCEEDED",
+                    message=f"Impacted relationships truncated from {len(filtered_edges) + len(omitted_edges)} to budget limit of {max_edges}. {len(omitted_edges)} edge(s) omitted.",
+                    severity="warning",
+                )
+            )
+
+        risk_score, risk_level, risk_basis = synth._calculate_risk_and_assessment(
+            callers_count=len(impacted_code_meta["direct_callers"]),
+            tests_count=len(impacted_code_meta["tests_affected"]),
+            routes_count=0,
+            databases_count=0,
+            critical_count=len([e for e in entity_map.values() if e.severity == ImpactSeverity.CRITICAL.value]),
+            high_count=len([e for e in entity_map.values() if e.severity == ImpactSeverity.HIGH.value]),
+            warnings_count=len([w for w in warnings if w.severity in ("warning", "error")]),
+            is_partial=is_partial,
+            truncated=truncated,
+        )
+
+        res_dist = {
+            ResolutionEvidence.STATIC_RESOLVED.value: 0,
+            ResolutionEvidence.RUNTIME_TRACED.value: 0,
+            ResolutionEvidence.HEURISTIC_TEXTUAL.value: 0,
+            ResolutionEvidence.UNKNOWN.value: 0,
+        }
+        for ent in entity_map.values():
+            ev = getattr(ent, "resolution_evidence", ResolutionEvidence.STATIC_RESOLVED.value)
+            res_dist[ev] = res_dist.get(ev, 0) + 1
+
+        if unresolved_callsites:
+            answerability = "PARTIAL_DYNAMIC_GAP"
+            is_partial = True
+            warnings.append(
+                ImpactWarning(
+                    code="DYNAMIC_DISPATCH_GAP",
+                    message=f"{len(unresolved_callsites)} dynamic dispatch callsite(s) could not be statically verified.",
+                    severity="warning",
+                )
+            )
+        else:
+            answerability = "COMPLETE"
+
+        graph_edges = sorted([e.to_dict() for e in filtered_edges], key=lambda x: (x["source"], x["target"], x["relationship"]))
+        sorted_warnings = sorted([w.to_dict() for w in warnings], key=lambda x: (x["severity"], x["code"], x["message"]))
+
+        return UnifiedImpactReport(
+            target_files=sorted(target_files),
+            target_symbols=sorted(symbols_analyzed),
+            impacted_services=[],
+            impacted_routes=[],
+            impacted_databases=[],
+            impacted_code=impacted_code_meta,
+            impacted_docs=[],
+            graph_edges=graph_edges,
+            warnings=sorted_warnings,
+            risk_score=risk_score,
+            risk_level=risk_level,
+            risk_assessment=risk_basis,
+            summary="Whole-graph relational reconstruction.",
+            is_partial=is_partial,
+            truncated=truncated,
+            answerability=answerability,
+            unresolved_callsites=unresolved_callsites,
+            resolution_distribution=res_dist,
+            providers_completed=["code"],
+            providers_failed=[],
+            metrics={
+                "providers_executed": ["code"],
+                "providers_failed": [],
+                "total_entities": len(entity_map),
+                "total_edges": len(filtered_edges),
+                "is_partial": is_partial,
+                "truncated": truncated,
+            },
+        )
