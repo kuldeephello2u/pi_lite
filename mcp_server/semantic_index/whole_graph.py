@@ -26,7 +26,6 @@ import posixpath
 import re
 import resource
 import sqlite3
-import threading
 import time
 from typing import Any, Iterator, Mapping, Optional, Sequence
 
@@ -436,28 +435,6 @@ def _edge_id(source_uid: str, target_uid: str, rel: str, line_no: Optional[int],
 # ---------------------------------------------------------------------------
 
 
-def _read_db_mutation_stamp(db_path: Path) -> Optional[tuple[Any, ...]]:
-    """Return a cheap (<0.05ms) stat + SQLite header + WAL stamp detecting any DB/WAL write."""
-    try:
-        st = db_path.stat()
-        with open(db_path, "rb") as fh:
-            fh.seek(24)
-            hdr = fh.read(20)
-        wal_p = Path(f"{db_path}-wal")
-        wal_sig: Optional[tuple[Any, ...]] = None
-        if wal_p.exists():
-            try:
-                wst = wal_p.stat()
-                with open(wal_p, "rb") as wfh:
-                    whdr = wfh.read(32)
-                wal_sig = (wst.st_size, wst.st_mtime_ns, whdr)
-            except OSError:
-                return None
-        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, hdr, wal_sig)
-    except OSError:
-        return None
-
-
 class WholeGraphIndexStore:
     """Isolated generation-safe relational SQLite store for Phase 12B.4b/R2B.2A whole-graph storage."""
 
@@ -471,8 +448,6 @@ class WholeGraphIndexStore:
         self.db_path = Path(db_path).resolve()
         self.enable_python_projections = bool(enable_python_projections)
         self.strict_schema_version = bool(strict_schema_version)
-        self._proj_verify_lock = threading.Lock()
-        self._verified_proj_stamps: dict[tuple[str, int], tuple[Any, ...]] = {}
 
     @property
     def effective_schema_version(self) -> str:
@@ -3956,6 +3931,12 @@ def _compute_proj_table_summary(conn: sqlite3.Connection, table_name: str, gen_s
     return int(row[0]), f"{int(row[1])}:{int(row[2])}:{int(row[3])}"
 
 
+def _verify_proj_row_hash(table_name: str, payload: str, h1: Any, h2: Any) -> None:
+    exp_h1, exp_h2 = _row_hpair(payload.encode("utf-8", "surrogatepass"))
+    if int(h1) != exp_h1 or int(h2) != exp_h2:
+        raise ValueError(f"R2B_PROJECTION_ROW_HASH_MISMATCH:{table_name}")
+
+
 def _prepare_py_projection_rows(
     gen_seq: int,
     file_metas_ordered: Sequence[tuple[int, str, dict[str, Any]]],
@@ -5190,14 +5171,14 @@ class WholeGraphQueryEngine:
         except (json.JSONDecodeError, sqlite3.Error, KeyError, TypeError, ValueError) as exc:
             return self._rej(ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, f"CorruptWholeGraphState:{exc}", t0)
 
+    @staticmethod
     def _validate_r2b_projection(
-        self,
         conn: sqlite3.Connection,
         gen_id: str,
         gen_source_hash: str,
         expected_file_count: int,
     ) -> tuple[Optional[str], Optional[str], Optional[int]]:
-        stamp = _read_db_mutation_stamp(self.store.db_path)
+        """Validate projection tables fresh within conn's pinned SQLite snapshot (no FS/header caching)."""
         required = {
             "wg_py_proj_generations",
             "wg_py_file_map",
@@ -5278,13 +5259,6 @@ class WholeGraphQueryEngine:
         if p_files != expected_file_count:
             return ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, f"R2B_PROJECTION_FILE_COUNT_MISMATCH:{p_files}!={expected_file_count}", None
 
-        digest_tuple = (p_fm_d, p_tk_d, p_at_d, p_im_d, p_ty_d, p_cx_d)
-        cache_key = (gen_id, gen_seq)
-        if stamp is not None:
-            with self.store._proj_verify_lock:
-                if self.store._verified_proj_stamps.get(cache_key) == (stamp, digest_tuple):
-                    return None, None, gen_seq
-
         checks = [
             ("wg_py_file_map", p_fm_c, p_fm_d),
             ("wg_py_prefilter_tokens", p_tk_c, p_tk_d),
@@ -5307,11 +5281,6 @@ class WholeGraphQueryEngine:
                     f"R2B_PROJECTION_DIGEST_MISMATCH:{tbl}:{act_d}!={exp_d}",
                     None,
                 )
-        if stamp is not None and _read_db_mutation_stamp(self.store.db_path) == stamp:
-            with self.store._proj_verify_lock:
-                if len(self.store._verified_proj_stamps) >= 16:
-                    self.store._verified_proj_stamps.clear()
-                self.store._verified_proj_stamps[cache_key] = (stamp, digest_tuple)
         return None, None, gen_seq
 
     def _query_python(
@@ -5570,30 +5539,39 @@ class WholeGraphQueryEngine:
         if use_projected:
             assert gen_seq is not None
             initial_paths = sorted(set(target_files) | set(init_rels_needed))
-            for fid, rp in _query_in_chunks(
+            for fid, rp, fh1, fh2 in _query_in_chunks(
                 conn,
-                "SELECT file_id, rel_path FROM wg_py_file_map WHERE gen_seq = ? AND rel_path IN",
+                "SELECT file_id, rel_path, h1, h2 FROM wg_py_file_map WHERE gen_seq = ? AND rel_path IN",
                 (gen_seq,),
                 initial_paths,
             ):
                 fid_i, rp_s = int(fid), str(rp)
+                _verify_proj_row_hash("wg_py_file_map", f"{fid_i}\0{rp_s}", fh1, fh2)
                 path_to_fid[rp_s] = fid_i
                 fid_to_path[fid_i] = rp_s
             target_fids = [path_to_fid[f] for f in target_files if f in path_to_fid]
-            for fid, cjson in _query_in_chunks(
+            for fid, cjson, ch1, ch2 in _query_in_chunks(
                 conn,
-                "SELECT file_id, ctx_json FROM wg_py_file_ctx WHERE gen_seq = ? AND file_id IN",
+                "SELECT file_id, ctx_json, h1, h2 FROM wg_py_file_ctx WHERE gen_seq = ? AND file_id IN",
                 (gen_seq,),
                 target_fids,
             ):
-                file_metas[fid_to_path[int(fid)]] = json.loads(cjson or "{}")
-            for _, cls_name, mjson in _query_in_chunks(
+                fid_i = int(fid)
+                rp_s = fid_to_path[fid_i]
+                cj_s = str(cjson or "")
+                _verify_proj_row_hash("wg_py_file_ctx", f"{rp_s}\0{cj_s}", ch1, ch2)
+                file_metas[rp_s] = json.loads(cj_s or "{}")
+            for fid, cls_name, mjson, yh1, yh2 in _query_in_chunks(
                 conn,
-                "SELECT file_id, class_name, methods_json FROM wg_py_types WHERE gen_seq = ? AND file_id IN",
+                "SELECT file_id, class_name, methods_json, h1, h2 FROM wg_py_types WHERE gen_seq = ? AND file_id IN",
                 (gen_seq,),
                 target_fids,
             ):
-                class_to_methods[str(cls_name)] = set(json.loads(mjson or "[]"))
+                rp_s = fid_to_path[int(fid)]
+                cname_s = str(cls_name)
+                msj_s = str(mjson or "[]")
+                _verify_proj_row_hash("wg_py_types", f"{rp_s}\0{cname_s}\0{msj_s}", yh1, yh2)
+                class_to_methods[cname_s] = set(json.loads(msj_s))
         else:
             initial_meta_paths = sorted(set(target_files) | set(init_rels_needed))
             for r_path, mjson in _query_in_chunks(
@@ -5654,14 +5632,23 @@ class WholeGraphQueryEngine:
             init_fids = [path_to_fid[p] for p in init_rels_needed if p in path_to_fid]
             imps_by_init: dict[str, list[tuple[str, str, Optional[int]]]] = {}
             if init_fids:
-                for fid, mod, imp_name, line_no in _query_in_chunks(
+                for fid, seq_idx, is_init_v, mod, imp_name, asn_v, scope_v, line_no, ih1, ih2 in _query_in_chunks(
                     conn,
-                    "SELECT file_id, module, imp_name, line_number FROM wg_py_imports WHERE gen_seq = ? AND is_init = 1 AND file_id IN",
+                    "SELECT file_id, seq_idx, is_init, module, imp_name, asname, scope, line_number, h1, h2 FROM wg_py_imports WHERE gen_seq = ? AND is_init = 1 AND file_id IN",
                     (gen_seq,),
                     init_fids,
                     "ORDER BY file_id, seq_idx",
                 ):
-                    imps_by_init.setdefault(fid_to_path[int(fid)], []).append((str(mod or ""), str(imp_name or ""), line_no))
+                    rp_s = fid_to_path[int(fid)]
+                    mod_s = str(mod or "")
+                    nm_s = str(imp_name or "")
+                    _verify_proj_row_hash(
+                        "wg_py_imports",
+                        f"{rp_s}\0{int(seq_idx)}\0{int(is_init_v)}\0{mod_s}\0{nm_s}\0{asn_v}\0{scope_v}\0{line_no}",
+                        ih1,
+                        ih2,
+                    )
+                    imps_by_init.setdefault(rp_s, []).append((mod_s, nm_s, line_no))
             for rel_path in target_files:
                 parent_dir = posixpath.dirname(rel_path)
                 init_rel = "__init__.py" if parent_dir in ("", ".") else f"{parent_dir}/__init__.py"
@@ -5799,62 +5786,84 @@ class WholeGraphQueryEngine:
         if use_projected:
             assert gen_seq is not None
             hit_fids: set[int] = {path_to_fid[f] for f in target_files if f in path_to_fid}
-            for (fid_hit,) in _query_in_chunks(
+            fetched_tok_rows: list[tuple[int, str, int, Any, Any]] = []
+            for fid_hit, tok_s, is_stem_v, th1, th2 in _query_in_chunks(
                 conn,
-                "SELECT DISTINCT file_id FROM wg_py_prefilter_tokens WHERE gen_seq = ? AND token IN",
+                "SELECT file_id, token, is_import_stem, h1, h2 FROM wg_py_prefilter_tokens WHERE gen_seq = ? AND token IN",
                 (gen_seq,),
                 [_safe_sqlite_text(t) for t in sorted_sym_tokens],
             ):
-                hit_fids.add(int(fid_hit))
-            for (fid_hit,) in _query_in_chunks(
+                fid_i = int(fid_hit)
+                hit_fids.add(fid_i)
+                fetched_tok_rows.append((fid_i, str(tok_s), int(is_stem_v), th1, th2))
+            for fid_hit, tok_s, is_stem_v, th1, th2 in _query_in_chunks(
                 conn,
-                "SELECT DISTINCT file_id FROM wg_py_prefilter_tokens WHERE gen_seq = ? AND is_import_stem = 1 AND token IN",
+                "SELECT file_id, token, is_import_stem, h1, h2 FROM wg_py_prefilter_tokens WHERE gen_seq = ? AND is_import_stem = 1 AND token IN",
                 (gen_seq,),
                 [_safe_sqlite_text(t) for t in sorted_stem_tokens],
             ):
-                hit_fids.add(int(fid_hit))
+                fid_i = int(fid_hit)
+                hit_fids.add(fid_i)
+                fetched_tok_rows.append((fid_i, str(tok_s), int(is_stem_v), th1, th2))
 
             unmapped_fids = sorted(fid for fid in hit_fids if fid not in fid_to_path)
             if unmapped_fids:
-                for fid, rp in _query_in_chunks(
+                for fid, rp, fh1, fh2 in _query_in_chunks(
                     conn,
-                    "SELECT file_id, rel_path FROM wg_py_file_map WHERE gen_seq = ? AND file_id IN",
+                    "SELECT file_id, rel_path, h1, h2 FROM wg_py_file_map WHERE gen_seq = ? AND file_id IN",
                     (gen_seq,),
                     unmapped_fids,
                 ):
                     fid_i, rp_s = int(fid), str(rp)
+                    _verify_proj_row_hash("wg_py_file_map", f"{fid_i}\0{rp_s}", fh1, fh2)
                     fid_to_path[fid_i] = rp_s
                     path_to_fid[rp_s] = fid_i
+            for fid_i, tok_s, is_stem_v, th1, th2 in fetched_tok_rows:
+                if fid_i not in fid_to_path:
+                    raise ValueError(f"R2B_PROJECTION_MISSING_FILE_MAP:{fid_i}")
+                _verify_proj_row_hash("wg_py_prefilter_tokens", f"{fid_to_path[fid_i]}\0{tok_s}\0{is_stem_v}", th1, th2)
             for fid in hit_fids:
                 if fid in fid_to_path:
                     scan_files.add(fid_to_path[fid])
 
             missing_ctx_fids = sorted(fid for fid in hit_fids if fid in fid_to_path and fid_to_path[fid] not in file_metas)
-            for fid, cjson in _query_in_chunks(
+            for fid, cjson, ch1, ch2 in _query_in_chunks(
                 conn,
-                "SELECT file_id, ctx_json FROM wg_py_file_ctx WHERE gen_seq = ? AND file_id IN",
+                "SELECT file_id, ctx_json, h1, h2 FROM wg_py_file_ctx WHERE gen_seq = ? AND file_id IN",
                 (gen_seq,),
                 missing_ctx_fids,
             ):
-                file_metas[fid_to_path[int(fid)]] = json.loads(cjson or "{}")
+                rp_s = fid_to_path[int(fid)]
+                cj_s = str(cjson or "")
+                _verify_proj_row_hash("wg_py_file_ctx", f"{rp_s}\0{cj_s}", ch1, ch2)
+                file_metas[rp_s] = json.loads(cj_s or "{}")
 
             if sorted_sym_tokens:
-                for fid, attr_s, c_s, cc_s, rec_l, is_s, l_no in _query_in_chunks(
+                for fid, seq_idx, attr_s, c_s, cc_s, rec_l, is_s, l_no, ah1, ah2 in _query_in_chunks(
                     conn,
-                    "SELECT file_id, attr, caller, caller_cls, receiver_lower, is_self, line_number FROM wg_py_attr_refs WHERE gen_seq = ? AND attr IN",
+                    "SELECT file_id, seq_idx, attr, caller, caller_cls, receiver_lower, is_self, line_number, h1, h2 FROM wg_py_attr_refs WHERE gen_seq = ? AND attr IN",
                     (gen_seq,),
                     [_safe_sqlite_text(t) for t in sorted_sym_tokens],
                     "ORDER BY file_id, seq_idx",
                 ):
                     fid_i = int(fid)
                     if fid_i in hit_fids and fid_i in fid_to_path:
-                        m_obj = file_metas.get(fid_to_path[fid_i])
+                        rp_s = fid_to_path[fid_i]
+                        at_s = str(attr_s)
+                        rl_s = str(rec_l or "")
+                        _verify_proj_row_hash(
+                            "wg_py_attr_refs",
+                            f"{rp_s}\0{int(seq_idx)}\0{at_s}\0{c_s}\0{cc_s}\0{rl_s}\0{int(is_s)}\0{int(l_no)}",
+                            ah1,
+                            ah2,
+                        )
+                        m_obj = file_metas.get(rp_s)
                         if m_obj is not None:
                             m_obj.setdefault("attr_refs", []).append({
                                 "caller": c_s,
                                 "caller_cls": cc_s,
-                                "attr": str(attr_s),
-                                "receiver_lower": str(rec_l or ""),
+                                "attr": at_s,
+                                "receiver_lower": rl_s,
                                 "is_self": bool(is_s),
                                 "line": int(l_no),
                             })

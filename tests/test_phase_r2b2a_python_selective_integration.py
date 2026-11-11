@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 
 import pytest
 
@@ -444,4 +445,131 @@ def test_r2b2a_fixture_parity_v2(tmp_path: Path, fixture_rel: str, target_file: 
     store = WholeGraphIndexStore(db, enable_python_projections=True)
     WholeGraphIndexBuilder(store).build_full(ws, "python")
     _assert_all_modes_parity(ws, store, [target_file], [target_sym])
+
+
+def test_r2b2a_same_size_restored_mtime_and_midchar_row_hash(tmp_path: Path) -> None:
+    ws = tmp_path / "utime_ws"
+    _make_py_ws(ws)
+    db = tmp_path / "utime_v2.db"
+    store = WholeGraphIndexStore(db, enable_python_projections=True)
+    WholeGraphIndexBuilder(store).build_full(ws, "python")
+    eng = WholeGraphQueryEngine(store)
+
+    # First query verifies cleanly
+    ok1 = eng.query(ws, ["pkg/core.py"], ["step"], query_mode="selective_projected", fast_freshness=True)
+    assert ok1.status == ReconstructionStatus.RECONSTRUCTED.value
+
+    # 1. Middle-character only mutation (same length, same first & last char) in fetched ctx_json
+    #    WITH restored (atime_ns, mtime_ns) on DB file -> MUST fail closed via row SHA-256 mismatch!
+    st_before = db.stat()
+    with sqlite3.connect(str(db)) as c:
+        row = c.execute(
+            "SELECT fm.file_id, fc.ctx_json FROM wg_py_file_ctx fc JOIN wg_py_file_map fm ON fm.gen_seq=fc.gen_seq AND fm.file_id=fc.file_id WHERE fm.rel_path='pkg/core.py'"
+        ).fetchone()
+        assert row is not None
+        fid_core, orig_ctx = int(row[0]), str(row[1])
+        mutated_ctx = orig_ctx.replace('"language":"python"', '"language":"pythxn"')
+        assert len(mutated_ctx) == len(orig_ctx) and mutated_ctx[0] == orig_ctx[0] and mutated_ctx[-1] == orig_ctx[-1]
+        c.execute("UPDATE wg_py_file_ctx SET ctx_json=? WHERE file_id=?", (mutated_ctx, fid_core))
+        c.commit()
+    os.utime(db, ns=(st_before.st_atime_ns, st_before.st_mtime_ns))
+
+    fail_ctx = eng.query(ws, ["pkg/core.py"], ["step"], query_mode="selective_projected", fast_freshness=True)
+    assert fail_ctx.status == ReconstructionStatus.REJECTED_CORRUPT_INDEX.value
+    assert "R2B_PROJECTION_ROW_HASH_MISMATCH:wg_py_file_ctx" in fail_ctx.reason
+
+    # Fallback recovers via intact legacy graph_file_metadata
+    fb_ok = eng.query(ws, ["pkg/core.py"], ["step"], query_mode="selective_projected_with_fallback", fast_freshness=True)
+    assert fb_ok.status == ReconstructionStatus.RECONSTRUCTED.value
+    assert fb_ok.fallback_executed is True
+
+    # Restore clean ctx_json, then mutate an untouched row in wg_py_imports + restore mtime
+    with sqlite3.connect(str(db)) as c:
+        c.execute("UPDATE wg_py_file_ctx SET ctx_json=? WHERE file_id=?", (orig_ctx, fid_core))
+        imp_row = c.execute("SELECT gen_seq, file_id, seq_idx FROM wg_py_imports LIMIT 1").fetchone()
+        c.execute("UPDATE wg_py_imports SET imp_name='tampered_imp' WHERE gen_seq=? AND file_id=? AND seq_idx=?", imp_row)
+        c.commit()
+    os.utime(db, ns=(st_before.st_atime_ns, st_before.st_mtime_ns))
+
+    fail_imp = eng.query(ws, ["pkg/core.py"], ["step"], query_mode="selective_projected", fast_freshness=True)
+    assert fail_imp.status == ReconstructionStatus.REJECTED_CORRUPT_INDEX.value
+    assert "R2B_PROJECTION_DIGEST_MISMATCH:wg_py_imports" in fail_imp.reason
+
+
+def test_r2b2a_schema_mismatch_missing_meta_restart_and_wal_isolation(tmp_path: Path) -> None:
+    ws = tmp_path / "schema_ws"
+    _make_py_ws(ws)
+
+    # Strict schema enforcement across v1 & v2 stores
+    db_v1 = tmp_path / "v1.db"
+    st_v1 = WholeGraphIndexStore(db_v1, enable_python_projections=False, strict_schema_version=True)
+    WholeGraphIndexBuilder(st_v1).build_full(ws, "python")
+    with pytest.raises(SchemaMismatchError):
+        WholeGraphIndexStore(db_v1, enable_python_projections=True, strict_schema_version=True).initialize()
+
+    # Unknown schema version -> fail closed on read
+    db_bad_ver = tmp_path / "bad_ver.db"
+    st_v2 = WholeGraphIndexStore(db_bad_ver, enable_python_projections=True)
+    bm = WholeGraphIndexBuilder(st_v2).build_full(ws, "python")
+    with sqlite3.connect(str(db_bad_ver)) as c:
+        c.execute("UPDATE schema_info SET value='999.invalid' WHERE key='schema_version'")
+        c.commit()
+    r_bad_ver = WholeGraphQueryEngine(WholeGraphIndexStore(db_bad_ver)).query(
+        ws, ["pkg/core.py"], ["step"], query_mode="selective_projected"
+    )
+    assert r_bad_ver.status == ReconstructionStatus.REJECTED_CORRUPT_INDEX.value
+    assert "SchemaMismatchError" in r_bad_ver.reason
+
+    # Fresh DB for missing metadata, dropped projection table, stale source, WAL snapshot & subprocess restart
+    db = tmp_path / "wal_v2.db"
+    store = WholeGraphIndexStore(db, enable_python_projections=True)
+    bm_wal = WholeGraphIndexBuilder(store).build_full(ws, "python")
+    ws_id = bm_wal.workspace_id
+
+    # Pinned WAL snapshot isolation: open reader on gen1 while incremental build publishes gen2
+    eng = WholeGraphQueryEngine(store)
+    with store.open_pinned_read_session(ws_id) as (pinned_conn, pinned_gen1):
+        (ws / "pkg" / "added_wal.py").write_text("from pkg.core import step\ndef wal_fn():\n    return step(9)\n", encoding="utf-8")
+        WholeGraphIndexBuilder(store).build_incremental(ws, "python")
+        gen2 = store.get_active_generation_id(ws_id)
+        assert gen2 != pinned_gen1
+        # Pinned gen1 reader still validates cleanly against gen1 rows inside its SQLite MVCC snapshot!
+        rej_s, rej_r, gseq1 = eng._validate_r2b_projection(
+            pinned_conn,
+            pinned_gen1,
+            str(pinned_conn.execute("SELECT source_snapshot_hash FROM generations WHERE generation_id=?", (pinned_gen1,)).fetchone()[0]),
+            int(pinned_conn.execute("SELECT COUNT(*) FROM file_records WHERE generation_id=?", (pinned_gen1,)).fetchone()[0]),
+        )
+        assert rej_s is None and rej_r is None and gseq1 is not None
+
+    # Fresh subprocess restart reads latest gen2 cleanly without rebuilding
+    repo_root = Path(__file__).resolve().parent.parent
+    probe = (
+        "import json, sys; from pathlib import Path; "
+        "from mcp_server.semantic_index.whole_graph import WholeGraphIndexStore, WholeGraphQueryEngine; "
+        "st = WholeGraphIndexStore(Path(sys.argv[1])); "
+        "r = WholeGraphQueryEngine(st).query(Path(sys.argv[2]), ['pkg/core.py'], ['step'], query_mode='selective_projected', fast_freshness=True); "
+        "print(json.dumps({'status': r.status, 'edges': len(r.report.graph_edges) if r.report else -1}))"
+    )
+    proc = subprocess.run([sys.executable, "-c", probe, str(db), str(ws)], cwd=str(repo_root), capture_output=True, text=True, check=True)
+    import json as _json
+    restart_res = _json.loads(proc.stdout.strip().splitlines()[-1])
+    assert restart_res["status"] == ReconstructionStatus.RECONSTRUCTED.value and restart_res["edges"] > 0
+
+    # Retired generation cleanup preserves current active generation & exact parity
+    gc_res = store.gc_retired_generations(keep_retired=0)
+    assert gc_res["generations_deleted"] >= 1
+    _assert_all_modes_parity(ws, store, ["pkg/core.py"], ["step"])
+
+    # Missing projection meta & dropped projection table -> strict rejects, fallback recovers; stale source ALWAYS fails closed
+    with sqlite3.connect(str(db)) as c:
+        c.execute("DELETE FROM wg_py_proj_generations")
+        c.commit()
+    assert eng.query(ws, ["pkg/core.py"], ["step"], query_mode="selective_projected").reason == "MISSING_R2B_PROJECTION_META"
+    assert eng.query(ws, ["pkg/core.py"], ["step"], query_mode="selective_projected_with_fallback").fallback_executed is True
+
+    # Source stale + corrupt projection -> fallback MUST still fail closed (REJECTED_STALE_SNAPSHOT)
+    (ws / "pkg" / "added_wal.py").write_text("from pkg.core import step\ndef wal_fn():\n    return step(99)\n", encoding="utf-8")
+    r_stale_fb = eng.query(ws, ["pkg/core.py"], ["step"], query_mode="selective_projected_with_fallback", fast_freshness=True)
+    assert r_stale_fb.status == ReconstructionStatus.REJECTED_STALE_SNAPSHOT.value
 

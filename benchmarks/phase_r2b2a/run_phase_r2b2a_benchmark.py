@@ -345,9 +345,10 @@ def run_benchmark() -> dict[str, Any]:
                     pr.disable()
                     cprofiles[plabel] = extract_cprofile_buckets(pr)
 
-        # Simulated isolated repo incremental dirty-edit benchmark on a 380-file clone of click/pi_lite or isolated click_repo copy
+        # Comprehensive Step 4 incremental indexing scenarios on isolated click_repo copies
         click_src = PI_LITE_ROOT / "external_eval" / "click_repo"
         inc_bench: dict[str, Any] = {}
+        inc_scenarios: list[dict[str, Any]] = []
         if click_src.is_dir():
             c_ws = td / "click_inc_ws"
             shutil.copytree(click_src, c_ws)
@@ -355,7 +356,6 @@ def run_benchmark() -> dict[str, Any]:
             v2_cdb = td / "c_v2.db"
             WholeGraphIndexBuilder(WholeGraphIndexStore(v1_cdb, enable_python_projections=False)).build_full(c_ws, "python")
             WholeGraphIndexBuilder(WholeGraphIndexStore(v2_cdb, enable_python_projections=True)).build_full(c_ws, "python")
-            # Edit one file cleanly
             core_p = c_ws / "src" / "click" / "core.py"
             core_p.write_text(core_p.read_text(encoding="utf-8") + "\n# r2b2a inc edit\ndef _r2b2a_probe():\n    return 1\n", encoding="utf-8")
             m_inc_v1 = WholeGraphIndexBuilder(WholeGraphIndexStore(v1_cdb, enable_python_projections=False)).build_incremental(c_ws, "python")
@@ -371,11 +371,65 @@ def run_benchmark() -> dict[str, Any]:
                 "post_inc_parity": compare_reports(r_inc_leg, r_inc_proj),
             }
 
+            def _run_inc_scenario(sc_name: str, mutate_fn: Any) -> dict[str, Any]:
+                sws = td / f"sc_ws_{sc_name}"
+                shutil.copytree(click_src, sws)
+                s_v1 = WholeGraphIndexStore(td / f"sc_{sc_name}_v1.db", enable_python_projections=False)
+                s_v2 = WholeGraphIndexStore(td / f"sc_{sc_name}_v2.db", enable_python_projections=True)
+                WholeGraphIndexBuilder(s_v1).build_full(sws, "python")
+                WholeGraphIndexBuilder(s_v2).build_full(sws, "python")
+                v1_before_b = s_v1.db_footprint_bytes()
+                v2_before_b = s_v2.db_footprint_bytes()
+                mutate_fn(sws, s_v1, s_v2)
+                b1 = WholeGraphIndexBuilder(s_v1).build_incremental(sws, "python")
+                b2 = WholeGraphIndexBuilder(s_v2).build_incremental(sws, "python")
+                v1_after_b = s_v1.db_footprint_bytes()
+                v2_after_b = s_v2.db_footprint_bytes()
+                rl = WholeGraphQueryEngine(s_v1).query(sws, ["src/click/core.py"], ["invoke"], query_mode="legacy", fast_freshness=True)
+                rp = WholeGraphQueryEngine(s_v2).query(sws, ["src/click/core.py"], ["invoke"], query_mode="selective_projected", fast_freshness=True)
+                return {
+                    "scenario": sc_name,
+                    "v1_mode": b1.mode,
+                    "v2_mode": b2.mode,
+                    "v1_inc_ms": round(b1.total_build_ms, 3),
+                    "v2_inc_ms": round(b2.total_build_ms, 3),
+                    "v1_db_bytes": v1_after_b,
+                    "v2_db_bytes": v2_after_b,
+                    "v1_growth_bytes": v1_after_b - v1_before_b,
+                    "v2_growth_bytes": v2_after_b - v2_before_b,
+                    "v2_vs_v1_overhead_bytes": v2_after_b - v1_after_b,
+                    "dirty_files": b2.dirty_files_count,
+                    "reused_files": b2.reused_files_count,
+                    "legacy_query_status": rl.status,
+                    "projected_query_status": rp.status,
+                    "legacy_query_ms": rl.total_ms,
+                    "projected_query_ms": rp.total_ms,
+                    "parity": compare_reports(rl, rp),
+                }
+
+            inc_scenarios.append(_run_inc_scenario("noop", lambda _w, _1, _2: None))
+            inc_scenarios.append(_run_inc_scenario("one_file_edit", lambda w, _1, _2: (w / "src" / "click" / "types.py").write_text((w / "src" / "click" / "types.py").read_text(encoding="utf-8") + "\n_INC_ONE = 1\n", encoding="utf-8")))
+            inc_scenarios.append(_run_inc_scenario("multi_file_edit", lambda w, _1, _2: [(w / "src" / "click" / f).write_text((w / "src" / "click" / f).read_text(encoding="utf-8") + "\n_INC_MULTI = 1\n", encoding="utf-8") for f in ("types.py", "utils.py", "exceptions.py", "formatting.py")]))
+            inc_scenarios.append(_run_inc_scenario("import_alias_change", lambda w, _1, _2: (w / "src" / "click" / "r2b_alias_mod.py").write_text("from click.core import invoke as click_invoke_alias\n\ndef call_alias(c):\n    return click_invoke_alias(c)\n", encoding="utf-8")))
+            inc_scenarios.append(_run_inc_scenario("file_rename", lambda w, _1, _2: (w / "examples" / "aliases" / "aliases.py").rename(w / "examples" / "aliases" / "aliases_renamed.py")))
+            inc_scenarios.append(_run_inc_scenario("file_deletion", lambda w, _1, _2: (w / "examples" / "aliases" / "aliases.py").unlink()))
+            inc_scenarios.append(_run_inc_scenario("invalid_syntax", lambda w, _1, _2: (w / "src" / "click" / "broken_inc.py").write_text("def broken(:\n    pass\n", encoding="utf-8")))
+
+            def _fault_then_recover(w: Path, _s1: WholeGraphIndexStore, s2: WholeGraphIndexStore) -> None:
+                (w / "src" / "click" / "utils.py").write_text((w / "src" / "click" / "utils.py").read_text(encoding="utf-8") + "\n_INC_REC = 1\n", encoding="utf-8")
+                try:
+                    WholeGraphIndexBuilder(s2).build_incremental(w, "python", fault_inject_stage="in_proj_building")
+                except RuntimeError:
+                    pass
+
+            inc_scenarios.append(_run_inc_scenario("recovery_after_interrupted", _fault_then_recover))
+
         out = {
             "workloads": results,
             "memory_comparison": mem_rows,
             "cprofile_listing_engine_5x": cprofiles,
             "incremental_dirty_edit": inc_bench,
+            "incremental_scenarios": inc_scenarios,
         }
         out_p = Path(__file__).resolve().parent / "phase_r2b2a_results.json"
         out_p.write_text(json.dumps(out, indent=2, sort_keys=True), encoding="utf-8")
