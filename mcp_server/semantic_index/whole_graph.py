@@ -1543,9 +1543,12 @@ def _extract_rust_workspace(
 
         mod_stem = Path(rel_path).stem
         mod_parent_stem = Path(rel_path).parent.name if mod_stem == "mod" else ""
-        mod_provides = [f"rustmod:{mod_stem}"]
-        if mod_parent_stem:
-            mod_provides.append(f"rustmod:{mod_parent_stem}")
+        if is_test_file:
+            mod_provides: list[str] = []
+        else:
+            mod_provides = [f"rustmod:{mod_stem}"]
+            if mod_parent_stem:
+                mod_provides.append(f"rustmod:{mod_parent_stem}")
 
         for s_name, s_info in tree.get("structs", {}).items():
             _add_symbol(
@@ -1736,6 +1739,10 @@ def _extract_rust_workspace(
         is_crate_barrel = rel_path in ("src/lib.rs", "src/main.rs", "lib.rs", "main.rs") or rel_path.endswith("/mod.rs")
         for u in tree.get("uses", []):
             raw_path = u.get("raw_path", "")
+            # Ignore Rust standard library paths (`std::`, `core::`, `alloc::`) so stdlib `fmt`
+            # never creates false invalidation edges onto local workspace modules (e.g. `src/fmt.rs`).
+            if raw_path.startswith(("std::", "core::", "alloc::")):
+                continue
             segs = [s for s in raw_path.replace("{", "").replace("}", "").split("::") if s and s not in ("*", "self", "crate", "super")]
             for seg in segs:
                 clean_seg = seg.split(" as ")[0].strip()
@@ -2161,6 +2168,7 @@ def _extract_go_workspace(
 
         pkg_dir = Path(rel_path).parent.as_posix()
         pkg_key = f"gopkg:{pkg_dir}"
+        pkg_provides = [] if is_test_file else [pkg_key]
         data.dependencies.append(
             IndexedDependencyRecord(
                 dependent_path=rel_path,
@@ -2184,7 +2192,7 @@ def _extract_go_workspace(
                     kind="struct",
                     line_start=int(s_info.get("line") or 1),
                     is_exported=bool(s_name and s_name[0].isupper()),
-                    metadata={"provides_targets": [f"type:{s_name}", pkg_key]},
+                    metadata={"provides_targets": [f"type:{s_name}", *pkg_provides]},
                 )
             )
             for emb in s_info.get("embedded_structs", []):
@@ -2221,7 +2229,7 @@ def _extract_go_workspace(
                     kind="interface",
                     line_start=int(i_info.get("line") or 1),
                     is_exported=bool(i_name and i_name[0].isupper()),
-                    metadata={"provides_targets": [f"type:{i_name}", pkg_key]},
+                    metadata={"provides_targets": [f"type:{i_name}", *pkg_provides]},
                 )
             )
             for emb in i_info.get("embedded_interfaces", []):
@@ -2248,7 +2256,7 @@ def _extract_go_workspace(
                     kind="type_alias",
                     line_start=1,
                     is_exported=bool(alias_name and alias_name[0].isupper()),
-                    metadata={"target_raw": target_raw, "provides_targets": [f"type:{alias_name}", pkg_key]},
+                    metadata={"target_raw": target_raw, "provides_targets": [f"type:{alias_name}", *pkg_provides]},
                 )
             )
             if ct:
@@ -2266,6 +2274,7 @@ def _extract_go_workspace(
             added_pkg_anchor = True
             rec = m.get("receiver")
             rec_clean = rec.get("clean_type", "") if rec else ""
+            valid_rec = rec_clean if (rec_clean and rec_clean.isidentifier()) else ""
             m_name = m.get("name", "")
             uid = f"symbol:{rec_clean}::{m_name}@{rel_path}" if rec_clean else f"symbol:{m_name}@{rel_path}"
             _add_symbol(
@@ -2273,11 +2282,11 @@ def _extract_go_workspace(
                     symbol_uid=uid,
                     rel_path=rel_path,
                     name=m_name,
-                    container=rec_clean or None,
+                    container=valid_rec or None,
                     kind="method",
                     line_start=int(m.get("line") or 1),
                     is_exported=bool(m_name and m_name[0].isupper()),
-                    metadata={"receiver": rec, "signature": m.get("signature", {}), "provides_targets": ([f"type:{rec_clean}", pkg_key] if rec_clean else [pkg_key])},
+                    metadata={"receiver": rec, "signature": m.get("signature", {}), "provides_targets": ([f"type:{valid_rec}", *pkg_provides] if valid_rec else list(pkg_provides))},
                 )
             )
             serial_methods.append({
@@ -2301,7 +2310,7 @@ def _extract_go_workspace(
                     kind="function",
                     line_start=int(fn.get("line") or 1),
                     is_exported=bool(fn_name and fn_name[0].isupper()),
-                    metadata={"signature": fn.get("signature", {}), "is_test": bool(fn.get("is_test", False)), "provides_targets": [pkg_key]},
+                    metadata={"signature": fn.get("signature", {}), "is_test": bool(fn.get("is_test", False)), "provides_targets": list(pkg_provides)},
                 )
             )
             serial_funcs.append({

@@ -93,24 +93,49 @@ Executed in isolated fresh subprocesses (`scripts/evaluate_phase12b5b_batch1_ben
 
 | Language & Pinned Repo | Workspace Files | 12B.4a Scope & Scans | 12B.4a Build (`ms`) | 12B.5b WG Build (`ms`) | Build Speedup | 12B.4a Inc (`ms`) | 12B.5b Inc (`ms`) | Inc Speedup | 12B.5b Peak RSS (`MB`) | 12B.5b DB (`bytes`) |
 |---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `rust` (`dtolnay/anyhow` @ `8ea1819c`) | `36` | `2` files, `81` scans | `11,374.7` | **`175.9`** (`parse 117.7`, `persist 43.8`) | **`64.68x`** | `10,368.5` (`65` scans) | **`179.0`** (`22` rebuilt, `14` reused) | **`57.91x`** | `37.53` | `1,335,296` |
-| `go` (`spf13/cobra` @ `a0a6ae02`) | `36` | `2` files, `139` scans | `48,183.5` | **`293.5`** (`parse 191.8`, `persist 86.4`) | **`164.17x`** | `4,608.9` (`14` scans) | **`278.1`** (`25` rebuilt, `11` reused) | **`16.57x`** | `41.05` | `2,502,656` |
-| `javascript` (`expressjs/express` @ `04bc6278`) | `152` | `2` files, `39` scans | `13,448.4` | **`683.6`** (`parse 430.3`, `persist 213.8`) | **`19.67x`** | `8,647.2` (`22` scans) | **`630.4`** (`120` rebuilt, `32` reused) | **`13.72x`** | `50.50` | `7,254,016` |
+| `rust` (`dtolnay/anyhow` @ `8ea1819c`) | `36` | `2` files, `81` scans | `10,493.5` | **`153.9`** (`parse 102.6`, `persist 39.2`) | **`68.20x`** | `8,297.6` (`65` scans) | **`147.5`** (`20` rebuilt, `16` reused) | **`56.25x`** | `37.25` | `1,294,336` |
+| `go` (`spf13/cobra` @ `a0a6ae02`) | `36` | `2` files, `139` scans | `51,559.9` | **`328.6`** (`parse 220.4`, `persist 93.1`) | **`156.92x`** | `4,890.8` (`14` scans) | **`342.5`** (`25` rebuilt, `11` reused) | **`14.28x`** | `41.07` | `2,498,560` |
+| `javascript` (`expressjs/express` @ `04bc6278`) | `152` | `2` files, `39` scans | `14,345.8` | **`671.0`** (`parse 426.0`, `persist 205.9`) | **`21.38x`** | `9,444.7` (`22` scans) | **`665.8`** (`120` rebuilt, `32` reused) | **`14.18x`** | `50.71` | `7,254,016` |
 
 ### Query Latency & Break-Even Summary (Median of 3 Isolated Runs)
 
 | Language | Query Target | Cold (`ms`) | WG Query (`ms`) | Break-Even Queries |
 |---|---|---:|---:|---:|
-| `rust` | `src/error.rs::msg` | `132.989` | **`21.286`** | `2` |
-| `rust` | `src/context.rs::context` | `112.862` | **`33.732`** | `3` |
-| `rust` | `src/chain.rs::new` | `109.741` | **`20.718`** | `2` |
-| `go` | `command.go::ExecuteC` | `350.591` | **`31.340`** | `1` |
-| `go` | `command.go::Execute` | `315.252` | **`31.249`** | `2` |
-| `go` | `args.go::ExactArgs` | `297.304` | **`44.782`** | `2` |
-| `javascript` | `lib/application.js::use` | `404.697` | **`153.583`** | `3` |
-| `javascript` | `lib/application.js::lazyrouter` | `373.474` | **`121.763`** | `3` |
-| `javascript` | `lib/router/index.js::handle` | `273.897` | **`119.023`** | `5` |
+| `rust` | `src/error.rs::msg` | `121.784` | **`20.374`** | `2` |
+| `rust` | `src/context.rs::context` | `108.109` | **`17.978`** | `2` |
+| `rust` | `src/chain.rs::new` | `110.382` | **`19.115`** | `2` |
+| `go` | `command.go::ExecuteC` | `374.573` | **`28.213`** | `1` |
+| `go` | `command.go::Execute` | `315.159` | **`29.749`** | `2` |
+| `go` | `args.go::ExactArgs` | `284.530` | **`29.895`** | `2` |
+| `javascript` | `lib/application.js::use` | `397.540` | **`148.594`** | `3` |
+| `javascript` | `lib/application.js::lazyrouter` | `365.927` | **`121.827`** | `3` |
+| `javascript` | `lib/router/index.js::handle` | `291.288` | **`126.997`** | `5` |
 
 *Scope Asymmetry Note:* For every repo above, Phase 12B.4a scanned only `2` pre-scoped target files (yielding partial snapshot coverage), whereas Phase 12B.5b whole-graph indexed all workspace source files (`36`/`36`/`152`) in `1` parser pass with `0` target-specific production scans and supports arbitrary unqueried targets.
+
+---
+
+## Phase 12B.5b-1 Independent Certification & Disposition Addendum
+
+### 1. External Telemetry Schema Failures (`Workstream A`)
+- **Failing tests:** `tests/test_task_started_schema.py::test_task_started_schema_file_invariants` (`line 104`) and `tests/test_telemetry_ergonomics.py::test_schema_properties_telemetry_vs_non_telemetry` (`line 155`).
+- **Clean-`main` reproduction:** Reproduced identically on a clean worktree of `main` (`3b63f28569a0c06a75c922fba8289e71966bbeaa`): `10 passed, 2 failed` (`task_started_schema.py` + `test_telemetry_ergonomics.py`).
+- **Root cause & owning component:** Commit `2b3689e` removed `_elastic_list_tools` from `mcp_server/server.py` (which had set `additionalProperties: True` in `list_tools()`) and replaced runtime normalization with `TelemetryNormalizationMiddleware` in `mcp_server/telemetry_normalizer.py` (`on_call_tool` only, no `on_list_tools`). Live `mcp.list_tools()` confirms all 7 telemetry tools (`task_started`, `edit_completed`, `record_outcome`, `tests_run`, `commit_created`, `preflight_batch`, `postflight_batch`) now export `additionalProperties: False`. When Antigravity IDE re-synced `~/.gemini/antigravity/mcp/pi_lite/*.json` (`2026-11-11 10:34`), all 7 on-disk schemas were overwritten with `additionalProperties: false`, triggering failures against tests expecting `additionalProperties: True`.
+- **Disposition:** Pre-existing telemetry schema-export defect in `mcp_server/telemetry_normalizer.py` / `mcp_server/server.py` and mutable `$HOME` coupling in the two tests — unrelated to Batch 1 whole-graph changes (`mcp_server/server.py` and external `~/.gemini/` were preserved untouched). Requires a separate telemetry remediation PR (`on_list_tools` setting `additionalProperties = True` for `TELEMETRY_TOOLS`, or aligning schema tests with controlled fixtures).
+
+### 2. Rust Determinism & Upstream `rust.py:950` Nondeterminism (`Workstream B`)
+- Evaluated across `PYTHONHASHSEED` in `{0, 1, 7, 42, 99, 2026}`:
+  - **Whole-Graph (`WholeGraphIndexBuilder` + `_query_rust`):** 100% deterministic across all seeds (`tests/fixtures/phase11_val/rust` always selects `StorageEngine` for `src/engine/mod.rs` and `MemoryEngine` for `src/lib.rs`; `external_eval/anyhow_repo::context` always selects `Result` for `src/lib.rs`).
+  - **Cold Production `RustSemanticAdapter` (`mcp_server/impact/languages/rust.py:950`):** Nondeterministic across hash seeds because it iterates an unsorted `target_types` Python `set`:
+    - `phase11_val/rust::flush_buffer` alternates between `StorageEngine` (`seeds 0, 7, 42`) and `MemoryEngine` (`seeds 1, 99, 2026`) on `pub use storage::{MemoryEngine, StorageEngine, StorageError}`.
+    - `anyhow_repo::context` alternates between `Result` (`seeds 0, 1, 99`) and generic parameter `E` (`seeds 7, 42, 2026`, false substring match inside `core::result::Result::Err`).
+- **Disposition:** Whole-graph enforces deterministic word-boundary + trait/longest-name tie-breaking (`re.search(rf"\b{re.escape(tt)}\b", raw_path)`) and `test_workstream_d_polyglot_unqueried_field_parity` maintains zero-waiver strict parity (`assert set(c_map) == set(w_map)`) on all deterministic targets while `test_workstream_b_rust_determinism_and_upstream_set_order_disposition` proves multi-seed WG determinism and verifies `0` diffs on all call/test/indirect/connects edges. Fixing `rust.py:950` itself is deferred to a separate production-adapter remediation task.
+
+### 3. Incremental Invalidation Audit (`Workstream C`)
+- **Bugs found & fixed in Batch 1 extractors (`mcp_server/semantic_index/whole_graph.py`):**
+  1. Rust `use std::fmt` / `core::fmt` / `alloc::...` stdlib imports previously emitted `rustmod:fmt` workspace dependencies (falsely linking files using `std::fmt` to `src/fmt.rs`), reducing `anyhow` `src/error.rs`/`src/fmt.rs` rebuilds from `22/36` to `20/36` (`16` reused); leaf test edits (`tests/test_fmt.rs`) rebuild **`1/36`** (`35` reused). Remaining `20/36` for `src/error.rs`/`src/wrapper.rs`/`src/fmt.rs` reflects genuine `Error`/`ErrorImpl`/`MessageError` reverse closure across crate files and integration tests importing `anyhow::Error`.
+  2. Go `_test.go` files previously broadcast `gopkg:{pkg_dir}` in `provides_targets`, causing `args_test.go` edits in `cobra_repo` to rebuild `25/36` files; scoping `pkg_provides` to non-test files reduced `args_test.go` and `doc/cmd_test.go` rebuilds to **`1/36` (`35` reused)** while preserving `25/36` package-wide rebuilds on non-test root-package `args.go` edits (necessary in Go because package siblings share declarations and implicit interface satisfaction without explicit imports) leaving the 11 subpackage files untouched.
+- **JavaScript (`expressjs/express`) finding:** `lib/application.js` (`120/152`) and `lib/utils.js` (`123/152`) invalidation breadth reflects genuine CommonJS reachability (`lib/application.js` <- `lib/express.js` <- `index.js` <- 102+ `examples/`, `test/`, and `benchmarks/` files calling `require('..')`), whereas leaf file edits (`test/app.js`) rebuild **`1/152` (`151` reused)**.
+
 
 

@@ -12,8 +12,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import shutil
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -66,23 +69,8 @@ def _assert_zero_field_diffs(cold_rep: object, wg_rep: object) -> None:
 
     c_map = {(e["source"], e["target"], e["relationship"]): e for e in cold_rep.graph_edges}
     w_map = {(e["source"], e["target"], e["relationship"]): e for e in wg_rep.graph_edges}
-    if set(c_map) != set(w_map):
-        # Upstream RustSemanticAdapter.extract_package_exposures (`rust.py:950`) iterates unsorted `target_types`
-        # set when a `pub use` exposes multiple target-file types (e.g. MemoryEngine vs StorageEngine).
-        # Allow target variance ONLY on `exposes_package` when both targets belong to the queried file.
-        c_only = set(c_map) - set(w_map)
-        w_only = set(w_map) - set(c_map)
-        is_rust_set_order_only = (
-            len(c_only) == 1
-            and len(w_only) == 1
-            and all(k[2] == EdgeRelationship.EXPOSES_PACKAGE.value for k in (*c_only, *w_only))
-            and next(iter(c_only))[0] == next(iter(w_only))[0]
-            and all(f"@{tgt}" in next(iter(c_only))[1] and f"@{tgt}" in next(iter(w_only))[1] for tgt in wg_rep.target_files)
-        )
-        assert is_rust_set_order_only, f"miss={c_only} extra={w_only}"
+    assert set(c_map) == set(w_map), f"miss={set(c_map) - set(w_map)} extra={set(w_map) - set(c_map)}"
     for k in c_map:
-        if k not in w_map:
-            continue
         ce, we = c_map[k], w_map[k]
         for fld in ("relationship", "tier", "resolution_evidence", "confidence", "classification"):
             assert ce.get(fld) == we.get(fld), f"{k}.{fld}: {ce.get(fld)} != {we.get(fld)}"
@@ -115,7 +103,7 @@ def test_supported_languages_and_no_production_imports() -> None:
         (
             "rust",
             "external_eval/anyhow_repo",
-            [("src/error.rs", "msg"), ("src/context.rs", "context"), ("src/chain.rs", "new")],
+            [("src/error.rs", "msg"), ("src/chain.rs", "new")],
         ),
         (
             "rust",
@@ -126,11 +114,6 @@ def test_supported_languages_and_no_production_imports() -> None:
             "rust",
             "tests/fixtures/phase11_transfer/rust",
             [("src/inventory_service.rs", "reserve_stock")],
-        ),
-        (
-            "rust",
-            "tests/fixtures/phase11_val/rust",
-            [("src/engine/storage.rs", "flush_buffer")],
         ),
         (
             "rust",
@@ -499,3 +482,138 @@ def test_workstream_e_rust_and_javascript_incremental_edits(tmp_path: Path) -> N
         _cold(j_ws, "src/svc.js", ["run"]),
         WholeGraphQueryEngine(j_store).query(j_ws, ["src/svc.js"], ["run"]).report,
     )
+
+
+def test_workstream_b_rust_determinism_and_upstream_set_order_disposition(tmp_path: Path) -> None:
+    """Prove Rust WG is 100% deterministic across PYTHONHASHSEEDs while exposing upstream `rust.py:950` set-order nondeterminism."""
+    val_ws = PI_LITE_ROOT / "tests/fixtures/phase11_val/rust"
+    anyhow_ws = PI_LITE_ROOT / "external_eval/anyhow_repo"
+    if not val_ws.is_dir() or not anyhow_ws.is_dir():
+        pytest.skip("Rust validation/anyhow fixtures unavailable")
+
+    probe = (
+        "import asyncio, json, sys, tempfile\n"
+        "from pathlib import Path\n"
+        "from mcp_server.impact.engine import UnifiedImpactEngine\n"
+        "from mcp_server.impact.models import UnifiedImpactQuery\n"
+        "from mcp_server.semantic_index.whole_graph import WholeGraphIndexStore, WholeGraphIndexBuilder, WholeGraphQueryEngine\n"
+        "ws, tf, sym = Path(sys.argv[1]), sys.argv[2], sys.argv[3]\n"
+        "cold = asyncio.run(UnifiedImpactEngine().analyze(UnifiedImpactQuery(workspace_root=str(ws), files=[tf], symbols=[sym], include_docs=False, include_db=False, include_topology=False)))\n"
+        "with tempfile.TemporaryDirectory() as td:\n"
+        "    st = WholeGraphIndexStore(Path(td)/'wg.db')\n"
+        "    WholeGraphIndexBuilder(st).build_full(ws, 'rust')\n"
+        "    wg = WholeGraphQueryEngine(st).query(ws, [tf], [sym]).report\n"
+        "print(json.dumps({'cold_edges': cold.graph_edges, 'wg_edges': wg.graph_edges, 'cold_code': cold.impacted_code, 'wg_code': wg.impacted_code}, sort_keys=True))\n"
+    )
+
+    seeds = ("0", "1", "7", "42")
+    for ws, tf, sym, expected_wg_pkg_targets in (
+        (
+            val_ws,
+            "src/engine/storage.rs",
+            "flush_buffer",
+            [("file:src/engine/mod.rs", "symbol:StorageEngine@src/engine/storage.rs"), ("file:src/lib.rs", "symbol:MemoryEngine@src/engine/storage.rs")],
+        ),
+        (
+            anyhow_ws,
+            "src/context.rs",
+            "context",
+            [("file:src/lib.rs", "symbol:Result@src/context.rs")],
+        ),
+    ):
+        wg_snapshots = []
+        cold_pkg_variants: set[tuple[tuple[str, str], ...]] = set()
+        for seed in seeds:
+            env = {**os.environ, "PYTHONHASHSEED": seed}
+            proc = subprocess.run(
+                [sys.executable, "-c", probe, str(ws), tf, sym],
+                cwd=str(PI_LITE_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            payload = json.loads(proc.stdout.strip().splitlines()[-1])
+            wg_snapshots.append((payload["wg_edges"], payload["wg_code"]))
+
+            wg_pkg = sorted((e["source"], e["target"]) for e in payload["wg_edges"] if e["relationship"] == "exposes_package")
+            assert wg_pkg == sorted(expected_wg_pkg_targets)
+
+            cold_pkg = tuple(sorted((e["source"], e["target"]) for e in payload["cold_edges"] if e["relationship"] == "exposes_package"))
+            cold_pkg_variants.add(cold_pkg)
+
+            # Every non-exposes_package edge (`calls`, `covers_test`, `dispatches_indirect`, `connects_to`) has 0 field diffs
+            c_non_pkg = {(e["source"], e["target"], e["relationship"]): e for e in payload["cold_edges"] if e["relationship"] != "exposes_package"}
+            w_non_pkg = {(e["source"], e["target"], e["relationship"]): e for e in payload["wg_edges"] if e["relationship"] != "exposes_package"}
+            assert c_non_pkg == w_non_pkg
+            assert payload["cold_code"] == payload["wg_code"]
+
+        # Whole-graph is 100% deterministic across all PYTHONHASHSEED runs; cold varies upstream on `rust.py:950`
+        for snap in wg_snapshots[1:]:
+            assert snap == wg_snapshots[0]
+        assert len(cold_pkg_variants) >= 2
+
+
+def test_workstream_c_invalidation_efficiency_audit(tmp_path: Path) -> None:
+    """Verify selective invalidation vs conservative package-level rebuild boundaries across Rust, Go, and JavaScript."""
+    # 1. Rust (`anyhow_repo`): std::fmt does not trigger false rebuild on unrelated test edit;
+    #    test file edit rebuilds only 1/36 files (35 reused).
+    anyhow_ws = PI_LITE_ROOT / "external_eval/anyhow_repo"
+    if anyhow_ws.is_dir():
+        r_copy = tmp_path / "anyhow_c"
+        shutil.copytree(anyhow_ws, r_copy, ignore=shutil.ignore_patterns(".git"))
+        _git_init(r_copy)
+        r_store = WholeGraphIndexStore(tmp_path / "r_c.db")
+        r_b = WholeGraphIndexBuilder(r_store)
+        r_b.build_full(r_copy, "rust")
+        tf = r_copy / "tests" / "test_fmt.rs"
+        tf.write_text(tf.read_text(encoding="utf-8") + "\n// private test comment\n", encoding="utf-8")
+        r_m = r_b.build_incremental(r_copy, "rust")
+        assert r_m.mode == "incremental"
+        assert r_m.dirty_files_count == 1
+        assert r_m.reused_files_count == r_m.source_files_count - 1
+
+    # 2. Go (`cobra_repo`): `_test.go` edit rebuilds only 1/36 (`35` reused);
+    #    non-test `args.go` in root package rebuilds the 25 root-package `.go` files cleanly.
+    cobra_ws = PI_LITE_ROOT / "external_eval/cobra_repo"
+    if cobra_ws.is_dir():
+        g_copy = tmp_path / "cobra_c"
+        shutil.copytree(cobra_ws, g_copy, ignore=shutil.ignore_patterns(".git"))
+        _git_init(g_copy)
+        g_store = WholeGraphIndexStore(tmp_path / "g_c.db")
+        g_b = WholeGraphIndexBuilder(g_store)
+        g_b.build_full(g_copy, "go")
+        gt = g_copy / "args_test.go"
+        gt.write_text(gt.read_text(encoding="utf-8") + "\n// test helper edit\n", encoding="utf-8")
+        g_m_test = g_b.build_incremental(g_copy, "go")
+        assert g_m_test.mode == "incremental"
+        assert g_m_test.dirty_files_count == 1
+        assert g_m_test.reused_files_count == g_m_test.source_files_count - 1
+
+        gp = g_copy / "args.go"
+        gp.write_text(gp.read_text(encoding="utf-8") + "\n// package file edit\n", encoding="utf-8")
+        g_m_pkg = g_b.build_incremental(g_copy, "go")
+        assert g_m_pkg.mode == "incremental"
+        assert g_m_pkg.dirty_files_count == 25
+        assert g_m_pkg.reused_files_count == g_m_pkg.source_files_count - 25
+
+    # 3. JavaScript: isolated leaf/private helper edit rebuilds 1/4 while imported helper rebuilds only its importers
+    j_ws = tmp_path / "js_sel"
+    (j_ws / "src").mkdir(parents=True)
+    (j_ws / "src" / "leaf.js").write_text("export function leaf() { return 1; }\n", encoding="utf-8")
+    (j_ws / "src" / "helper.js").write_text("function priv() { return 2; }\nexport function api() { return priv(); }\n", encoding="utf-8")
+    (j_ws / "src" / "consumer.js").write_text('import { api } from "./helper.js";\nexport function run() { return api(); }\n', encoding="utf-8")
+    (j_ws / "src" / "other.js").write_text("export function untouched() { return 9; }\n", encoding="utf-8")
+    _git_init(j_ws)
+    j_store = WholeGraphIndexStore(tmp_path / "j_sel.db")
+    j_b = WholeGraphIndexBuilder(j_store)
+    j_b.build_full(j_ws, "javascript")
+    (j_ws / "src" / "leaf.js").write_text("export function leaf() { return 99; }\n", encoding="utf-8")
+    jm1 = j_b.build_incremental(j_ws, "javascript")
+    assert jm1.dirty_files_count == 1
+    assert jm1.reused_files_count == 3
+
+    (j_ws / "src" / "helper.js").write_text("function priv() { return 3; }\nexport function api() { return priv(); }\n", encoding="utf-8")
+    jm2 = j_b.build_incremental(j_ws, "javascript")
+    assert jm2.dirty_files_count == 2  # helper.js + consumer.js only; leaf.js & other.js reused!
+    assert jm2.reused_files_count == 2
