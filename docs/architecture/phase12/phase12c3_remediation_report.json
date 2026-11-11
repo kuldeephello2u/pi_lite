@@ -2,7 +2,7 @@
   "phase": "12C.3",
   "baseline_main_commit": "1c21b4ad5cac3679214c4814b2e492d1a0e3f253",
   "research_ground_truth_commit": "40935d1ff3fa2ec90b947de84073b63cc1fdb53d",
-  "evaluated_head_commit": "1c21b4ad5cac3679214c4814b2e492d1a0e3f253",
+  "evaluated_head_commit": "e7428d5b43c3d03c539fc2dfa0e3b61862405caf",
   "before_micro_summary": {
     "all_combined": {
       "expected": 83,
@@ -278,9 +278,9 @@
       "target_id": "rust_holdout_dispatch_event",
       "language": "rust",
       "target": "src/sinks/kafka.rs::dispatch_event",
-      "build_ms": 32.15,
-      "query_p50_ms": 5.073,
-      "query_p95_ms": 5.742,
+      "build_ms": 42.56,
+      "query_p50_ms": 5.417,
+      "query_p95_ms": 6.878,
       "before_12c2_scores": {
         "all_combined": {
           "expected": 8,
@@ -564,9 +564,9 @@
       "target_id": "rust_anyhow_error_msg",
       "language": "rust",
       "target": "src/error.rs::msg",
-      "build_ms": 157.0,
-      "query_p50_ms": 17.904,
-      "query_p95_ms": 27.493,
+      "build_ms": 194.28,
+      "query_p50_ms": 23.209,
+      "query_p95_ms": 33.405,
       "before_12c2_scores": {
         "all_combined": {
           "expected": 4,
@@ -828,9 +828,9 @@
       "target_id": "go_holdout_write_block",
       "language": "go",
       "target": "pkg/engine/docstore.go::WriteBlock",
-      "build_ms": 30.28,
-      "query_p50_ms": 4.49,
-      "query_p95_ms": 4.904,
+      "build_ms": 41.06,
+      "query_p50_ms": 5.098,
+      "query_p95_ms": 6.842,
       "before_12c2_scores": {
         "all_combined": {
           "expected": 7,
@@ -1108,9 +1108,9 @@
       "target_id": "go_cobra_exact_args",
       "language": "go",
       "target": "args.go::ExactArgs",
-      "build_ms": 290.23,
-      "query_p50_ms": 32.102,
-      "query_p95_ms": 38.329,
+      "build_ms": 325.4,
+      "query_p50_ms": 32.03,
+      "query_p95_ms": 40.028,
       "before_12c2_scores": {
         "all_combined": {
           "expected": 3,
@@ -1358,9 +1358,9 @@
       "target_id": "go_cobra_execute_c",
       "language": "go",
       "target": "command.go::ExecuteC",
-      "build_ms": 290.23,
-      "query_p50_ms": 32.482,
-      "query_p95_ms": 42.768,
+      "build_ms": 325.4,
+      "query_p50_ms": 43.307,
+      "query_p95_ms": 60.701,
       "before_12c2_scores": {
         "all_combined": {
           "expected": 2,
@@ -1606,9 +1606,9 @@
       "target_id": "python_holdout_dispatch_alert",
       "language": "python",
       "target": "src/security/alerts/email.py::dispatch_alert",
-      "build_ms": 27.67,
-      "query_p50_ms": 3.558,
-      "query_p95_ms": 3.837,
+      "build_ms": 36.88,
+      "query_p50_ms": 4.216,
+      "query_p95_ms": 4.78,
       "before_12c2_scores": {
         "all_combined": {
           "expected": 3,
@@ -1862,9 +1862,9 @@
       "target_id": "python_click_format_filename",
       "language": "python",
       "target": "src/click/utils.py::format_filename",
-      "build_ms": 588.91,
-      "query_p50_ms": 69.913,
-      "query_p95_ms": 131.953,
+      "build_ms": 691.8,
+      "query_p50_ms": 70.357,
+      "query_p95_ms": 130.486,
       "before_12c2_scores": {
         "all_combined": {
           "expected": 5,
@@ -2154,9 +2154,9 @@
       "target_id": "cpp_holdout_process_invoice",
       "language": "cpp",
       "target": "include/billing_service.hpp::processInvoice",
-      "build_ms": 33.84,
-      "query_p50_ms": 3.8,
-      "query_p95_ms": 4.257,
+      "build_ms": 38.59,
+      "query_p50_ms": 4.655,
+      "query_p95_ms": 5.556,
       "before_12c2_scores": {
         "all_combined": {
           "expected": 4,
@@ -2418,9 +2418,9 @@
       "target_id": "cpp_fmt_vformat",
       "language": "cpp",
       "target": "include/fmt/core.h::vformat",
-      "build_ms": 2571.76,
-      "query_p50_ms": 159.034,
-      "query_p95_ms": 218.129,
+      "build_ms": 2942.08,
+      "query_p50_ms": 192.634,
+      "query_p95_ms": 266.001,
       "before_12c2_scores": {
         "all_combined": {
           "expected": 9,
@@ -2727,9 +2727,9 @@
       "target_id": "ts_holdout_process_payment",
       "language": "typescript",
       "target": "src/services/billingService.ts::processPayment",
-      "build_ms": 37.74,
-      "query_p50_ms": 5.333,
-      "query_p95_ms": 5.632,
+      "build_ms": 36.31,
+      "query_p50_ms": 4.814,
+      "query_p95_ms": 5.278,
       "before_12c2_scores": {
         "all_combined": {
           "expected": 7,
@@ -3021,9 +3021,9 @@
       "target_id": "ts_zod_safe_parse",
       "language": "typescript",
       "target": "src/types.ts::safeParse",
-      "build_ms": 823.56,
-      "query_p50_ms": 117.195,
-      "query_p95_ms": 180.362,
+      "build_ms": 882.74,
+      "query_p50_ms": 151.702,
+      "query_p95_ms": 241.416,
       "before_12c2_scores": {
         "all_combined": {
           "expected": 25,
@@ -3427,9 +3427,9 @@
       "target_id": "js_holdout_dispatch_notification",
       "language": "javascript",
       "target": "src/transports/emailTransport.js::dispatchNotification",
-      "build_ms": 44.53,
-      "query_p50_ms": 5.584,
-      "query_p95_ms": 7.228,
+      "build_ms": 57.66,
+      "query_p50_ms": 6.493,
+      "query_p95_ms": 7.704,
       "before_12c2_scores": {
         "all_combined": {
           "expected": 5,
@@ -3705,9 +3705,9 @@
       "target_id": "js_express_lazyrouter",
       "language": "javascript",
       "target": "lib/application.js::lazyrouter",
-      "build_ms": 1208.81,
-      "query_p50_ms": 114.484,
-      "query_p95_ms": 173.034,
+      "build_ms": 1129.67,
+      "query_p50_ms": 133.934,
+      "query_p95_ms": 224.563,
       "before_12c2_scores": {
         "all_combined": {
           "expected": 1,

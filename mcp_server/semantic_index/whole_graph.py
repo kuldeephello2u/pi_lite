@@ -3283,15 +3283,22 @@ def _extract_javascript_workspace(
                             val_b = f"NEW:{r2.val}"
                         elif r1 and r1.kind == "IDENT" and r1.val == "require" and r2 and r2.val == "(":
                             val_b = imported_aliases_js.get(v_n)
+                        elif r1 and r1.kind == "IDENT" and r2 and r2.kind == "SYM" and r2.val == "(":
+                            f_r1, b_r1 = _js_lookup(r1.val)
+                            if f_r1 and b_r1 and b_r1 != "__TAINTED__":
+                                val_b = b_r1
+                            elif r1.val in defined_free_funcs_js:
+                                val_b = "FACTORY"
                         elif (
                             r1 and r1.kind == "IDENT"
                             and r2 and r2.kind == "SYM" and r2.val == "."
                             and r3 and r3.kind == "IDENT"
-                            and (ti + 6 >= tn or not (tokens[ti + 6].kind == "SYM" and tokens[ti + 6].val == "("))
                         ):
                             f_r1, b_r1 = _js_lookup(r1.val)
                             if b_r1 == "__TAINTED__" or (f_r1 and b_r1 is None):
                                 val_b = None
+                            elif ti + 6 < tn and tokens[ti + 6].kind == "SYM" and tokens[ti + 6].val == "(":
+                                val_b = b_r1 if (f_r1 and b_r1 and b_r1 != "__TAINTED__") else None
                             else:
                                 val_b = f"ALIAS:{r1.val}.{r3.val}"
                         elif (

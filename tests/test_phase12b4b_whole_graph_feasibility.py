@@ -52,6 +52,55 @@ def _assert_exact_parity(cold, wg_res) -> None:
         assert sorted(set(cold.impacted_code.get(field, []))) == sorted(set(wg.impacted_code.get(field, [])))
 
 
+def _assert_versioned_parity(
+    cold,
+    wg_res,
+    *,
+    expected_legacy_cold_only_edges: set[tuple[str, str, str]] = frozenset(),
+    expected_source_wg_only_edges: set[tuple[str, str, str]] = frozenset(),
+    expected_legacy_cold_only_direct: set[str] = frozenset(),
+    expected_source_wg_only_direct: set[str] = frozenset(),
+    expected_legacy_cold_only_tests: set[str] = frozenset(),
+) -> None:
+    """Enforce Phase 12C.3 versioned parity contract: legacy cold behavior, source-grounded WG behavior, and shared invariants."""
+    assert wg_res.status == ReconstructionStatus.RECONSTRUCTED.value, wg_res.reason
+    assert wg_res.reconstructed_from == "WHOLE_GRAPH_RELATIONAL"
+    assert not wg_res.fallback_executed
+    wg = wg_res.report
+    assert wg is not None
+
+    # Shared structural invariants must remain identical
+    assert wg.answerability == cold.answerability
+    assert wg.truncated == cold.truncated
+    assert wg.unresolved_callsites == cold.unresolved_callsites
+
+    c_edges = {(e["source"], e["target"], e["relationship"]): e for e in cold.graph_edges}
+    w_edges = {(e["source"], e["target"], e["relationship"]): e for e in wg.graph_edges}
+
+    # Verify both exact legacy cold divergences AND exact source-grounded WG improvements
+    assert set(c_edges) - set(w_edges) == expected_legacy_cold_only_edges
+    assert set(w_edges) - set(c_edges) == expected_source_wg_only_edges
+
+    # All shared edges must preserve exact field-level parity
+    for k in set(c_edges) & set(w_edges):
+        for fld in ("classification", "tier", "severity", "confidence", "resolution_evidence", "is_conditional"):
+            assert c_edges[k].get(fld) == w_edges[k].get(fld), f"diff on {k}.{fld}: {c_edges[k].get(fld)} vs {w_edges[k].get(fld)}"
+        assert c_edges[k].get("attributes", {}).get("line_number") == w_edges[k].get("attributes", {}).get("line_number")
+
+    c_dir = set(cold.impacted_code.get("direct_callers", []))
+    w_dir = set(wg.impacted_code.get("direct_callers", []))
+    assert c_dir - w_dir == expected_legacy_cold_only_direct
+    assert w_dir - c_dir == expected_source_wg_only_direct
+
+    c_tst = set(cold.impacted_code.get("tests_affected", []))
+    w_tst = set(wg.impacted_code.get("tests_affected", []))
+    assert c_tst - w_tst == expected_legacy_cold_only_tests
+    assert w_tst - c_tst == set()
+
+    for field in ("heuristic_candidates", "invariant_tests"):
+        assert sorted(set(cold.impacted_code.get(field, []))) == sorted(set(wg.impacted_code.get(field, [])))
+
+
 def test_python_multifile_whole_graph_unqueried_parity_and_incremental(tmp_path: Path) -> None:
     _AST_CACHE.clear()
     ws = tmp_path / "py_ws"
@@ -111,6 +160,11 @@ def test_python_multifile_whole_graph_unqueried_parity_and_incremental(tmp_path:
         conn.close()
 
     q_eng = WholeGraphQueryEngine(store)
+    _py_charge_legacy_edges = {
+        ("symbol:pkg/__init__.py@pkg/__init__.py", "symbol:charge@pkg/service.py", "calls"),
+        ("symbol:pkg/worker.py@pkg/worker.py", "symbol:charge@pkg/service.py", "calls"),
+        ("symbol:tests/test_billing.py@tests/test_billing.py", "symbol:charge@pkg/service.py", "covers_test"),
+    }
     for tgt_file, tgt_sym in [("pkg/service.py", "charge"), ("pkg/service.py", "settle")]:
         _AST_CACHE.clear()
         cold = asyncio.run(
@@ -119,9 +173,27 @@ def test_python_multifile_whole_graph_unqueried_parity_and_incremental(tmp_path:
             )
         )
         wg_res = q_eng.query(ws, [tgt_file], [tgt_sym])
-        _assert_exact_parity(cold, wg_res)
+        if tgt_sym == "charge":
+            # A. Legacy cold emits bogus AST import-as-call edges on charge;
+            # B. Phase 12C.3 WG removes those false calls while retaining exposes_package & executable calls;
+            # C. All shared edges & invariants match cold field-by-field.
+            _assert_versioned_parity(
+                cold,
+                wg_res,
+                expected_legacy_cold_only_edges=_py_charge_legacy_edges,
+                expected_legacy_cold_only_direct={"pkg/__init__.py::pkg/__init__.py", "pkg/worker.py::pkg/worker.py"},
+                expected_legacy_cold_only_tests={"tests/test_billing.py::tests/test_billing.py"},
+            )
+            assert wg_res.report is not None
+            assert wg_res.report.impacted_code["direct_callers"] == ["pkg/worker.py::run_job"]
+            assert any(
+                e["source"] == "file:pkg/__init__.py" and e["relationship"] == "exposes_package"
+                for e in wg_res.report.graph_edges
+            )
+        else:
+            _assert_exact_parity(cold, wg_res)
 
-    # Single-file edit triggers selective incremental rebuild + retains exact parity
+    # Single-file edit triggers selective incremental rebuild + retains versioned parity
     (ws / "pkg" / "worker.py").write_text(
         "from pkg.service import charge\n\n"
         "def run_job(x: int) -> int:\n"
@@ -145,7 +217,15 @@ def test_python_multifile_whole_graph_unqueried_parity_and_incremental(tmp_path:
         )
     )
     wg_after = q_eng.query(ws, ["pkg/service.py"], ["charge"])
-    _assert_exact_parity(cold_after, wg_after)
+    _assert_versioned_parity(
+        cold_after,
+        wg_after,
+        expected_legacy_cold_only_edges=_py_charge_legacy_edges,
+        expected_legacy_cold_only_direct={"pkg/__init__.py::pkg/__init__.py", "pkg/worker.py::pkg/worker.py"},
+        expected_legacy_cold_only_tests={"tests/test_billing.py::tests/test_billing.py"},
+    )
+    assert wg_after.report is not None
+    assert sorted(wg_after.report.impacted_code["direct_callers"]) == ["pkg/worker.py::run_batch", "pkg/worker.py::run_job"]
 
 
 def test_typescript_and_cpp_whole_graph_unqueried_parity_and_boundaries(tmp_path: Path) -> None:
@@ -274,7 +354,7 @@ def test_real_repo_unqueried_smoke_and_production_flag_isolation(tmp_path: Path)
     assert dyn_strict.status == ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value
     assert "DYNAMIC_DISPATCH_GAP_BOUNDARY" in dyn_strict.reason
 
-    # TypeScript (colinhacks/zod): secondary unqueried target `safeParse` (146 edges) matches cold parity
+    # TypeScript (colinhacks/zod): secondary unqueried target `safeParse` recovers 3 same-file `this.safeParse()` callers omitted by legacy cold
     ts_store = WholeGraphIndexStore(tmp_path / "zod_wg.db")
     WholeGraphIndexBuilder(ts_store).build_full(zod_dir, "typescript")
     cold_safe = asyncio.run(
@@ -282,9 +362,29 @@ def test_real_repo_unqueried_smoke_and_production_flag_isolation(tmp_path: Path)
             UnifiedImpactQuery(workspace_root=str(zod_dir), files=["src/types.ts"], symbols=["safeParse"], include_docs=False, include_db=False, include_topology=False)
         )
     )
-    _assert_exact_parity(cold_safe, WholeGraphQueryEngine(ts_store).query(zod_dir, ["src/types.ts"], ["safeParse"]))
+    wg_safe = WholeGraphQueryEngine(ts_store).query(zod_dir, ["src/types.ts"], ["safeParse"])
+    expected_zod_same_file_edges = {
+        ("symbol:ZodType::parse@src/types.ts", "symbol:ZodType::safeParse@src/types.ts", "calls"),
+        ("symbol:ZodType::isOptional@src/types.ts", "symbol:ZodType::safeParse@src/types.ts", "calls"),
+        ("symbol:ZodType::isNullable@src/types.ts", "symbol:ZodType::safeParse@src/types.ts", "calls"),
+    }
+    _assert_versioned_parity(
+        cold_safe,
+        wg_safe,
+        expected_source_wg_only_edges=expected_zod_same_file_edges,
+        expected_source_wg_only_direct={
+            "src/types.ts::ZodType::isNullable",
+            "src/types.ts::ZodType::isOptional",
+            "src/types.ts::ZodType::parse",
+        },
+    )
+    assert cold_safe.impacted_code["direct_callers"] == []
+    assert wg_safe.report is not None
+    for e in wg_safe.report.graph_edges:
+        if (e["source"], e["target"], e["relationship"]) in expected_zod_same_file_edges:
+            assert e["confidence"] == 1.0 and e["resolution_evidence"] == "STATIC_RESOLVED"
 
-    # C++ (fmtlib/fmt): secondary unqueried target `print` (18 edges) matches cold parity
+    # C++ (fmtlib/fmt): secondary unqueried target `print` eliminates 2 bogus FMT_ENABLE_IF edges & promotes unconditional header println callers
     cpp_store = WholeGraphIndexStore(tmp_path / "fmt_wg.db")
     WholeGraphIndexBuilder(cpp_store).build_full(fmt_dir, "cpp")
     cold_print = asyncio.run(
@@ -292,5 +392,26 @@ def test_real_repo_unqueried_smoke_and_production_flag_isolation(tmp_path: Path)
             UnifiedImpactQuery(workspace_root=str(fmt_dir), files=["include/fmt/core.h"], symbols=["print"], include_docs=False, include_db=False, include_topology=False)
         )
     )
-    _assert_exact_parity(cold_print, WholeGraphQueryEngine(cpp_store).query(fmt_dir, ["include/fmt/core.h"], ["print"]))
+    wg_print = WholeGraphQueryEngine(cpp_store).query(fmt_dir, ["include/fmt/core.h"], ["print"])
+    assert wg_print.status == ReconstructionStatus.RECONSTRUCTED.value
+    assert wg_print.reconstructed_from == "WHOLE_GRAPH_RELATIONAL"
+    assert not wg_print.fallback_executed
+    assert wg_print.report is not None
+    assert wg_print.report.answerability == cold_print.answerability
+    assert wg_print.report.unresolved_callsites == cold_print.unresolved_callsites
+    # Legacy cold had 2 bogus FMT_ENABLE_IF edges & 0 direct_callers (blocked by header include-guard is_conditional)
+    c_print_edges = {(e["source"], e["target"], e["relationship"]): e for e in cold_print.graph_edges}
+    w_print_edges = {(e["source"], e["target"], e["relationship"]): e for e in wg_print.report.graph_edges}
+    assert set(c_print_edges) - set(w_print_edges) == {
+        ("symbol:FMT_ENABLE_IF@include/fmt/color.h", "symbol:fmt::print@include/fmt/core.h", "calls"),
+        ("symbol:FMT_ENABLE_IF@include/fmt/compile.h", "symbol:fmt::print@include/fmt/core.h", "calls"),
+    }
+    assert set(w_print_edges) - set(c_print_edges) == set()
+    assert cold_print.impacted_code["direct_callers"] == []
+    assert sorted(wg_print.report.impacted_code["direct_callers"]) == [
+        "include/fmt/core.h::println",
+        "include/fmt/ostream.h::println",
+        "include/fmt/xchar.h::println",
+    ]
+    assert sorted(wg_print.report.impacted_code["tests_affected"]) == sorted(cold_print.impacted_code["tests_affected"])
 

@@ -527,7 +527,7 @@ def test_ui_direct_callers_vs_graph_edges_contract_and_lifecycle_invariants(
     cfg = ConfigFingerprint(engine_version="1.0.0", extra=(("mode", "phase12c3"),))
     store1 = WholeGraphIndexStore(tmp_path / "wg1.db")
     store2 = WholeGraphIndexStore(tmp_path / "wg2.db")
-    WholeGraphIndexBuilder(store1).build_full(ws, "python", config=cfg)
+    m1 = WholeGraphIndexBuilder(store1).build_full(ws, "python", config=cfg)
     WholeGraphIndexBuilder(store2).build_full(ws, "python", config=cfg)
 
     qe1 = WholeGraphQueryEngine(store1)
@@ -561,6 +561,40 @@ def test_ui_direct_callers_vs_graph_edges_contract_and_lifecycle_invariants(
     WholeGraphIndexBuilder(store1).build_incremental(ws, "python", config=cfg)
     clean_res = qe1.query(ws, ["pkg/svc.py"], ["op"], config=cfg, strict_dynamic_rejection=True)
     assert clean_res.status == ReconstructionStatus.RECONSTRUCTED.value
+
+    # Config fingerprint mismatch must fail closed
+    cfg_other = ConfigFingerprint(engine_version="1.0.0", extra=(("mode", "other"),))
+    assert qe1.query(ws, ["pkg/svc.py"], ["op"], config=cfg_other).status != ReconstructionStatus.RECONSTRUCTED.value
+
+    # Pinned-reader consistency across concurrent incremental rename
+    ws_id = m1.workspace_id
+    assert ws_id
+    with store1.open_pinned_read_session(ws_id) as (p_conn, p_gen):
+        old_files_in_pin = {r[0] for r in p_conn.execute("SELECT rel_path FROM graph_file_metadata WHERE generation_id = ?", (p_gen,)).fetchall()}
+        assert "pkg/user.py" in old_files_in_pin
+        # Rename pkg/user.py -> pkg/renamed_user.py while reader holds pinned generation
+        (ws / "pkg" / "renamed_user.py").write_text(
+            "from pkg.svc import op\n\ndef run_renamed(x: int) -> int:\n    return op(x)\n",
+            encoding="utf-8",
+        )
+        (ws / "pkg" / "user.py").unlink()
+        WholeGraphIndexBuilder(store1).build_incremental(ws, "python", config=cfg)
+        # Pinned reader still sees its exact immutable generation snapshot
+        still_pinned = {r[0] for r in p_conn.execute("SELECT rel_path FROM graph_file_metadata WHERE generation_id = ?", (p_gen,)).fetchall()}
+        assert "pkg/user.py" in still_pinned and "pkg/renamed_user.py" not in still_pinned
+
+    # New query reflects renamed caller with zero stale references to old file
+    renamed_res = qe1.query(ws, ["pkg/svc.py"], ["op"], config=cfg)
+    assert renamed_res.status == ReconstructionStatus.RECONSTRUCTED.value and renamed_res.report is not None
+    assert renamed_res.report.impacted_code["direct_callers"] == ["pkg/renamed_user.py::run_renamed"]
+    assert not any("pkg/user.py" in e["source"] for e in renamed_res.report.graph_edges)
+
+    # Delete caller completely -> incremental rebuild clears edges cleanly
+    (ws / "pkg" / "renamed_user.py").unlink()
+    WholeGraphIndexBuilder(store1).build_incremental(ws, "python", config=cfg)
+    after_del = qe1.query(ws, ["pkg/svc.py"], ["op"], config=cfg)
+    assert after_del.status == ReconstructionStatus.RECONSTRUCTED.value and after_del.report is not None
+    assert after_del.report.impacted_code["direct_callers"] == []
 
     # Corrupt DB fails closed without fabricating output
     (tmp_path / "wg2.db").write_bytes(b"not a valid sqlite database!")

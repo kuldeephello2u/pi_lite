@@ -82,6 +82,82 @@ def _assert_zero_field_diffs(cold_rep: object, wg_rep: object) -> None:
         )
 
 
+# Explicit Phase 12C.3 versioned parity exceptions for Batch 1 targets where cold still
+# omits source-verified bare package calls (Go) or property/this callers (JS).
+# All other 22/24 Batch 1 queries must still pass untouched `_assert_zero_field_diffs`.
+PHASE12C3_VERSIONED_DIVERGENCES: dict[tuple[str, str, str, str], str] = {
+    ("go", "external_eval/cobra_repo", "args.go", "ExactArgs"): "go_bare_pkg_calls_12c3",
+    ("javascript", "external_eval/express_repo", "lib/application.js", "lazyrouter"): "js_property_this_12c3",
+}
+
+
+def _assert_versioned_polyglot_parity(
+    lang: str,
+    fixture_rel: str,
+    target_file: str,
+    target_sym: str,
+    cold_rep: object,
+    wg_rep: object,
+) -> None:
+    key = (lang, fixture_rel, target_file, target_sym)
+    exc = PHASE12C3_VERSIONED_DIVERGENCES.get(key)
+    if exc is None:
+        _assert_zero_field_diffs(cold_rep, wg_rep)
+        return
+
+    # Shared structural invariants always hold
+    assert wg_rep.answerability == cold_rep.answerability
+    assert wg_rep.unresolved_callsites == cold_rep.unresolved_callsites
+    c_map = {(e["source"], e["target"], e["relationship"]): e for e in cold_rep.graph_edges}
+    w_map = {(e["source"], e["target"], e["relationship"]): e for e in wg_rep.graph_edges}
+    assert set(c_map).issubset(set(w_map))
+    for k in c_map:
+        ce, we = c_map[k], w_map[k]
+        for fld in ("relationship", "tier", "resolution_evidence", "confidence", "classification"):
+            assert ce.get(fld) == we.get(fld)
+        assert ce.get("attributes", {}).get("line_number") == we.get("attributes", {}).get("line_number")
+
+    if exc == "go_bare_pkg_calls_12c3":
+        # A. Legacy cold omits bare package calls in args.go/args_test.go/command_test.go
+        assert cold_rep.impacted_code["direct_callers"] == []
+        assert cold_rep.impacted_code["tests_affected"] == []
+        assert cold_rep.graph_edges == []
+        # B. Source-grounded WG recovers ExactValidArgs (args.go:130) + all 16 test callers
+        assert wg_rep.impacted_code["direct_callers"] == ["args.go::ExactValidArgs"]
+        assert len(wg_rep.impacted_code["tests_affected"]) == 16
+        assert len(w_map) == 17
+        assert w_map[("symbol:ExactValidArgs@args.go", "symbol:ExactArgs@args.go", "calls")]["attributes"]["line_number"] == 130
+        assert all(
+            e["confidence"] == 1.0 and e["resolution_evidence"] == "STATIC_RESOLVED"
+            for e in wg_rep.graph_edges
+        )
+    elif exc == "js_property_this_12c3":
+        # A. Legacy cold omits this.lazyrouter() inside app property assignments
+        assert cold_rep.impacted_code["direct_callers"] == []
+        assert cold_rep.impacted_code["tests_affected"] == []
+        assert wg_rep.impacted_code["tests_affected"] == cold_rep.impacted_code["tests_affected"]
+        # B. Source-grounded WG recovers 4 static `app.*` callers + L496 ambiguous callback
+        assert wg_rep.impacted_code["direct_callers"] == [
+            "lib/application.js::app::all",
+            "lib/application.js::app::param",
+            "lib/application.js::app::route",
+            "lib/application.js::app::use",
+        ]
+        expected_new = {
+            ("symbol:app::use@lib/application.js", "symbol:app::lazyrouter@lib/application.js", "calls"),
+            ("symbol:app::route@lib/application.js", "symbol:app::lazyrouter@lib/application.js", "calls"),
+            ("symbol:app::param@lib/application.js", "symbol:app::lazyrouter@lib/application.js", "calls"),
+            ("symbol:app::all@lib/application.js", "symbol:app::lazyrouter@lib/application.js", "calls"),
+            ("symbol:anonymous@lib/application.js", "symbol:app::lazyrouter@lib/application.js", "connects_to"),
+        }
+        assert set(w_map) - set(c_map) == expected_new
+        for src in ("symbol:app::use@lib/application.js", "symbol:app::route@lib/application.js", "symbol:app::param@lib/application.js", "symbol:app::all@lib/application.js"):
+            e = w_map[(src, "symbol:app::lazyrouter@lib/application.js", "calls")]
+            assert e["confidence"] == 1.0 and e["resolution_evidence"] == "STATIC_RESOLVED"
+        amb = w_map[("symbol:anonymous@lib/application.js", "symbol:app::lazyrouter@lib/application.js", "connects_to")]
+        assert amb["confidence"] == 0.45 and amb["classification"] == "unresolved_receiver_candidate" and amb["attributes"]["line_number"] == 496
+
+
 def test_supported_languages_and_no_production_imports() -> None:
     """Batch 1 enables Python/TS/C++/Rust/Go/JS while keeping production routing untouched."""
     for lang in ("python", "typescript", "cpp", "rust", "go", "javascript"):
@@ -220,7 +296,7 @@ def test_workstream_d_polyglot_unqueried_field_parity(
         assert wg_res.reconstructed_from == "WHOLE_GRAPH_RELATIONAL"
         assert wg_res.fallback_executed is False
         assert wg_res.report is not None
-        _assert_zero_field_diffs(cold, wg_res.report)
+        _assert_versioned_polyglot_parity(lang, fixture_rel, target_file, target_sym, cold, wg_res.report)
 
 
 @pytest.mark.parametrize(
