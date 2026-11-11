@@ -88,6 +88,9 @@ def _assert_zero_field_diffs(cold_rep: object, wg_rep: object) -> None:
 PHASE12C3_VERSIONED_DIVERGENCES: dict[tuple[str, str, str, str], str] = {
     ("go", "external_eval/cobra_repo", "args.go", "ExactArgs"): "go_bare_pkg_calls_12c3",
     ("javascript", "external_eval/express_repo", "lib/application.js", "lazyrouter"): "js_property_this_12c3",
+    # Phase 12C.6B fixed cold `rust.py` package exposure precision (`whole_graph.py` intentionally unchanged).
+    ("rust", "external_eval/anyhow_repo", "src/error.rs", "msg"): "rust_pkg_precision_12c6b",
+    ("rust", "external_eval/anyhow_repo", "src/chain.rs", "new"): "rust_pkg_precision_12c6b",
 }
 
 
@@ -103,6 +106,28 @@ def _assert_versioned_polyglot_parity(
     exc = PHASE12C3_VERSIONED_DIVERGENCES.get(key)
     if exc is None:
         _assert_zero_field_diffs(cold_rep, wg_rep)
+        return
+
+    if exc == "rust_pkg_precision_12c6b":
+        # Shared non-package parity holds completely; cold eliminates false `Box@src/error.rs` and `Chain@src/chain.rs` WG exposures.
+        expected_wg_false_pkg = {
+            "src/error.rs": {("file:src/lib.rs", "symbol:Box@src/error.rs", "exposes_package")},
+            "src/chain.rs": {("file:src/lib.rs", "symbol:Chain@src/chain.rs", "exposes_package")},
+        }[target_file]
+        assert wg_rep.answerability == cold_rep.answerability
+        assert wg_rep.unresolved_callsites == cold_rep.unresolved_callsites
+        assert wg_rep.impacted_code["direct_callers"] == cold_rep.impacted_code["direct_callers"]
+        assert wg_rep.impacted_code["tests_affected"] == cold_rep.impacted_code["tests_affected"]
+        assert wg_rep.impacted_code["heuristic_candidates"] == cold_rep.impacted_code["heuristic_candidates"]
+        c_map = {(e["source"], e["target"], e["relationship"]): e for e in cold_rep.graph_edges}
+        w_map = {(e["source"], e["target"], e["relationship"]): e for e in wg_rep.graph_edges}
+        assert set(w_map) - set(c_map) == expected_wg_false_pkg
+        assert set(c_map) - set(w_map) == set()
+        for k, ce in c_map.items():
+            we = w_map[k]
+            for fld in ("relationship", "tier", "resolution_evidence", "confidence", "classification"):
+                assert ce.get(fld) == we.get(fld)
+            assert ce.get("attributes", {}).get("line_number") == we.get("attributes", {}).get("line_number")
         return
 
     # Shared structural invariants always hold
@@ -561,7 +586,7 @@ def test_workstream_e_rust_and_javascript_incremental_edits(tmp_path: Path) -> N
 
 
 def test_workstream_b_rust_determinism_and_upstream_set_order_disposition(tmp_path: Path) -> None:
-    """Prove Rust WG is 100% deterministic across PYTHONHASHSEEDs while exposing upstream `rust.py:950` set-order nondeterminism."""
+    """Verify both WG and production cold Rust are 100% deterministic across PYTHONHASHSEEDs and cold emits source-grounded exposures."""
     val_ws = PI_LITE_ROOT / "tests/fixtures/phase11_val/rust"
     anyhow_ws = PI_LITE_ROOT / "external_eval/anyhow_repo"
     if not val_ws.is_dir() or not anyhow_ws.is_dir():
@@ -583,18 +608,26 @@ def test_workstream_b_rust_determinism_and_upstream_set_order_disposition(tmp_pa
     )
 
     seeds = ("0", "1", "7", "42")
-    for ws, tf, sym, expected_wg_pkg_targets in (
+    for ws, tf, sym, expected_wg_pkg_targets, expected_cold_pkg_targets in (
         (
             val_ws,
             "src/engine/storage.rs",
             "flush_buffer",
             [("file:src/engine/mod.rs", "symbol:StorageEngine@src/engine/storage.rs"), ("file:src/lib.rs", "symbol:MemoryEngine@src/engine/storage.rs")],
+            [
+                ("file:src/engine/mod.rs", "symbol:MemoryEngine@src/engine/storage.rs"),
+                ("file:src/engine/mod.rs", "symbol:StorageEngine@src/engine/storage.rs"),
+                ("file:src/engine/mod.rs", "symbol:StorageError@src/engine/storage.rs"),
+                ("file:src/lib.rs", "symbol:MemoryEngine@src/engine/storage.rs"),
+                ("file:src/lib.rs", "symbol:StorageEngine@src/engine/storage.rs"),
+            ],
         ),
         (
             anyhow_ws,
             "src/context.rs",
             "context",
             [("file:src/lib.rs", "symbol:Result@src/context.rs")],
+            [],
         ),
     ):
         wg_snapshots = []
@@ -616,6 +649,7 @@ def test_workstream_b_rust_determinism_and_upstream_set_order_disposition(tmp_pa
             assert wg_pkg == sorted(expected_wg_pkg_targets)
 
             cold_pkg = tuple(sorted((e["source"], e["target"]) for e in payload["cold_edges"] if e["relationship"] == "exposes_package"))
+            assert list(cold_pkg) == sorted(expected_cold_pkg_targets)
             cold_pkg_variants.add(cold_pkg)
 
             # Every non-exposes_package edge (`calls`, `covers_test`, `dispatches_indirect`, `connects_to`) has 0 field diffs
@@ -624,10 +658,10 @@ def test_workstream_b_rust_determinism_and_upstream_set_order_disposition(tmp_pa
             assert c_non_pkg == w_non_pkg
             assert payload["cold_code"] == payload["wg_code"]
 
-        # Whole-graph is 100% deterministic across all PYTHONHASHSEED runs; cold varies upstream on `rust.py:950`
+        # Both WG and Phase 12C.6B cold Rust are 100% deterministic across all PYTHONHASHSEED runs.
         for snap in wg_snapshots[1:]:
             assert snap == wg_snapshots[0]
-        assert len(cold_pkg_variants) >= 2
+        assert len(cold_pkg_variants) == 1
 
 
 def test_workstream_c_invalidation_efficiency_audit(tmp_path: Path) -> None:

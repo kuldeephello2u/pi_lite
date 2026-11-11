@@ -266,6 +266,61 @@ def clean_rust_type(raw_type: str) -> tuple[str, bool]:
     return t.strip(), is_trait_object
 
 
+def _has_doc_hidden(attrs: List[str]) -> bool:
+    """Return True when attributes mark an item or module with #[doc(hidden)]."""
+    return any("doc(hidden)" in re.sub(r"\s+", "", a.lower()) for a in attrs)
+
+
+def _parse_generic_type_params(gen_str: str) -> tuple[set[str], dict[str, str]]:
+    """Parse generic parameter names and trait bounds from a `<...>` header."""
+    inner = gen_str.strip()
+    if inner.startswith("<") and inner.endswith(">"):
+        inner = inner[1:-1]
+
+    parts: list[str] = []
+    cur: list[str] = []
+    angle_depth = 0
+    paren_depth = 0
+    for ch in inner:
+        if ch == "<":
+            angle_depth += 1
+        elif ch == ">":
+            angle_depth = max(0, angle_depth - 1)
+        elif ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == "," and angle_depth == 0 and paren_depth == 0:
+            parts.append("".join(cur))
+            cur = []
+            continue
+        cur.append(ch)
+    if cur:
+        parts.append("".join(cur))
+
+    param_names: set[str] = set()
+    bounds: dict[str, str] = {}
+    for raw_part in parts:
+        part = raw_part.strip()
+        if not part or part.startswith("'"):
+            continue
+        if ":" in part:
+            g_param, g_bound = part.split(":", 1)
+            pname = g_param.strip()
+            if pname.startswith("const "):
+                pname = pname[len("const "):].strip()
+            if pname:
+                param_names.add(pname)
+                bounds[pname] = g_bound.strip()
+        else:
+            pname = part
+            if pname.startswith("const "):
+                pname = pname[len("const "):].strip()
+            if pname:
+                param_names.add(pname)
+    return param_names, bounds
+
+
 class RustASTParser:
     """Lightweight recursive-descent parser extracting items, traits, impls, macros, and bodies."""
 
@@ -303,17 +358,24 @@ class RustASTParser:
             raise ValueError(f"Expected {kind} {val} at line {tok.line}:{tok.col}, got {tok.kind} {tok.val}")
         return tok
 
-    def parse_file(self) -> Dict[str, Any]:
+    def parse_file(
+        self,
+        enclosing_pub: bool = True,
+        enclosing_doc_hidden: bool = False,
+        mod_path: tuple[str, ...] = (),
+    ) -> Dict[str, Any]:
         result: Dict[str, Any] = {
             "uses": [],
             "structs": {},
             "traits": {},
+            "enums": {},
+            "types": {},
             "impls": [],
             "functions": [],
             "macro_defs": [],
         }
         attrs: list[str] = []
-        is_pub = False
+        visibility = "private"  # "private", "restricted", or "pub"
 
         while self.pos < self.n:
             tok = self.peek()
@@ -325,128 +387,313 @@ class RustASTParser:
                 continue
 
             if tok.kind == "IDENT" and tok.val == "pub":
-                is_pub = True
+                visibility = "pub"
                 self.consume()
                 if self.match("SYM", "("):
+                    visibility = "restricted"
                     self.consume()
-                    while self.pos < self.n and not self.match("SYM", ")"):
-                        self.consume()
-                    if self.match("SYM", ")"):
-                        self.consume()
+                    depth = 1
+                    while self.pos < self.n and depth > 0:
+                        pt = self.consume()
+                        if pt and pt.kind == "SYM" and pt.val == "(":
+                            depth += 1
+                        elif pt and pt.kind == "SYM" and pt.val == ")":
+                            depth -= 1
                 continue
+
+            item_is_pub = enclosing_pub and (visibility == "pub")
+            item_doc_hidden = enclosing_doc_hidden or _has_doc_hidden(attrs)
 
             # macro_rules! definition
             if tok.kind == "IDENT" and tok.val == "macro_rules":
                 if self.peek(1) and self.peek(1).val == "!":
-                    self.consume() # macro_rules
-                    self.consume() # !
+                    self.consume()  # macro_rules
+                    self.consume()  # !
                     m_name = self.consume().val if self.match("IDENT") else "unnamed_macro"
                     body = self._extract_block_tokens() if self.match("SYM", "{") else []
+                    is_macro_export = any("macro_export" in re.sub(r"\s+", "", a.lower()) for a in attrs)
                     result["macro_defs"].append({
                         "name": m_name,
+                        "is_pub": is_macro_export,
+                        "is_doc_hidden": item_doc_hidden,
+                        "mod_path": mod_path,
                         "body_tokens": body,
                         "line": tok.line,
                     })
-                    is_pub = False
+                    visibility = "private"
                     attrs = []
                     continue
 
             if tok.kind == "IDENT" and tok.val == "use":
-                u = self._parse_use(is_pub)
+                u = self._parse_use(
+                    is_pub=item_is_pub,
+                    attrs=attrs,
+                    mod_path=mod_path,
+                    is_doc_hidden=item_doc_hidden,
+                )
                 result["uses"].append(u)
-                is_pub = False
+                visibility = "private"
                 attrs = []
                 continue
 
             if tok.kind == "IDENT" and tok.val == "mod":
                 self.consume()
+                mod_name = ""
                 if self.match("IDENT"):
-                    self.consume()
+                    mod_name = self.consume().val
                 if self.match("SYM", ";"):
                     self.consume()
                 elif self.match("SYM", "{"):
                     mod_body = self._extract_block_tokens()
                     if mod_body:
                         inner_parser = RustASTParser(mod_body)
-                        inner_tree = inner_parser.parse_file()
+                        next_mod_path = mod_path + ((mod_name,) if mod_name else ())
+                        inner_tree = inner_parser.parse_file(
+                            enclosing_pub=item_is_pub,
+                            enclosing_doc_hidden=item_doc_hidden,
+                            mod_path=next_mod_path,
+                        )
                         result["uses"].extend(inner_tree.get("uses", []))
                         result["structs"].update(inner_tree.get("structs", {}))
                         result["traits"].update(inner_tree.get("traits", {}))
+                        result["enums"].update(inner_tree.get("enums", {}))
+                        result["types"].update(inner_tree.get("types", {}))
                         result["impls"].extend(inner_tree.get("impls", []))
                         result["functions"].extend(inner_tree.get("functions", []))
                         result["macro_defs"].extend(inner_tree.get("macro_defs", []))
-                is_pub = False
+                visibility = "private"
                 attrs = []
                 continue
 
             if tok.kind == "IDENT" and tok.val == "struct":
-                s = self._parse_struct(is_pub, attrs)
+                s = self._parse_struct(item_is_pub, attrs)
                 if s:
+                    s["is_doc_hidden"] = item_doc_hidden
+                    s["mod_path"] = mod_path
                     result["structs"][s["name"]] = s
-                is_pub = False
+                visibility = "private"
                 attrs = []
                 continue
 
             if tok.kind == "IDENT" and tok.val == "trait":
-                t = self._parse_trait(is_pub, attrs)
+                t = self._parse_trait(item_is_pub, attrs)
                 if t:
+                    t["is_doc_hidden"] = item_doc_hidden
+                    t["mod_path"] = mod_path
                     result["traits"][t["name"]] = t
-                is_pub = False
+                visibility = "private"
+                attrs = []
+                continue
+
+            if tok.kind == "IDENT" and tok.val == "enum":
+                e = self._parse_enum(item_is_pub, attrs, mod_path=mod_path, is_doc_hidden=item_doc_hidden)
+                if e:
+                    result["enums"][e["name"]] = e
+                visibility = "private"
+                attrs = []
+                continue
+
+            if tok.kind == "IDENT" and tok.val == "type":
+                ty = self._parse_type_alias(item_is_pub, attrs, mod_path=mod_path, is_doc_hidden=item_doc_hidden)
+                if ty:
+                    result["types"][ty["name"]] = ty
+                visibility = "private"
                 attrs = []
                 continue
 
             if tok.kind == "IDENT" and tok.val == "impl":
                 imp = self._parse_impl(attrs)
                 if imp:
+                    imp["mod_path"] = mod_path
                     result["impls"].append(imp)
-                is_pub = False
+                visibility = "private"
                 attrs = []
                 continue
 
             if tok.kind == "IDENT" and tok.val == "fn":
-                fn_item = self._parse_fn(is_pub, attrs)
+                fn_item = self._parse_fn(item_is_pub, attrs)
                 if fn_item:
+                    fn_item["is_pub"] = item_is_pub
+                    fn_item["is_doc_hidden"] = item_doc_hidden
+                    fn_item["mod_path"] = mod_path
                     result["functions"].append(fn_item)
-                is_pub = False
+                visibility = "private"
                 attrs = []
                 continue
 
             self.consume()
-            is_pub = False
+            visibility = "private"
             attrs = []
 
         return result
 
-    def _parse_use(self, is_pub: bool) -> Dict[str, Any]:
-        use_tok = self.expect("IDENT", "use")
-        path_parts: list[str] = []
-        is_wildcard = False
-        group_items: list[str] = []
+    def _parse_enum(
+        self,
+        is_pub: bool,
+        attrs: List[str],
+        mod_path: tuple[str, ...] = (),
+        is_doc_hidden: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        self.expect("IDENT", "enum")
+        if not self.match("IDENT"):
+            return None
+        name_tok = self.consume()
+        name = name_tok.val
+        if self.match("SYM", "<"):
+            self._consume_generics()
+        if self.match("SYM", ";"):
+            self.consume()
+        elif self.match("SYM", "{"):
+            self._extract_block_tokens()
+        return {
+            "name": name,
+            "is_pub": is_pub,
+            "is_doc_hidden": is_doc_hidden,
+            "mod_path": mod_path,
+            "line": name_tok.line,
+        }
 
+    def _parse_type_alias(
+        self,
+        is_pub: bool,
+        attrs: List[str],
+        mod_path: tuple[str, ...] = (),
+        is_doc_hidden: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        self.expect("IDENT", "type")
+        if not self.match("IDENT"):
+            return None
+        name_tok = self.consume()
+        name = name_tok.val
         while self.pos < self.n:
-            if self.match("SYM", ";"):
-                self.consume()
+            tok = self.consume()
+            if not tok or (tok.kind == "SYM" and tok.val == ";"):
                 break
+        return {
+            "name": name,
+            "is_pub": is_pub,
+            "is_doc_hidden": is_doc_hidden,
+            "mod_path": mod_path,
+            "line": name_tok.line,
+        }
+
+    def _parse_use_tree_tokens(
+        self,
+        toks: List[RustToken],
+        idx: int,
+        prefix: List[str],
+    ) -> tuple[List[Dict[str, Any]], int]:
+        entries: List[Dict[str, Any]] = []
+        cur: List[str] = []
+        n_toks = len(toks)
+
+        def _flush_cur(alias_name: Optional[str] = None) -> None:
+            if not cur and not alias_name:
+                return
+            segs = list(prefix)
+            if cur == ["self"]:
+                pass
+            else:
+                segs.extend(cur)
+            if segs:
+                entries.append({"segments": segs, "alias": alias_name, "is_wildcard": False})
+
+        while idx < n_toks:
+            tok = toks[idx]
+            if tok.kind == "SYM" and tok.val == "{":
+                sub_prefix = prefix + cur
+                sub_entries, idx = self._parse_use_tree_tokens(toks, idx + 1, sub_prefix)
+                entries.extend(sub_entries)
+                cur = []
+                continue
+            if tok.kind == "SYM" and tok.val == "}":
+                _flush_cur()
+                cur = []
+                idx += 1
+                break
+            if tok.kind == "SYM" and tok.val == ",":
+                _flush_cur()
+                cur = []
+                idx += 1
+                continue
+            if tok.kind == "SYM" and tok.val == "*":
+                entries.append({"segments": prefix + cur, "alias": None, "is_wildcard": True})
+                cur = []
+                idx += 1
+                continue
+            if tok.kind == "IDENT" and tok.val == "as":
+                alias_name: Optional[str] = None
+                if idx + 1 < n_toks and toks[idx + 1].kind == "IDENT":
+                    alias_name = toks[idx + 1].val
+                    idx += 2
+                else:
+                    idx += 1
+                _flush_cur(alias_name=alias_name)
+                cur = []
+                continue
+            if tok.kind == "SYM" and tok.val == "::":
+                idx += 1
+                continue
+            if tok.kind == "IDENT":
+                cur.append(tok.val)
+                idx += 1
+                continue
+            idx += 1
+
+        _flush_cur()
+        return entries, idx
+
+    def _parse_use(
+        self,
+        is_pub: bool,
+        attrs: Optional[List[str]] = None,
+        mod_path: tuple[str, ...] = (),
+        is_doc_hidden: bool = False,
+    ) -> Dict[str, Any]:
+        use_tok = self.expect("IDENT", "use")
+        stmt_tokens: list[RustToken] = []
+        brace_depth = 0
+        while self.pos < self.n:
             tok = self.consume()
             if not tok:
                 break
-            if tok.kind == "SYM" and tok.val == "{":
-                while self.pos < self.n and not self.match("SYM", "}"):
-                    gtok = self.consume()
-                    if gtok.kind == "IDENT":
-                        group_items.append(gtok.val)
-                if self.match("SYM", "}"):
-                    self.consume()
-            elif tok.kind == "SYM" and tok.val == "*":
-                is_wildcard = True
-                path_parts.append("*")
-            else:
-                path_parts.append(tok.val)
+            if tok.kind == "SYM" and tok.val == "{" :
+                brace_depth += 1
+                stmt_tokens.append(tok)
+                continue
+            if tok.kind == "SYM" and tok.val == "}":
+                brace_depth = max(0, brace_depth - 1)
+                stmt_tokens.append(tok)
+                continue
+            if tok.kind == "SYM" and tok.val == ";" and brace_depth == 0:
+                break
+            stmt_tokens.append(tok)
 
-        raw_path = "".join(path_parts)
+        entries, _ = self._parse_use_tree_tokens(stmt_tokens, 0, [])
+        is_wildcard = any(e["is_wildcard"] for e in entries)
+        group_items: list[str] = []
+        if len(entries) > 1 or any(t.kind == "SYM" and t.val == "{" for t in stmt_tokens):
+            group_items = [e["alias"] or e["segments"][-1] for e in entries if e["segments"]]
+
+        raw_parts: list[str] = []
+        depth = 0
+        for st in stmt_tokens:
+            if st.kind == "SYM" and st.val == "{":
+                depth += 1
+                continue
+            if st.kind == "SYM" and st.val == "}":
+                depth = max(0, depth - 1)
+                continue
+            if depth == 0:
+                raw_parts.append(st.val)
+        raw_path = "".join(raw_parts)
+
         return {
             "is_pub": is_pub,
+            "is_doc_hidden": is_doc_hidden or _has_doc_hidden(attrs or []),
+            "mod_path": mod_path,
             "raw_path": raw_path,
+            "entries": entries,
             "group_items": group_items,
             "is_wildcard": is_wildcard,
             "line": use_tok.line,
@@ -524,14 +771,11 @@ class RustASTParser:
 
     def _parse_impl(self, attrs: List[str]) -> Optional[Dict[str, Any]]:
         impl_tok = self.expect("IDENT", "impl")
+        impl_gen_params: set[str] = set()
         impl_generics: dict[str, str] = {}
         if self.match("SYM", "<"):
             gen_str = self._consume_generics()
-            parts = gen_str.strip("<>").split(",")
-            for p in parts:
-                if ":" in p:
-                    g_param, g_bound = p.split(":", 1)
-                    impl_generics[g_param.strip()] = g_bound.strip()
+            impl_gen_params, impl_generics = _parse_generic_type_params(gen_str)
 
         tokens_before_for: list[RustToken] = []
         tokens_after_for: list[RustToken] = []
@@ -591,6 +835,7 @@ class RustASTParser:
         return {
             "struct_name": struct_name,
             "trait_name": trait_name,
+            "generic_params": impl_gen_params,
             "generic_bounds": impl_generics,
             "methods": methods,
             "is_conditional": is_conditional,
@@ -802,6 +1047,189 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
     def file_extensions(self) -> tuple[str, ...]:
         return (".rs",)
 
+    _EXTERNAL_STD_CRATES = frozenset({"core", "std", "alloc", "proc_macro", "test"})
+
+    @staticmethod
+    def _file_module_path(root: Path, file_path: Path) -> tuple[str, ...]:
+        """Compute crate-relative module path tuple for a Rust source file."""
+        try:
+            parts = file_path.relative_to(root).parts
+        except ValueError:
+            return (file_path.stem,)
+        if parts and parts[0] == "src":
+            parts = parts[1:]
+        if not parts:
+            return ()
+        stem = Path(parts[-1]).stem
+        dirs = parts[:-1]
+        if stem in ("lib", "main", "mod"):
+            return tuple(dirs)
+        return tuple(dirs) + (stem,)
+
+    @staticmethod
+    def _parse_file_cached(file_path: Path, cache: dict[Path, dict[str, Any]]) -> dict[str, Any]:
+        """Parse a Rust source file once per invocation, returning cached AST dict."""
+        cached = cache.get(file_path)
+        if cached is not None:
+            return cached
+        text = file_path.read_text(encoding="utf-8", errors="ignore")
+        tree = RustASTParser(tokenize_rust(text)).parse_file()
+        cache[file_path] = tree
+        return tree
+
+    @staticmethod
+    def _collect_defined_symbols(tree: dict[str, Any]) -> tuple[set[str], set[str]]:
+        """Collect all and publicly visible top/mod-level symbols actually defined in a file."""
+        all_syms: set[str] = set()
+        pub_syms: set[str] = set()
+
+        for section in ("structs", "traits", "enums", "types"):
+            for sym_name, sym_info in tree.get(section, {}).items():
+                all_syms.add(sym_name)
+                if sym_info.get("is_pub"):
+                    pub_syms.add(sym_name)
+
+        for fn_item in tree.get("functions", []):
+            fn_name = fn_item.get("name", "")
+            if fn_name:
+                all_syms.add(fn_name)
+                if fn_item.get("is_pub"):
+                    pub_syms.add(fn_name)
+
+        for m_def in tree.get("macro_defs", []):
+            m_name = m_def.get("name", "")
+            if m_name:
+                all_syms.add(m_name)
+                if m_def.get("is_pub"):
+                    pub_syms.add(m_name)
+
+        return all_syms, pub_syms
+
+    @classmethod
+    def _resolve_relative_use_segments(
+        cls,
+        scope_mod_path: tuple[str, ...],
+        segments: list[str],
+    ) -> Optional[list[str]]:
+        """Resolve a Rust use segment list relative to scope_mod_path, rejecting std/core/alloc."""
+        if not segments:
+            return None
+        first = segments[0]
+        if first in cls._EXTERNAL_STD_CRATES:
+            return None
+        if first == "crate":
+            return list(segments[1:])
+        if first == "self":
+            return list(scope_mod_path) + list(segments[1:])
+        if first == "super":
+            base = list(scope_mod_path)
+            idx = 0
+            while idx < len(segments) and segments[idx] == "super":
+                if not base:
+                    return None
+                base.pop()
+                idx += 1
+            return base + list(segments[idx:])
+        return list(scope_mod_path) + list(segments)
+
+    @staticmethod
+    def _find_module_file(root: Path, mod_path: tuple[str, ...]) -> Optional[Path]:
+        """Locate the Rust source file corresponding to an internal module path."""
+        src_base = root / "src" if (root / "src").is_dir() else root
+        if not mod_path:
+            for root_file in (root / "src" / "lib.rs", root / "src" / "main.rs", root / "lib.rs", root / "main.rs"):
+                if root_file.is_file():
+                    return root_file
+            return None
+        mod_rs = src_base.joinpath(*mod_path) / "mod.rs"
+        if mod_rs.is_file():
+            return mod_rs
+        rs_file = src_base.joinpath(*mod_path[:-1]) / f"{mod_path[-1]}.rs"
+        if rs_file.is_file():
+            return rs_file
+        return None
+
+    def _trace_reexport_to_targets(
+        self,
+        root: Path,
+        rf: Path,
+        use_item: dict[str, Any],
+        entry: dict[str, Any],
+        target_index: list[tuple[Path, str, tuple[str, ...], set[str], set[str]]],
+        trees_cache: dict[Path, dict[str, Any]],
+        visited: frozenset[tuple[Path, str]],
+    ) -> list[tuple[str, str, str]]:
+        """Resolve a parsed `pub use` entry to matching `(target_rel, canonical_sym, exposed_name)` tuples."""
+        rf_mod = self._file_module_path(root, rf)
+        scope_mod = rf_mod + tuple(use_item.get("mod_path", ()))
+        resolved = self._resolve_relative_use_segments(scope_mod, entry.get("segments", []))
+        if not resolved:
+            return []
+
+        matches: list[tuple[str, str, str]] = []
+        if entry.get("is_wildcard"):
+            imp_mod = tuple(resolved)
+            for _tf, tf_rel, tf_mod, _all_syms, pub_syms in target_index:
+                if imp_mod == tf_mod:
+                    for sym_name in sorted(pub_syms):
+                        matches.append((tf_rel, sym_name, sym_name))
+            return matches
+
+        imp_mod = tuple(resolved[:-1])
+        imp_sym = resolved[-1]
+        exposed_name = entry.get("alias") or imp_sym
+
+        # Direct module match against target files
+        for _tf, tf_rel, tf_mod, all_syms, _pub_syms in target_index:
+            if imp_mod == tf_mod and imp_sym in all_syms:
+                matches.append((tf_rel, imp_sym, exposed_name))
+        if matches or len(visited) >= 5:
+            return matches
+
+        # Transitive intermediate module re-export (e.g. `pub use engine::StorageEngine` via `engine/mod.rs`)
+        prefix_of_target = any(
+            len(imp_mod) < len(tf_mod) and tf_mod[: len(imp_mod)] == imp_mod
+            for _tf, _tf_rel, tf_mod, _all, _pub in target_index
+        )
+        if not prefix_of_target:
+            return matches
+
+        inter_file = self._find_module_file(root, imp_mod)
+        if not inter_file or inter_file == rf or (inter_file, imp_sym) in visited:
+            return matches
+
+        try:
+            inter_tree = self._parse_file_cached(inter_file, trees_cache)
+        except Exception:
+            return matches
+
+        next_visited = visited | {(inter_file, imp_sym)}
+        for inter_u in inter_tree.get("uses", []):
+            if not inter_u.get("is_pub"):
+                continue
+            for inter_entry in inter_u.get("entries", []):
+                inter_segs = inter_entry.get("segments", [])
+                if not inter_segs:
+                    continue
+                if inter_entry.get("is_wildcard"):
+                    sub_matches = self._trace_reexport_to_targets(
+                        root, inter_file, inter_u, inter_entry, target_index, trees_cache, next_visited
+                    )
+                    for tf_rel, canon_sym, _sub_exposed in sub_matches:
+                        if canon_sym == imp_sym:
+                            matches.append((tf_rel, canon_sym, exposed_name))
+                else:
+                    inter_exposed = inter_entry.get("alias") or inter_segs[-1]
+                    if inter_exposed != imp_sym:
+                        continue
+                    sub_matches = self._trace_reexport_to_targets(
+                        root, inter_file, inter_u, inter_entry, target_index, trees_cache, next_visited
+                    )
+                    for tf_rel, canon_sym, _sub_exposed in sub_matches:
+                        matches.append((tf_rel, canon_sym, exposed_name))
+
+        return matches
+
     def extract_definitions(
         self,
         abs_path: Path,
@@ -823,14 +1251,20 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                 target_types.add(s_name)
             for t_name in tree["traits"].keys():
                 target_types.add(t_name)
+            for e_name in tree.get("enums", {}).keys():
+                target_types.add(e_name)
+            for ty_name in tree.get("types", {}).keys():
+                target_types.add(ty_name)
 
             for imp in tree["impls"]:
                 s_name = imp["struct_name"]
                 t_name = imp["trait_name"]
+                gen_params = imp.get("generic_params", set())
                 m_names = {m["name"] for m in imp["methods"]}
-                class_to_methods.setdefault(s_name, set()).update(m_names)
-                target_types.add(s_name)
-                if t_name:
+                if s_name and s_name not in gen_params:
+                    class_to_methods.setdefault(s_name, set()).update(m_names)
+                    target_types.add(s_name)
+                if t_name and t_name not in gen_params:
                     target_types.add(t_name)
                 for m in imp["methods"]:
                     if not candidate_targets or m["name"] in candidate_targets:
@@ -861,7 +1295,7 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                     )
                 )
                 # Qualified target definitions for concrete structs
-                for s_name in target_types:
+                for s_name in sorted(target_types):
                     if sym in class_to_methods.get(s_name, set()):
                         entities.append(
                             ImpactedEntity(
@@ -882,7 +1316,8 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                             )
                         )
                 # Qualified target definitions for traits
-                for t_name, t_info in tree.get("traits", {}).items():
+                for t_name in sorted(tree.get("traits", {}).keys()):
+                    t_info = tree["traits"][t_name]
                     t_methods = {m["name"] for m in t_info.get("methods", [])}
                     if sym in t_methods:
                         entities.append(
@@ -918,113 +1353,171 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
     ) -> tuple[list[ImpactedEntity], list[UnifiedImpactEdge]]:
         entities: list[ImpactedEntity] = []
         edges: list[UnifiedImpactEdge] = []
-        seen_pkg_ids: set[str] = set()
+        trees_cache: dict[Path, dict[str, Any]] = {}
 
-        root_reexport_files = [
+        ordered_target_files = sorted(target_files, key=lambda p: p.as_posix())
+        target_index: list[tuple[Path, str, tuple[str, ...], set[str], set[str]]] = []
+        for tf in ordered_target_files:
+            try:
+                tf_rel = tf.relative_to(root).as_posix()
+            except ValueError:
+                tf_rel = tf.name
+            tf_mod = self._file_module_path(root, tf)
+            if tf.is_file():
+                try:
+                    tf_tree = self._parse_file_cached(tf, trees_cache)
+                    all_syms, pub_syms = self._collect_defined_symbols(tf_tree)
+                except Exception:
+                    all_syms, pub_syms = set(target_types) | set(candidate_targets), set(target_types)
+            else:
+                all_syms = set(target_types) | set(candidate_targets)
+                pub_syms = set(target_types)
+            target_index.append((tf, tf_rel, tf_mod, all_syms, pub_syms))
+
+        crate_root_files = {
+            root / "src" / "lib.rs",
+            root / "src" / "main.rs",
+            root / "lib.rs",
+            root / "main.rs",
+        }
+        reexport_candidates: list[Path] = [
             root / "src" / "lib.rs",
             root / "src" / "main.rs",
             root / "lib.rs",
             root / "main.rs",
         ]
+        for tf in ordered_target_files:
+            cur_dir = tf.parent
+            while True:
+                mod_file = cur_dir / "mod.rs"
+                if mod_file.is_file() and mod_file not in reexport_candidates:
+                    reexport_candidates.append(mod_file)
+                if cur_dir == root or cur_dir == root / "src" or cur_dir.parent == cur_dir:
+                    break
+                cur_dir = cur_dir.parent
 
-        for target_file in target_files:
-            parent_mod = target_file.parent / "mod.rs"
-            if parent_mod.is_file() and parent_mod not in root_reexport_files:
-                root_reexport_files.append(parent_mod)
+        target_file_set = set(ordered_target_files)
+        best_exposures: dict[tuple[str, str, str], tuple[str, str, str, str, int, str, bool, Path]] = {}
 
-        for rf in root_reexport_files:
+        for rf in sorted(set(reexport_candidates), key=lambda p: p.as_posix()):
             if not rf.is_file():
                 continue
             try:
                 rf_rel = rf.relative_to(root).as_posix()
-                text = rf.read_text(encoding="utf-8", errors="ignore")
-                tokens = tokenize_rust(text)
-                parser = RustASTParser(tokens)
-                tree = parser.parse_file()
+                tree = self._parse_file_cached(rf, trees_cache)
 
-                for u in tree["uses"]:
-                    if not u["is_pub"]:
+                for u in tree.get("uses", []):
+                    if not u.get("is_pub"):
                         continue
-                    raw = u["raw_path"]
-                    matched_type: Optional[str] = None
-                    for tt in target_types:
-                        if tt in raw:
-                            matched_type = tt
-                            break
-                    if not matched_type and any(stem in raw for stem in target_stems):
-                        matched_type = list(target_types)[0] if target_types else target_files[0].stem
+                    is_doc_hidden = bool(u.get("is_doc_hidden", False))
+                    for entry in u.get("entries", []):
+                        matched = self._trace_reexport_to_targets(
+                            root, rf, u, entry, target_index, trees_cache, visited=frozenset()
+                        )
+                        for tf_rel, canon_sym, exposed_name in matched:
+                            edge_key = (rf_rel, tf_rel, canon_sym)
+                            candidate = (
+                                rf_rel, tf_rel, canon_sym, exposed_name, u.get("line", 1), "pub use", is_doc_hidden, rf
+                            )
+                            prev = best_exposures.get(edge_key)
+                            if prev is None or (prev[6] and not is_doc_hidden):
+                                best_exposures[edge_key] = candidate
 
-                    if matched_type:
-                        pkg_id = f"file:{rf_rel}"
-                        if pkg_id not in seen_pkg_ids:
-                            seen_pkg_ids.add(pkg_id)
-                            entities.append(
-                                ImpactedEntity(
-                                    id=pkg_id,
-                                    entity_type="package_export",
-                                    name=rf.parent.name,
-                                    path=rf_rel,
-                                    confidence=1.0,
-                                    tier=ConfidenceTier.CONFIRMED_DIRECT.value,
-                                    severity=ImpactSeverity.MEDIUM.value,
-                                    reason=f"Public API {rf_rel} exposes {matched_type} via pub use",
-                                    evidence=f"{rf_rel} re-exports {matched_type}",
-                                    classification="package_exposure",
-                                    direct_or_transitive="direct",
-                                    hop_distance=1,
-                                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                                    metadata={"exposed_symbol": matched_type},
+                # Direct public definitions in crate root (lib.rs / main.rs) when that root file is the analyzed target
+                if rf in crate_root_files and rf in target_file_set:
+                    for section in ("structs", "traits", "enums", "types"):
+                        for s_name in sorted(tree.get(section, {}).keys()):
+                            s_info = tree[section][s_name]
+                            if not s_info.get("is_pub"):
+                                continue
+                            if s_name in target_types or s_name.lower() in target_stems or s_name in candidate_targets:
+                                edge_key = (rf_rel, rf_rel, s_name)
+                                if edge_key in best_exposures:
+                                    continue
+                                best_exposures[edge_key] = (
+                                    rf_rel,
+                                    rf_rel,
+                                    s_name,
+                                    s_name,
+                                    s_info.get("line", 1),
+                                    "direct_def",
+                                    bool(s_info.get("is_doc_hidden", False)),
+                                    rf,
                                 )
-                            )
-                            rel_target_str = target_files[0].relative_to(root).as_posix() if target_files else ""
-                            edges.append(
-                                UnifiedImpactEdge.create_package_exposure(
-                                    source=pkg_id,
-                                    target=f"symbol:{matched_type}@{rel_target_str}",
-                                    exposed_symbol=matched_type,
-                                    confidence=1.0,
-                                    evidence=f"{rf_rel} re-exports {matched_type} in public API",
-                                    line_number=u["line"],
-                                )
-                            )
-
-                # Check public struct definitions directly in crate root (e.g. pub struct Error in lib.rs)
-                for s_name, s_info in tree.get("structs", {}).items():
-                    if s_info.get("is_pub") and (s_name in target_types or s_name.lower() in target_stems):
-                        pkg_id = f"file:{rf_rel}"
-                        if pkg_id not in seen_pkg_ids:
-                            seen_pkg_ids.add(pkg_id)
-                            entities.append(
-                                ImpactedEntity(
-                                    id=pkg_id,
-                                    entity_type="package_export",
-                                    name=rf.parent.name,
-                                    path=rf_rel,
-                                    confidence=1.0,
-                                    tier=ConfidenceTier.CONFIRMED_DIRECT.value,
-                                    severity=ImpactSeverity.MEDIUM.value,
-                                    reason=f"Public API {rf_rel} defines and exposes {s_name}",
-                                    evidence=f"{rf_rel} defines public struct {s_name}",
-                                    classification="package_exposure",
-                                    direct_or_transitive="direct",
-                                    hop_distance=1,
-                                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                                    metadata={"exposed_symbol": s_name},
-                                )
-                            )
-                            rel_target_str = target_files[0].relative_to(root).as_posix() if target_files else ""
-                            edges.append(
-                                UnifiedImpactEdge.create_package_exposure(
-                                    source=pkg_id,
-                                    target=f"symbol:{s_name}@{rel_target_str}",
-                                    exposed_symbol=s_name,
-                                    confidence=1.0,
-                                    evidence=f"Public API {rf_rel} directly defines and exposes {s_name}",
-                                    line_number=s_info.get("line", 1),
-                                )
-                            )
             except Exception as e:
                 logger.debug(f"Failed parsing Rust package exposure in {rf}: {e}")
+
+        resolved_exposures = sorted(best_exposures.values(), key=lambda item: (item[0], item[1], item[2]))
+
+        by_file: dict[str, dict[str, Any]] = {}
+        for rf_rel, tf_rel, canon_sym, exposed_name, line_no, kind, is_doc_hidden, rf_path in resolved_exposures:
+            pkg_id = f"file:{rf_rel}"
+            attrs: dict[str, Any] = {}
+            if is_doc_hidden:
+                attrs["is_doc_hidden"] = True
+            if exposed_name != canon_sym:
+                attrs["exposed_as"] = exposed_name
+
+            ev_text = (
+                f"{rf_rel} re-exports {canon_sym} in public API"
+                if kind == "pub use"
+                else f"Public API {rf_rel} directly defines and exposes {canon_sym}"
+            )
+            edges.append(
+                UnifiedImpactEdge.create_package_exposure(
+                    source=pkg_id,
+                    target=f"symbol:{canon_sym}@{tf_rel}",
+                    exposed_symbol=canon_sym,
+                    confidence=1.0,
+                    evidence=ev_text,
+                    line_number=line_no,
+                    attributes=attrs or None,
+                )
+            )
+            rec = by_file.setdefault(
+                rf_rel,
+                {
+                    "rf_path": rf_path,
+                    "symbols": [],
+                    "has_doc_hidden": False,
+                    "all_doc_hidden": True,
+                    "kinds": set(),
+                },
+            )
+            rec["symbols"].append(canon_sym)
+            rec["has_doc_hidden"] = rec["has_doc_hidden"] or is_doc_hidden
+            rec["all_doc_hidden"] = rec["all_doc_hidden"] and is_doc_hidden
+            rec["kinds"].add(kind)
+
+        for rf_rel in sorted(by_file.keys()):
+            rec = by_file[rf_rel]
+            syms = rec["symbols"]
+            syms_label = ", ".join(syms)
+            rf_path = rec["rf_path"]
+            meta: dict[str, Any] = {
+                "exposed_symbol": syms[0],
+                "exposed_symbols": syms,
+            }
+            if rec["has_doc_hidden"]:
+                meta["is_doc_hidden"] = rec["all_doc_hidden"]
+            entities.append(
+                ImpactedEntity(
+                    id=f"file:{rf_rel}",
+                    entity_type="package_export",
+                    name=rf_path.parent.name,
+                    path=rf_rel,
+                    confidence=1.0,
+                    tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                    severity=ImpactSeverity.MEDIUM.value,
+                    reason=f"Public API {rf_rel} exposes {syms_label}",
+                    evidence=f"{rf_rel} exposes {syms_label}",
+                    classification="package_exposure",
+                    direct_or_transitive="direct",
+                    hop_distance=1,
+                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                    metadata=meta,
+                )
+            )
 
         return entities, edges
 
@@ -1201,7 +1694,7 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                         result.edges.append(
                             UnifiedImpactEdge(
                                 source=m_id,
-                                target=f"symbol:{list(target_set)[0]}@{target_rel_file}",
+                                target=f"symbol:{sorted(target_set)[0]}@{target_rel_file}",
                                 relationship=EdgeRelationship.CONNECTS_TO.value,
                                 confidence=0.45,
                                 tier=ConfidenceTier.INFERRED_CONTRACT.value,
@@ -1806,13 +2299,13 @@ class RustSemanticAdapter(LanguageSemanticAdapter):
                                             direct_or_transitive="transitive",
                                             hop_distance=2,
                                             resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                                            metadata={"target_symbol": list(target_set)[0], "line": method_tok.line},
+                                            metadata={"target_symbol": sorted(target_set)[0], "line": method_tok.line},
                                         )
                                     )
                                     result.edges.append(
                                         UnifiedImpactEdge.create_test_coverage(
                                             source=caller_id,
-                                            target=f"symbol:{list(target_set)[0]}@{target_rel_file}",
+                                            target=f"symbol:{sorted(target_set)[0]}@{target_rel_file}",
                                             test_intent=TestIntent.DIRECT_EXECUTION.value,
                                             confidence=1.0,
                                             evidence=f"Integration test exercises target through direct caller '{method_name}'",
