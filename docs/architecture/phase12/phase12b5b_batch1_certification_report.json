@@ -1,0 +1,727 @@
+{
+  "batch": "Batch 1 (Rust, Go, JavaScript)",
+  "environment": {
+    "cpu_count": 4,
+    "cpu_model": "Intel(R) Core(TM) i5-4590S CPU @ 3.00GHz",
+    "platform": "Linux-7.0.0-42-generic-x86_64-with-glibc2.39",
+    "python_version": "3.12.3"
+  },
+  "phase": "12B.5b",
+  "production_indexed_reads_enabled": false,
+  "results": [
+    {
+      "commit": "8ea1819c4c7829d0eb09e54a52806f382b8d445b",
+      "fixture": "external_eval/anyhow_repo",
+      "language": "rust",
+      "matched_speedup": {
+        "cold_build_speedup_x": 64.68,
+        "inc_rebuild_speedup_x": 57.91
+      },
+      "phase12b4a_matched": {
+        "adapter_execution_ms": {
+          "max": 10722.596,
+          "median": 10586.198,
+          "min": 10449.799,
+          "n": 2,
+          "samples": [
+            10722.596,
+            10449.799
+          ]
+        },
+        "db_footprint_bytes": 614400,
+        "inc_rebuild_ms": {
+          "max": 11397.441,
+          "median": 10368.544,
+          "min": 9339.648,
+          "n": 2,
+          "samples": [
+            11397.441,
+            9339.648
+          ]
+        },
+        "inc_scans": 65,
+        "peak_rss_mb": {
+          "max": 37.66,
+          "median": 37.525,
+          "min": 37.39,
+          "n": 2,
+          "samples": [
+            37.66,
+            37.39
+          ]
+        },
+        "production_scans": 81,
+        "publish_ms": {
+          "max": 17.667,
+          "median": 17.615,
+          "min": 17.563,
+          "n": 2,
+          "samples": [
+            17.563,
+            17.667
+          ]
+        },
+        "scoped_target_files": 2,
+        "total_build_ms": {
+          "max": 11533.949,
+          "median": 11374.72,
+          "min": 11215.492,
+          "n": 2,
+          "samples": [
+            11533.949,
+            11215.492
+          ]
+        }
+      },
+      "phase12b5b_whole_graph": {
+        "db_footprint_bytes": 1335296,
+        "files_parsed": 36,
+        "fingerprint_ms": {
+          "max": 15.496,
+          "median": 15.257,
+          "min": 14.887,
+          "n": 3,
+          "samples": [
+            15.257,
+            14.887,
+            15.496
+          ]
+        },
+        "inc_dirty_files": 22,
+        "inc_parse_ms": {
+          "max": 106.621,
+          "median": 106.341,
+          "min": 101.108,
+          "n": 3,
+          "samples": [
+            106.621,
+            101.108,
+            106.341
+          ]
+        },
+        "inc_persist_ms": {
+          "max": 56.041,
+          "median": 51.074,
+          "min": 46.358,
+          "n": 3,
+          "samples": [
+            56.041,
+            51.074,
+            46.358
+          ]
+        },
+        "inc_rebuild_ms": {
+          "max": 188.519,
+          "median": 179.045,
+          "min": 177.461,
+          "n": 3,
+          "samples": [
+            188.519,
+            179.045,
+            177.461
+          ]
+        },
+        "inc_reused_files": 14,
+        "parse_ms": {
+          "max": 118.823,
+          "median": 117.685,
+          "min": 116.039,
+          "n": 3,
+          "samples": [
+            117.685,
+            116.039,
+            118.823
+          ]
+        },
+        "parser_passes": 1,
+        "peak_rss_mb": {
+          "max": 37.54,
+          "median": 37.53,
+          "min": 37.36,
+          "n": 3,
+          "samples": [
+            37.54,
+            37.36,
+            37.53
+          ]
+        },
+        "persist_ms": {
+          "max": 59.2,
+          "median": 43.776,
+          "min": 42.53,
+          "n": 3,
+          "samples": [
+            42.53,
+            43.776,
+            59.2
+          ]
+        },
+        "queries": {
+          "src/chain.rs::new": {
+            "break_even_queries": 2,
+            "cold_ms": {
+              "max": 109.854,
+              "median": 109.741,
+              "min": 106.791,
+              "n": 3,
+              "samples": [
+                109.741,
+                109.854,
+                106.791
+              ]
+            },
+            "wg_query_ms": {
+              "max": 21.358,
+              "median": 20.718,
+              "min": 20.197,
+              "n": 3,
+              "samples": [
+                20.197,
+                21.358,
+                20.718
+              ]
+            }
+          },
+          "src/context.rs::context": {
+            "break_even_queries": 3,
+            "cold_ms": {
+              "max": 115.268,
+              "median": 112.862,
+              "min": 110.023,
+              "n": 3,
+              "samples": [
+                115.268,
+                112.862,
+                110.023
+              ]
+            },
+            "wg_query_ms": {
+              "max": 34.038,
+              "median": 33.732,
+              "min": 33.122,
+              "n": 3,
+              "samples": [
+                33.732,
+                34.038,
+                33.122
+              ]
+            }
+          },
+          "src/error.rs::msg": {
+            "break_even_queries": 2,
+            "cold_ms": {
+              "max": 137.692,
+              "median": 132.989,
+              "min": 127.827,
+              "n": 3,
+              "samples": [
+                137.692,
+                132.989,
+                127.827
+              ]
+            },
+            "wg_query_ms": {
+              "max": 21.759,
+              "median": 21.286,
+              "min": 20.848,
+              "n": 3,
+              "samples": [
+                21.286,
+                21.759,
+                20.848
+              ]
+            }
+          }
+        },
+        "target_specific_production_scans": 0,
+        "total_build_ms": {
+          "max": 193.923,
+          "median": 175.872,
+          "min": 175.118,
+          "n": 3,
+          "samples": [
+            175.872,
+            175.118,
+            193.923
+          ]
+        }
+      },
+      "repository": "dtolnay/anyhow",
+      "scope_asymmetry_note": "Phase 12B.4a baseline scanned only 2 scoped target file(s) (['src/error.rs', 'src/context.rs']) with 81 target-specific production scans; Phase 12B.5b whole-graph indexed all 36 workspace source files in 1 parser pass (0 target-specific scans) and supports arbitrary unqueried targets.",
+      "source_files_count": 36
+    },
+    {
+      "commit": "a0a6ae020bb3899ff0276067863e50523f897370",
+      "fixture": "external_eval/cobra_repo",
+      "language": "go",
+      "matched_speedup": {
+        "cold_build_speedup_x": 164.17,
+        "inc_rebuild_speedup_x": 16.57
+      },
+      "phase12b4a_matched": {
+        "adapter_execution_ms": {
+          "max": 46053.505,
+          "median": 46053.505,
+          "min": 46053.505,
+          "n": 1,
+          "samples": [
+            46053.505
+          ]
+        },
+        "db_footprint_bytes": 1667072,
+        "inc_rebuild_ms": {
+          "max": 4608.889,
+          "median": 4608.889,
+          "min": 4608.889,
+          "n": 1,
+          "samples": [
+            4608.889
+          ]
+        },
+        "inc_scans": 14,
+        "peak_rss_mb": {
+          "max": 46.04,
+          "median": 46.04,
+          "min": 46.04,
+          "n": 1,
+          "samples": [
+            46.04
+          ]
+        },
+        "production_scans": 139,
+        "publish_ms": {
+          "max": 21.698,
+          "median": 21.698,
+          "min": 21.698,
+          "n": 1,
+          "samples": [
+            21.698
+          ]
+        },
+        "scoped_target_files": 2,
+        "total_build_ms": {
+          "max": 48183.496,
+          "median": 48183.496,
+          "min": 48183.496,
+          "n": 1,
+          "samples": [
+            48183.496
+          ]
+        }
+      },
+      "phase12b5b_whole_graph": {
+        "db_footprint_bytes": 2502656,
+        "files_parsed": 36,
+        "fingerprint_ms": {
+          "max": 15.749,
+          "median": 14.759,
+          "min": 14.314,
+          "n": 3,
+          "samples": [
+            14.759,
+            14.314,
+            15.749
+          ]
+        },
+        "inc_dirty_files": 25,
+        "inc_parse_ms": {
+          "max": 154.797,
+          "median": 152.105,
+          "min": 147.996,
+          "n": 3,
+          "samples": [
+            147.996,
+            154.797,
+            152.105
+          ]
+        },
+        "inc_persist_ms": {
+          "max": 89.679,
+          "median": 86.088,
+          "min": 84.702,
+          "n": 3,
+          "samples": [
+            86.088,
+            84.702,
+            89.679
+          ]
+        },
+        "inc_rebuild_ms": {
+          "max": 279.381,
+          "median": 278.112,
+          "min": 272.896,
+          "n": 3,
+          "samples": [
+            272.896,
+            278.112,
+            279.381
+          ]
+        },
+        "inc_reused_files": 11,
+        "parse_ms": {
+          "max": 194.445,
+          "median": 191.808,
+          "min": 188.227,
+          "n": 3,
+          "samples": [
+            191.808,
+            188.227,
+            194.445
+          ]
+        },
+        "parser_passes": 1,
+        "peak_rss_mb": {
+          "max": 41.06,
+          "median": 41.05,
+          "min": 41.04,
+          "n": 3,
+          "samples": [
+            41.04,
+            41.05,
+            41.06
+          ]
+        },
+        "persist_ms": {
+          "max": 96.681,
+          "median": 86.431,
+          "min": 80.239,
+          "n": 3,
+          "samples": [
+            86.431,
+            96.681,
+            80.239
+          ]
+        },
+        "queries": {
+          "args.go::ExactArgs": {
+            "break_even_queries": 2,
+            "cold_ms": {
+              "max": 298.051,
+              "median": 297.304,
+              "min": 286.393,
+              "n": 3,
+              "samples": [
+                297.304,
+                298.051,
+                286.393
+              ]
+            },
+            "wg_query_ms": {
+              "max": 48.688,
+              "median": 44.782,
+              "min": 43.864,
+              "n": 3,
+              "samples": [
+                48.688,
+                43.864,
+                44.782
+              ]
+            }
+          },
+          "command.go::Execute": {
+            "break_even_queries": 2,
+            "cold_ms": {
+              "max": 319.701,
+              "median": 315.252,
+              "min": 314.865,
+              "n": 3,
+              "samples": [
+                315.252,
+                314.865,
+                319.701
+              ]
+            },
+            "wg_query_ms": {
+              "max": 31.635,
+              "median": 31.249,
+              "min": 29.413,
+              "n": 3,
+              "samples": [
+                31.635,
+                29.413,
+                31.249
+              ]
+            }
+          },
+          "command.go::ExecuteC": {
+            "break_even_queries": 1,
+            "cold_ms": {
+              "max": 351.235,
+              "median": 350.591,
+              "min": 338.623,
+              "n": 3,
+              "samples": [
+                351.235,
+                338.623,
+                350.591
+              ]
+            },
+            "wg_query_ms": {
+              "max": 31.746,
+              "median": 31.34,
+              "min": 28.658,
+              "n": 3,
+              "samples": [
+                31.34,
+                28.658,
+                31.746
+              ]
+            }
+          }
+        },
+        "target_specific_production_scans": 0,
+        "total_build_ms": {
+          "max": 299.656,
+          "median": 293.498,
+          "min": 290.865,
+          "n": 3,
+          "samples": [
+            293.498,
+            299.656,
+            290.865
+          ]
+        }
+      },
+      "repository": "spf13/cobra",
+      "scope_asymmetry_note": "Phase 12B.4a baseline scanned only 2 scoped target file(s) (['command.go', 'args.go']) with 139 target-specific production scans; Phase 12B.5b whole-graph indexed all 36 workspace source files in 1 parser pass (0 target-specific scans) and supports arbitrary unqueried targets.",
+      "source_files_count": 36
+    },
+    {
+      "commit": "04bc62787be974874bc1467b23606c36bc9779ba",
+      "fixture": "external_eval/express_repo",
+      "language": "javascript",
+      "matched_speedup": {
+        "cold_build_speedup_x": 19.67,
+        "inc_rebuild_speedup_x": 13.72
+      },
+      "phase12b4a_matched": {
+        "adapter_execution_ms": {
+          "max": 12456.867,
+          "median": 12456.867,
+          "min": 12456.867,
+          "n": 1,
+          "samples": [
+            12456.867
+          ]
+        },
+        "db_footprint_bytes": 774144,
+        "inc_rebuild_ms": {
+          "max": 8647.167,
+          "median": 8647.167,
+          "min": 8647.167,
+          "n": 1,
+          "samples": [
+            8647.167
+          ]
+        },
+        "inc_scans": 22,
+        "peak_rss_mb": {
+          "max": 42.6,
+          "median": 42.6,
+          "min": 42.6,
+          "n": 1,
+          "samples": [
+            42.6
+          ]
+        },
+        "production_scans": 39,
+        "publish_ms": {
+          "max": 36.851,
+          "median": 36.851,
+          "min": 36.851,
+          "n": 1,
+          "samples": [
+            36.851
+          ]
+        },
+        "scoped_target_files": 2,
+        "total_build_ms": {
+          "max": 13448.408,
+          "median": 13448.408,
+          "min": 13448.408,
+          "n": 1,
+          "samples": [
+            13448.408
+          ]
+        }
+      },
+      "phase12b5b_whole_graph": {
+        "db_footprint_bytes": 7254016,
+        "files_parsed": 152,
+        "fingerprint_ms": {
+          "max": 39.365,
+          "median": 39.121,
+          "min": 39.092,
+          "n": 3,
+          "samples": [
+            39.121,
+            39.365,
+            39.092
+          ]
+        },
+        "inc_dirty_files": 120,
+        "inc_parse_ms": {
+          "max": 356.686,
+          "median": 356.222,
+          "min": 352.779,
+          "n": 3,
+          "samples": [
+            356.686,
+            352.779,
+            356.222
+          ]
+        },
+        "inc_persist_ms": {
+          "max": 207.851,
+          "median": 207.286,
+          "min": 205.457,
+          "n": 3,
+          "samples": [
+            205.457,
+            207.851,
+            207.286
+          ]
+        },
+        "inc_rebuild_ms": {
+          "max": 632.077,
+          "median": 630.42,
+          "min": 625.653,
+          "n": 3,
+          "samples": [
+            632.077,
+            625.653,
+            630.42
+          ]
+        },
+        "inc_reused_files": 32,
+        "parse_ms": {
+          "max": 441.867,
+          "median": 430.3,
+          "min": 421.014,
+          "n": 3,
+          "samples": [
+            430.3,
+            441.867,
+            421.014
+          ]
+        },
+        "parser_passes": 1,
+        "peak_rss_mb": {
+          "max": 50.57,
+          "median": 50.5,
+          "min": 50.33,
+          "n": 3,
+          "samples": [
+            50.57,
+            50.5,
+            50.33
+          ]
+        },
+        "persist_ms": {
+          "max": 215.017,
+          "median": 213.804,
+          "min": 212.687,
+          "n": 3,
+          "samples": [
+            213.804,
+            215.017,
+            212.687
+          ]
+        },
+        "queries": {
+          "lib/application.js::lazyrouter": {
+            "break_even_queries": 3,
+            "cold_ms": {
+              "max": 384.467,
+              "median": 373.474,
+              "min": 366.398,
+              "n": 3,
+              "samples": [
+                384.467,
+                373.474,
+                366.398
+              ]
+            },
+            "wg_query_ms": {
+              "max": 123.117,
+              "median": 121.763,
+              "min": 117.68,
+              "n": 3,
+              "samples": [
+                123.117,
+                121.763,
+                117.68
+              ]
+            }
+          },
+          "lib/application.js::use": {
+            "break_even_queries": 3,
+            "cold_ms": {
+              "max": 419.452,
+              "median": 404.697,
+              "min": 403.27,
+              "n": 3,
+              "samples": [
+                419.452,
+                404.697,
+                403.27
+              ]
+            },
+            "wg_query_ms": {
+              "max": 155.924,
+              "median": 153.583,
+              "min": 149.488,
+              "n": 3,
+              "samples": [
+                153.583,
+                149.488,
+                155.924
+              ]
+            }
+          },
+          "lib/router/index.js::handle": {
+            "break_even_queries": 5,
+            "cold_ms": {
+              "max": 296.419,
+              "median": 273.897,
+              "min": 271.63,
+              "n": 3,
+              "samples": [
+                296.419,
+                273.897,
+                271.63
+              ]
+            },
+            "wg_query_ms": {
+              "max": 142.454,
+              "median": 119.023,
+              "min": 118.536,
+              "n": 3,
+              "samples": [
+                142.454,
+                119.023,
+                118.536
+              ]
+            }
+          }
+        },
+        "target_specific_production_scans": 0,
+        "total_build_ms": {
+          "max": 696.833,
+          "median": 683.642,
+          "min": 673.314,
+          "n": 3,
+          "samples": [
+            683.642,
+            696.833,
+            673.314
+          ]
+        }
+      },
+      "repository": "expressjs/express",
+      "scope_asymmetry_note": "Phase 12B.4a baseline scanned only 2 scoped target file(s) (['lib/router/index.js', 'lib/application.js']) with 39 target-specific production scans; Phase 12B.5b whole-graph indexed all 152 workspace source files in 1 parser pass (0 target-specific scans) and supports arbitrary unqueried targets.",
+      "source_files_count": 152
+    }
+  ],
+  "title": "Polyglot Whole-Graph Batch 1 Matched Reproducible Benchmark & Certification Report"
+}
