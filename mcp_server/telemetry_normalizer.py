@@ -38,6 +38,7 @@ TELEMETRY_TOOLS: Set[str] = {
 READ_ONLY_INTELLIGENCE_TOOLS: Set[str] = {
     "analyze_impact",
     "analyze_unified_impact",
+    "get_impact_evidence",
     "trace_dependencies",
     "status",
     "check_architecture",

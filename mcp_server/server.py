@@ -81,6 +81,18 @@ from mcp_server.telemetry_normalizer import (
     TelemetryNormalizationMiddleware,
     normalize_tool_arguments,
 )
+from mcp_server.response_presentation import (
+    DEFAULT_EVIDENCE_PAGE_SIZE,
+    DEFAULT_EVIDENCE_STORE,
+    EvidenceAccessError,
+    PresentationBudgetError,
+    build_compact_file_or_symbol_impact,
+    build_compact_topology_summary,
+    build_unified_impact_summary_payload,
+    estimate_bpe_proxy_tokens,
+    format_compact_json,
+    validate_presentation_options,
+)
 
 # Register scoped telemetry normalization middleware
 mcp.add_middleware(TelemetryNormalizationMiddleware())
@@ -92,6 +104,102 @@ def response_envelope(summary: str, data: Any, *, risk: str = "low", confidence:
                        scope: str = "repo", actions: list[str] | None = None,
                        meta: dict[str, Any] | None = None) -> dict[str, Any]:
     return {"summary": summary, "insight": {"risk": risk, "confidence": confidence, "scope": scope}, "data": data, "actions": actions or [], "meta": meta or {}}
+
+
+def _presentation_error_response(
+    tool_name: str,
+    code: str,
+    message: str,
+    start: float,
+    *,
+    extra: dict[str, Any] | None = None,
+) -> str:
+    payload: dict[str, Any] = {"error": message, "error_code": code, "status": "error"}
+    if extra:
+        payload.update(extra)
+    return format_compact_json(
+        response_envelope(
+            f"Error ({code}): {message}",
+            payload,
+            risk="medium",
+            confidence=1.0,
+            scope="runtime",
+            meta={"tool": tool_name, "latency_ms": elapsed_ms(start)},
+        )
+    )
+
+
+def _format_impact_tool_response(
+    *,
+    tool_name: str,
+    summary_text: str,
+    raw_data: dict[str, Any],
+    risk: str,
+    scope: str,
+    actions: list[str],
+    verbosity: str,
+    max_results: int | None,
+    max_output_tokens: int | None,
+    start: float,
+) -> str:
+    """Shared presentation dispatcher preserving exact full output by default."""
+    if verbosity == "full":
+        rendered = format_json(
+            response_envelope(
+                summary_text,
+                raw_data,
+                risk=risk,
+                confidence=0.9,
+                scope=scope,
+                actions=actions,
+                meta={"tool": tool_name, "latency_ms": elapsed_ms(start)},
+            )
+        )
+        if max_output_tokens is not None:
+            est = estimate_bpe_proxy_tokens(rendered)
+            if est > max_output_tokens:
+                return _presentation_error_response(
+                    tool_name,
+                    "BUDGET_TOO_SMALL_FOR_FULL_MODE",
+                    f"verbosity='full' requires ~{est} estimated tokens (> max_output_tokens={max_output_tokens}); request verbosity='summary'.",
+                    start,
+                    extra={"minimum_required_estimated_tokens": est, "requested_max_output_tokens": max_output_tokens},
+                )
+        return rendered
+
+    try:
+        compact_data, meta_extra = build_compact_file_or_symbol_impact(
+            raw_data=raw_data,
+            summary_text=summary_text,
+            scope=scope,
+            risk_level=risk,
+            actions=actions,
+            max_results=max_results,
+            max_output_tokens=max_output_tokens,
+        )
+    except PresentationBudgetError as err:
+        return _presentation_error_response(
+            tool_name,
+            err.code,
+            str(err),
+            start,
+            extra={
+                "minimum_required_estimated_tokens": err.minimum_required_tokens,
+                "requested_max_output_tokens": err.requested_tokens,
+                "token_estimator": "bpe_proxy_v1",
+            },
+        )
+    return format_compact_json(
+        response_envelope(
+            summary_text,
+            compact_data,
+            risk=risk,
+            confidence=0.9,
+            scope=scope,
+            actions=actions,
+            meta={"tool": tool_name, "latency_ms": elapsed_ms(start), **meta_extra},
+        )
+    )
 
 def root_dir() -> str:
     active_root_file = Path.home() / ".pi_lite" / "active_root"
@@ -279,6 +387,9 @@ async def analyze_impact(
     symbol: str | None = None,
     file: str | None = None,
     files: list[str] | None = None,
+    verbosity: str = "full",
+    max_results: int | None = None,
+    max_output_tokens: int | None = None,
     agent: str = "antigravity",
     task_id: str | None = None,
     session_id: str | None = None,
@@ -287,6 +398,13 @@ async def analyze_impact(
 ) -> str:
     """Assess blast radius, impacted graph nodes, and risk score across the repository before editing a file or symbol."""
     start = perf_counter()
+    try:
+        validate_presentation_options(
+            verbosity, max_results, max_output_tokens, allowed_modes=frozenset({"full", "summary"})
+        )
+    except ValueError as err:
+        return _presentation_error_response("analyze_impact", "INVALID_PRESENTATION_OPTION", str(err), start)
+
     root = target_root(workspace)
 
     eff_symbol = symbol or file or (files[0] if files else None)
@@ -423,15 +541,18 @@ async def analyze_impact(
                 "blast_radius": br_context_native
             }
 
-            return format_json(response_envelope(
-                f"File impact analysis for {symbol}: {len(all_impacted_nodes)} unique impacted graph objects.",
-                data,
+            return _format_impact_tool_response(
+                tool_name="analyze_impact",
+                summary_text=f"File impact analysis for {symbol}: {len(all_impacted_nodes)} unique impacted graph objects.",
+                raw_data=data,
                 risk=risk,
-                confidence=0.9,
                 scope="file",
                 actions=["Trace dependencies before editing this file."] if risk != "low" else [],
-                meta={"tool": "analyze_impact", "latency_ms": elapsed_ms(start)}
-            ))
+                verbosity=verbosity,
+                max_results=max_results,
+                max_output_tokens=max_output_tokens,
+                start=start,
+            )
         except Exception as e:
             logger.warning(f"Native analyze_file_impact failed, falling back: {e}")
 
@@ -554,15 +675,18 @@ async def analyze_impact(
             "blast_radius": br_context
         }
         
-        return format_json(response_envelope(
-            f"File impact analysis for {symbol}: {len(all_impacted_nodes)} unique impacted graph objects.",
-            data,
+        return _format_impact_tool_response(
+            tool_name="analyze_impact",
+            summary_text=f"File impact analysis for {symbol}: {len(all_impacted_nodes)} unique impacted graph objects.",
+            raw_data=data,
             risk=risk,
-            confidence=0.9,
             scope="file",
             actions=["Trace dependencies before editing this file."] if risk != "low" else [],
-            meta={"tool": "analyze_impact", "latency_ms": elapsed_ms(start)}
-        ))
+            verbosity=verbosity,
+            max_results=max_results,
+            max_output_tokens=max_output_tokens,
+            start=start,
+        )
 
     # Keep existing symbol behavior unchanged
     params = {"symbol": symbol}; params.update(filter_correlation(agent, task_id, session_id, workspace, intent))
@@ -589,15 +713,18 @@ async def analyze_impact(
         translated_res["affected_business_concepts"] = affected
         translated_res["blast_radius"] = br_context
     
-    return format_json(response_envelope(
-        f"Impact analysis for {symbol}: {impacted} impacted graph objects estimated.",
-        translated_res,
+    return _format_impact_tool_response(
+        tool_name="analyze_impact",
+        summary_text=f"Impact analysis for {symbol}: {impacted} impacted graph objects estimated.",
+        raw_data=translated_res if isinstance(translated_res, dict) else {"result": translated_res},
         risk=risk,
-        confidence=0.9,
         scope="symbol",
         actions=["Trace dependencies before editing this symbol."] if risk != "low" else [],
-        meta={"tool": "analyze_impact", "latency_ms": elapsed_ms(start)}
-    ))
+        verbosity=verbosity,
+        max_results=max_results,
+        max_output_tokens=max_output_tokens,
+        start=start,
+    )
 
 
 @mcp.tool()
@@ -620,9 +747,17 @@ async def analyze_unified_impact(
     session_id: str | None = None,
     workspace: str | None = None,
     intent: str | None = None,
+    verbosity: str = "full",
+    max_results: int | None = None,
+    max_output_tokens: int | None = None,
 ) -> str:
     """Assess multi-domain unified impact across code AST callers, HTTP routes, RPCs, topics, database tables, and documentation."""
     start = perf_counter()
+    try:
+        validate_presentation_options(verbosity, max_results, max_output_tokens)
+    except ValueError as err:
+        return _presentation_error_response("analyze_unified_impact", "INVALID_PRESENTATION_OPTION", str(err), start)
+
     root = target_root(workspace)
 
     eff_files = list(files or [])
@@ -679,15 +814,108 @@ async def analyze_unified_impact(
     if any(w.get("code") == "MANDATORY_DOC_DRIFT" for w in report.warnings):
         actions.append("Mandatory documentation out of sync: update required docs in change set.")
 
-    return format_json(response_envelope(
+    if verbosity == "full":
+        rendered = format_json(response_envelope(
+            report.summary,
+            report_dict,
+            risk=report.risk_level,
+            confidence=0.95,
+            scope="repo",
+            actions=actions,
+            meta={"tool": "analyze_unified_impact", "latency_ms": elapsed_ms(start)}
+        ))
+        if max_output_tokens is not None:
+            est = estimate_bpe_proxy_tokens(rendered)
+            if est > max_output_tokens:
+                return _presentation_error_response(
+                    "analyze_unified_impact",
+                    "BUDGET_TOO_SMALL_FOR_FULL_MODE",
+                    f"verbosity='full' requires ~{est} estimated tokens (> max_output_tokens={max_output_tokens}); request verbosity='summary'.",
+                    start,
+                    extra={"minimum_required_estimated_tokens": est, "requested_max_output_tokens": max_output_tokens},
+                )
+        return rendered
+
+    try:
+        compact_data, meta_extra = build_unified_impact_summary_payload(
+            report_dict=report_dict,
+            summary_text=report.summary,
+            workspace_root=root,
+            risk_level=report.risk_level,
+            actions=actions,
+            verbosity=verbosity,
+            max_results=max_results,
+            max_output_tokens=max_output_tokens,
+        )
+    except PresentationBudgetError as err:
+        return _presentation_error_response(
+            "analyze_unified_impact",
+            err.code,
+            str(err),
+            start,
+            extra={
+                "minimum_required_estimated_tokens": err.minimum_required_tokens,
+                "requested_max_output_tokens": err.requested_tokens,
+                "token_estimator": "bpe_proxy_v1",
+            },
+        )
+
+    return format_compact_json(response_envelope(
         report.summary,
-        report_dict,
+        compact_data,
         risk=report.risk_level,
         confidence=0.95,
         scope="repo",
         actions=actions,
-        meta={"tool": "analyze_unified_impact", "latency_ms": elapsed_ms(start)}
+        meta={"tool": "analyze_unified_impact", "latency_ms": elapsed_ms(start), **meta_extra},
     ))
+
+
+@mcp.tool()
+async def get_impact_evidence(
+    evidence_ref: str,
+    cursor: str | None = None,
+    page_size: int = DEFAULT_EVIDENCE_PAGE_SIZE,
+    relationship: str | None = None,
+    min_confidence: float | None = None,
+    workspace: str | None = None,
+) -> str:
+    """Retrieve deterministic, generation-verified paginated impact edges referenced by a compact summary response."""
+    start = perf_counter()
+    env_allowed = os.environ.get("PI_LITE_ALLOWED_ROOT")
+    allowed_roots = (env_allowed,) if env_allowed else None
+    try:
+        page_payload = DEFAULT_EVIDENCE_STORE.fetch_page(
+            evidence_ref=evidence_ref,
+            cursor=cursor,
+            page_size=page_size,
+            relationship=relationship,
+            min_confidence=min_confidence,
+            workspace=workspace,
+            allowed_workspace_roots=allowed_roots,
+        )
+    except EvidenceAccessError as err:
+        return _presentation_error_response("get_impact_evidence", err.code, str(err), start)
+
+    page_info = page_payload["page"]
+    summary_msg = (
+        f"Retrieved {page_info['returned']} of {page_info['total_eligible']} verified impact edges "
+        f"(offset={page_info['offset']}, has_more={page_info['has_more']})."
+    )
+    return format_compact_json(
+        response_envelope(
+            summary_msg,
+            page_payload,
+            risk="low",
+            confidence=1.0,
+            scope="repo",
+            meta={
+                "tool": "get_impact_evidence",
+                "latency_ms": elapsed_ms(start),
+                "verbosity": "evidence",
+            },
+        )
+    )
 
 
 @mcp.tool()
@@ -1020,9 +1248,26 @@ async def check_architecture(agent: str = "antigravity", task_id: str | None = N
     return format_json(response_envelope(f"Architecture check: {node_count} graph nodes, {edge_count} edges, {service_count} services, {len(signals)} signals.", data, risk=risk, confidence=0.85, scope="repo", actions=[s["message"] for s in signals], meta={"tool": "check_architecture", "latency_ms": elapsed_ms(start), "topology_source": "universal_topology_engine", "topology_root": target_root(workspace)}))
 
 @mcp.tool()
-async def scan_topology(mode: str = "full", agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
+async def scan_topology(
+    mode: str = "full",
+    agent: str = "antigravity",
+    task_id: str | None = None,
+    session_id: str | None = None,
+    workspace: str | None = None,
+    intent: str | None = None,
+    verbosity: str = "full",
+    max_results: int | None = None,
+    max_output_tokens: int | None = None,
+) -> str:
     """Extract microservice topology: HTTP routes, RPCs, topics, databases, and deployments."""
     start = perf_counter()
+    try:
+        validate_presentation_options(
+            verbosity, max_results, max_output_tokens, allowed_modes=frozenset({"full", "summary"})
+        )
+    except ValueError as err:
+        return _presentation_error_response("scan_topology", "INVALID_PRESENTATION_OPTION", str(err), start)
+
     root = target_root(workspace)
     
     from .topology_scanner import scan_service_topology
@@ -1036,7 +1281,49 @@ async def scan_topology(mode: str = "full", agent: str = "antigravity", task_id:
     
     translator = PathTranslator(root)
     topo = translator.translate_object_paths(topo)
-    
+
+    # ------------------ OpenAPI Ingestion & Drift Integration ------------------
+    _check_openapi_drift(root, topo=topo)
+    # --------------------------------------------------------------------------
+
+    services = len(topo.get("services", [])) if isinstance(topo, dict) else 0
+    routes = len(topo.get("http_routes", [])) if isinstance(topo, dict) else 0
+    entities = len(topo.get("entities", [])) if isinstance(topo, dict) else 0
+    relationships = len(topo.get("relationships", [])) if isinstance(topo, dict) else 0
+    topo_summary_msg = f"Scanned topology via Universal Engine: {services} services, {routes} HTTP routes, {entities} entities, and {relationships} relationships."
+    topo_actions = ["Topology scan reached its file or byte budget; narrow search path if needed."] if isinstance(topo, dict) and topo.get("truncated") else []
+
+    if verbosity == "summary" and isinstance(topo, dict):
+        try:
+            compact_topo, meta_extra = build_compact_topology_summary(
+                topo=topo,
+                summary_text=topo_summary_msg,
+                actions=topo_actions,
+                max_results=max_results,
+                max_output_tokens=max_output_tokens,
+            )
+        except PresentationBudgetError as err:
+            return _presentation_error_response(
+                "scan_topology",
+                err.code,
+                str(err),
+                start,
+                extra={
+                    "minimum_required_estimated_tokens": err.minimum_required_tokens,
+                    "requested_max_output_tokens": err.requested_tokens,
+                    "token_estimator": "bpe_proxy_v1",
+                },
+            )
+        return format_compact_json(response_envelope(
+            topo_summary_msg,
+            compact_topo,
+            risk="medium" if topo.get("truncated") else "low",
+            confidence=0.95,
+            scope="repo",
+            actions=topo_actions,
+            meta={"tool": "scan_topology", "latency_ms": elapsed_ms(start), "source": "universal_topology_engine", "mode": mode, "topology_root": root, **meta_extra},
+        ))
+
     # ------------------ Prevent Massive JSON EOF Crashes ----------------------
     if isinstance(topo, dict):
         for heavy_key in ("entities", "relationships", "http_routes", "proto_rpcs", "topics", "deployments"):
@@ -1044,25 +1331,27 @@ async def scan_topology(mode: str = "full", agent: str = "antigravity", task_id:
                 topo[f"{heavy_key}_total"] = len(topo[heavy_key])
                 topo[heavy_key] = topo[heavy_key][:50]
     # --------------------------------------------------------------------------
-    
-    # ------------------ OpenAPI Ingestion & Drift Integration ------------------
-    _check_openapi_drift(root, topo=topo)
-    # --------------------------------------------------------------------------
-    
-    services = len(topo.get("services", [])) if isinstance(topo, dict) else 0
-    routes = len(topo.get("http_routes", [])) if isinstance(topo, dict) else 0
-    entities = len(topo.get("entities", [])) if isinstance(topo, dict) else 0
-    relationships = len(topo.get("relationships", [])) if isinstance(topo, dict) else 0
 
-    return format_json(response_envelope(
-        f"Scanned topology via Universal Engine: {services} services, {routes} HTTP routes, {entities} entities, and {relationships} relationships.",
+    rendered = format_json(response_envelope(
+        topo_summary_msg,
         topo,
         risk="medium" if isinstance(topo, dict) and topo.get("truncated") else "low",
         confidence=0.95,
         scope="repo",
-        actions=["Topology scan reached its file or byte budget; narrow search path if needed."] if isinstance(topo, dict) and topo.get("truncated") else [],
+        actions=topo_actions,
         meta={"tool": "scan_topology", "latency_ms": elapsed_ms(start), "source": "universal_topology_engine", "mode": mode, "topology_root": root}
     ))
+    if max_output_tokens is not None:
+        est = estimate_bpe_proxy_tokens(rendered)
+        if est > max_output_tokens:
+            return _presentation_error_response(
+                "scan_topology",
+                "BUDGET_TOO_SMALL_FOR_FULL_MODE",
+                f"verbosity='full' requires ~{est} estimated tokens (> max_output_tokens={max_output_tokens}); request verbosity='summary'.",
+                start,
+                extra={"minimum_required_estimated_tokens": est, "requested_max_output_tokens": max_output_tokens},
+            )
+    return rendered
 
 async def get_topology_summary(agent: str = "antigravity", task_id: str | None = None, session_id: str | None = None, workspace: str | None = None, intent: str | None = None) -> str:
     """Get a lightweight signal-only summary of the topology."""
