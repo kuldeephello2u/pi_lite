@@ -1,0 +1,739 @@
+{
+  "workloads": [
+    {
+      "available": true,
+      "cold_child_memory": {
+        "fast_fp": {
+          "fp_ms": 20.982,
+          "status": "RECONSTRUCTED",
+          "total_ms": 897.033,
+          "tr_ms": 873.919,
+          "tracemalloc_peak_mb": 19.7,
+          "vmhwm_after_mb": 87.0,
+          "vmhwm_before_mb": 29.86,
+          "vmhwm_delta_mb": 57.14
+        },
+        "orig_fp": {
+          "fp_ms": 116.726,
+          "status": "RECONSTRUCTED",
+          "total_ms": 910.532,
+          "tr_ms": 791.858,
+          "tracemalloc_peak_mb": 19.71,
+          "vmhwm_after_mb": 86.84,
+          "vmhwm_before_mb": 29.85,
+          "vmhwm_delta_mb": 56.99
+        }
+      },
+      "cprofile_5x_orig_fp": {
+        "cprofile_total_self_ms": 1301.87,
+        "json_decode_calls": 110610,
+        "json_self_ms": 345.17,
+        "pathlib_calls": 306580,
+        "pathlib_self_ms": 265.77,
+        "sqlite_calls": 110,
+        "sqlite_self_ms": 113.14,
+        "top_funcs": [
+          {
+            "calls": 36870,
+            "cumtime_ms": 209.32,
+            "func": "/usr/lib/python3.12/json/decoder.py:343(raw_decode)",
+            "tottime_ms": 209.32
+          },
+          {
+            "calls": 5,
+            "cumtime_ms": 789.22,
+            "func": "mcp_server/semantic_index/whole_graph.py:6702(_query_typescript)",
+            "tottime_ms": 152.5
+          },
+          {
+            "calls": 36870,
+            "cumtime_ms": 358.22,
+            "func": "/usr/lib/python3.12/json/decoder.py:332(decode)",
+            "tottime_ms": 108.45
+          },
+          {
+            "calls": 5,
+            "cumtime_ms": 1302.65,
+            "func": "mcp_server/semantic_index/whole_graph.py:4939(query)",
+            "tottime_ms": 74.37
+          },
+          {
+            "calls": 209385,
+            "cumtime_ms": 70.14,
+            "func": "~:0(<method 'get' of 'dict' objects>)",
+            "tottime_ms": 70.14
+          },
+          {
+            "calls": 60,
+            "cumtime_ms": 63.67,
+            "func": "~:0(<method 'execute' of 'sqlite3.Connection' objects>)",
+            "tottime_ms": 63.67
+          },
+          {
+            "calls": 15,
+            "cumtime_ms": 47.52,
+            "func": "~:0(<method 'fetchall' of 'sqlite3.Cursor' objects>)",
+            "tottime_ms": 47.52
+          },
+          {
+            "calls": 25195,
+            "cumtime_ms": 52.0,
+            "func": "/usr/lib/python3.12/pathlib.py:357(__init__)",
+            "tottime_ms": 33.45
+          }
+        ]
+      },
+      "db_bytes": 9617408,
+      "fanout": {
+        "direct_callers": 3,
+        "edges": 149,
+        "entities": 147,
+        "heuristic_candidates": 3,
+        "status": "RECONSTRUCTED",
+        "tests_affected": 141
+      },
+      "full_build": {
+        "parse_ms": 572.854,
+        "persist_ms": 305.341,
+        "total_ms": 920.139
+      },
+      "incremental": {
+        "dirty_files": 1,
+        "noop_ms": 56.805,
+        "one_file_dirty_ms": 297.699,
+        "reused_files": 156
+      },
+      "language": "typescript",
+      "query_modes": {
+        "legacy_fast_fp": {
+          "first_ms": 138.35,
+          "fp_ms_p50": 7.26,
+          "total_ms": {
+            "max": 168.82,
+            "min": 88.73,
+            "p50": 131.09,
+            "p95": 164.99,
+            "p99": 168.05,
+            "runs": 15,
+            "stdev": 26.11
+          },
+          "tr_ms_p50": 122.54
+        },
+        "legacy_orig_fp": {
+          "first_ms": 178.71,
+          "fp_ms_p50": 34.03,
+          "total_ms": {
+            "max": 184.03,
+            "min": 110.23,
+            "p50": 152.09,
+            "p95": 171.98,
+            "p99": 181.62,
+            "runs": 15,
+            "stdev": 19.0
+          },
+          "tr_ms_p50": 115.75
+        }
+      },
+      "repo_name": "external_eval/zod_repo",
+      "source_files_count": 157,
+      "source_total_bytes": 873363,
+      "table_sizes": {
+        "callsites_rows": 7215,
+        "dependencies_rows": 236,
+        "metadata_json_max_bytes": 250184,
+        "metadata_json_total_bytes": 791257,
+        "metadata_rows": 157,
+        "symbols_rows": 250
+      },
+      "target": "src/types.ts::safeParse"
+    },
+    {
+      "available": true,
+      "cold_child_memory": {
+        "fast_fp": {
+          "fp_ms": 18.582,
+          "status": "RECONSTRUCTED",
+          "total_ms": 537.174,
+          "tr_ms": 517.118,
+          "tracemalloc_peak_mb": 18.93,
+          "vmhwm_after_mb": 84.92,
+          "vmhwm_before_mb": 29.9,
+          "vmhwm_delta_mb": 55.02
+        },
+        "orig_fp": {
+          "fp_ms": 119.661,
+          "status": "RECONSTRUCTED",
+          "total_ms": 562.403,
+          "tr_ms": 440.882,
+          "tracemalloc_peak_mb": 18.95,
+          "vmhwm_after_mb": 84.87,
+          "vmhwm_before_mb": 29.86,
+          "vmhwm_delta_mb": 55.01
+        }
+      },
+      "cprofile_5x_orig_fp": {
+        "cprofile_total_self_ms": 1279.73,
+        "json_decode_calls": 106215,
+        "json_self_ms": 320.34,
+        "pathlib_calls": 315865,
+        "pathlib_self_ms": 300.6,
+        "sqlite_calls": 110,
+        "sqlite_self_ms": 67.5,
+        "top_funcs": [
+          {
+            "calls": 35405,
+            "cumtime_ms": 220.35,
+            "func": "/usr/lib/python3.12/json/decoder.py:343(raw_decode)",
+            "tottime_ms": 220.35
+          },
+          {
+            "calls": 5,
+            "cumtime_ms": 771.47,
+            "func": "mcp_server/semantic_index/whole_graph.py:9629(_query_javascript)",
+            "tottime_ms": 192.17
+          },
+          {
+            "calls": 347405,
+            "cumtime_ms": 80.82,
+            "func": "~:0(<method 'get' of 'dict' objects>)",
+            "tottime_ms": 80.82
+          },
+          {
+            "calls": 35405,
+            "cumtime_ms": 332.97,
+            "func": "/usr/lib/python3.12/json/decoder.py:332(decode)",
+            "tottime_ms": 72.51
+          },
+          {
+            "calls": 15,
+            "cumtime_ms": 61.45,
+            "func": "~:0(<method 'fetchall' of 'sqlite3.Cursor' objects>)",
+            "tottime_ms": 61.45
+          },
+          {
+            "calls": 5,
+            "cumtime_ms": 1279.86,
+            "func": "mcp_server/semantic_index/whole_graph.py:4939(query)",
+            "tottime_ms": 45.34
+          },
+          {
+            "calls": 26110,
+            "cumtime_ms": 55.48,
+            "func": "/usr/lib/python3.12/pathlib.py:357(__init__)",
+            "tottime_ms": 36.5
+          },
+          {
+            "calls": 77570,
+            "cumtime_ms": 27.51,
+            "func": "~:0(<method 'match' of 're.Pattern' objects>)",
+            "tottime_ms": 27.51
+          }
+        ]
+      },
+      "db_bytes": 8036352,
+      "fanout": {
+        "direct_callers": 4,
+        "edges": 5,
+        "entities": 5,
+        "heuristic_candidates": 7,
+        "status": "RECONSTRUCTED",
+        "tests_affected": 0
+      },
+      "full_build": {
+        "parse_ms": 794.184,
+        "persist_ms": 262.543,
+        "total_ms": 1099.203
+      },
+      "incremental": {
+        "dirty_files": 120,
+        "noop_ms": 41.913,
+        "one_file_dirty_ms": 982.949,
+        "reused_files": 32
+      },
+      "language": "javascript",
+      "query_modes": {
+        "legacy_fast_fp": {
+          "first_ms": 94.16,
+          "fp_ms_p50": 6.16,
+          "total_ms": {
+            "max": 151.92,
+            "min": 76.66,
+            "p50": 86.65,
+            "p95": 139.61,
+            "p99": 149.46,
+            "runs": 15,
+            "stdev": 22.23
+          },
+          "tr_ms_p50": 79.67
+        },
+        "legacy_orig_fp": {
+          "first_ms": 148.02,
+          "fp_ms_p50": 39.4,
+          "total_ms": {
+            "max": 388.92,
+            "min": 112.93,
+            "p50": 153.58,
+            "p95": 300.63,
+            "p99": 371.26,
+            "runs": 15,
+            "stdev": 73.11
+          },
+          "tr_ms_p50": 112.08
+        }
+      },
+      "repo_name": "external_eval/express_repo",
+      "source_files_count": 152,
+      "source_total_bytes": 586877,
+      "table_sizes": {
+        "callsites_rows": 6927,
+        "dependencies_rows": 155,
+        "metadata_json_max_bytes": 90491,
+        "metadata_json_total_bytes": 704128,
+        "metadata_rows": 152,
+        "symbols_rows": 279
+      },
+      "target": "lib/application.js::lazyrouter"
+    },
+    {
+      "available": true,
+      "cold_child_memory": {
+        "fast_fp": {
+          "fp_ms": 5.608,
+          "status": "RECONSTRUCTED",
+          "total_ms": 166.079,
+          "tr_ms": 159.087,
+          "tracemalloc_peak_mb": 2.27,
+          "vmhwm_after_mb": 35.45,
+          "vmhwm_before_mb": 29.9,
+          "vmhwm_delta_mb": 5.55
+        },
+        "orig_fp": {
+          "fp_ms": 23.787,
+          "status": "RECONSTRUCTED",
+          "total_ms": 175.128,
+          "tr_ms": 149.562,
+          "tracemalloc_peak_mb": 2.28,
+          "vmhwm_after_mb": 35.5,
+          "vmhwm_before_mb": 29.86,
+          "vmhwm_delta_mb": 5.64
+        }
+      },
+      "cprofile_5x_orig_fp": {
+        "cprofile_total_self_ms": 216.16,
+        "json_decode_calls": 15420,
+        "json_self_ms": 41.8,
+        "pathlib_calls": 64340,
+        "pathlib_self_ms": 53.36,
+        "sqlite_calls": 110,
+        "sqlite_self_ms": 18.98,
+        "top_funcs": [
+          {
+            "calls": 5,
+            "cumtime_ms": 115.46,
+            "func": "mcp_server/semantic_index/whole_graph.py:8005(_query_rust)",
+            "tottime_ms": 33.06
+          },
+          {
+            "calls": 5140,
+            "cumtime_ms": 41.96,
+            "func": "/usr/lib/python3.12/json/decoder.py:332(decode)",
+            "tottime_ms": 18.25
+          },
+          {
+            "calls": 5140,
+            "cumtime_ms": 17.88,
+            "func": "/usr/lib/python3.12/json/decoder.py:343(raw_decode)",
+            "tottime_ms": 17.88
+          },
+          {
+            "calls": 15,
+            "cumtime_ms": 14.36,
+            "func": "~:0(<method 'fetchall' of 'sqlite3.Cursor' objects>)",
+            "tottime_ms": 14.36
+          },
+          {
+            "calls": 31265,
+            "cumtime_ms": 7.72,
+            "func": "~:0(<method 'get' of 'dict' objects>)",
+            "tottime_ms": 7.72
+          },
+          {
+            "calls": 5,
+            "cumtime_ms": 216.25,
+            "func": "mcp_server/semantic_index/whole_graph.py:4939(query)",
+            "tottime_ms": 6.92
+          },
+          {
+            "calls": 5260,
+            "cumtime_ms": 10.06,
+            "func": "/usr/lib/python3.12/pathlib.py:357(__init__)",
+            "tottime_ms": 6.52
+          },
+          {
+            "calls": 5140,
+            "cumtime_ms": 49.3,
+            "func": "/usr/lib/python3.12/json/__init__.py:299(loads)",
+            "tottime_ms": 5.54
+          }
+        ]
+      },
+      "db_bytes": 1351680,
+      "fanout": {
+        "direct_callers": 3,
+        "edges": 10,
+        "entities": 6,
+        "heuristic_candidates": 5,
+        "status": "RECONSTRUCTED",
+        "tests_affected": 1
+      },
+      "full_build": {
+        "parse_ms": 168.506,
+        "persist_ms": 52.143,
+        "total_ms": 238.095
+      },
+      "incremental": {
+        "dirty_files": 20,
+        "noop_ms": 14.685,
+        "one_file_dirty_ms": 209.328,
+        "reused_files": 16
+      },
+      "language": "rust",
+      "query_modes": {
+        "legacy_fast_fp": {
+          "first_ms": 12.67,
+          "fp_ms_p50": 1.8,
+          "total_ms": {
+            "max": 20.27,
+            "min": 11.31,
+            "p50": 12.02,
+            "p95": 16.52,
+            "p99": 19.52,
+            "runs": 15,
+            "stdev": 2.24
+          },
+          "tr_ms_p50": 9.63
+        },
+        "legacy_orig_fp": {
+          "first_ms": 27.92,
+          "fp_ms_p50": 6.68,
+          "total_ms": {
+            "max": 27.09,
+            "min": 16.34,
+            "p50": 20.46,
+            "p95": 26.72,
+            "p99": 27.02,
+            "runs": 15,
+            "stdev": 4.17
+          },
+          "tr_ms_p50": 11.65
+        }
+      },
+      "repo_name": "external_eval/anyhow_repo",
+      "source_files_count": 36,
+      "source_total_bytes": 197775,
+      "table_sizes": {
+        "callsites_rows": 990,
+        "dependencies_rows": 244,
+        "metadata_json_max_bytes": 16762,
+        "metadata_json_total_bytes": 120726,
+        "metadata_rows": 36,
+        "symbols_rows": 319
+      },
+      "target": "src/error.rs::msg"
+    },
+    {
+      "available": true,
+      "cold_child_memory": {
+        "fast_fp": {
+          "fp_ms": 7.249,
+          "status": "RECONSTRUCTED",
+          "total_ms": 174.996,
+          "tr_ms": 166.289,
+          "tracemalloc_peak_mb": 5.61,
+          "vmhwm_after_mb": 45.44,
+          "vmhwm_before_mb": 29.85,
+          "vmhwm_delta_mb": 15.59
+        },
+        "orig_fp": {
+          "fp_ms": 24.91,
+          "status": "RECONSTRUCTED",
+          "total_ms": 188.757,
+          "tr_ms": 162.284,
+          "tracemalloc_peak_mb": 5.61,
+          "vmhwm_after_mb": 45.56,
+          "vmhwm_before_mb": 29.9,
+          "vmhwm_delta_mb": 15.66
+        }
+      },
+      "cprofile_5x_orig_fp": {
+        "cprofile_total_self_ms": 444.8,
+        "json_decode_calls": 60420,
+        "json_self_ms": 122.8,
+        "pathlib_calls": 59905,
+        "pathlib_self_ms": 53.53,
+        "sqlite_calls": 110,
+        "sqlite_self_ms": 51.9,
+        "top_funcs": [
+          {
+            "calls": 5,
+            "cumtime_ms": 325.13,
+            "func": "mcp_server/semantic_index/whole_graph.py:8880(_query_go)",
+            "tottime_ms": 92.63
+          },
+          {
+            "calls": 20140,
+            "cumtime_ms": 129.84,
+            "func": "/usr/lib/python3.12/json/decoder.py:332(decode)",
+            "tottime_ms": 66.86
+          },
+          {
+            "calls": 15,
+            "cumtime_ms": 46.67,
+            "func": "~:0(<method 'fetchall' of 'sqlite3.Cursor' objects>)",
+            "tottime_ms": 46.67
+          },
+          {
+            "calls": 20140,
+            "cumtime_ms": 40.46,
+            "func": "/usr/lib/python3.12/json/decoder.py:343(raw_decode)",
+            "tottime_ms": 40.46
+          },
+          {
+            "calls": 5,
+            "cumtime_ms": 444.98,
+            "func": "mcp_server/semantic_index/whole_graph.py:4939(query)",
+            "tottime_ms": 20.56
+          },
+          {
+            "calls": 20140,
+            "cumtime_ms": 152.24,
+            "func": "/usr/lib/python3.12/json/__init__.py:299(loads)",
+            "tottime_ms": 15.32
+          },
+          {
+            "calls": 40830,
+            "cumtime_ms": 14.67,
+            "func": "~:0(<method 'match' of 're.Pattern' objects>)",
+            "tottime_ms": 14.67
+          },
+          {
+            "calls": 52250,
+            "cumtime_ms": 8.53,
+            "func": "mcp_server/semantic_index/whole_graph.py:9084(<genexpr>)",
+            "tottime_ms": 8.53
+          }
+        ]
+      },
+      "db_bytes": 3309568,
+      "fanout": {
+        "direct_callers": 1,
+        "edges": 17,
+        "entities": 18,
+        "heuristic_candidates": 0,
+        "status": "RECONSTRUCTED",
+        "tests_affected": 16
+      },
+      "full_build": {
+        "parse_ms": 238.041,
+        "persist_ms": 143.276,
+        "total_ms": 401.604
+      },
+      "incremental": {
+        "dirty_files": 25,
+        "noop_ms": 17.051,
+        "one_file_dirty_ms": 377.687,
+        "reused_files": 11
+      },
+      "language": "go",
+      "query_modes": {
+        "legacy_fast_fp": {
+          "first_ms": 31.93,
+          "fp_ms_p50": 2.47,
+          "total_ms": {
+            "max": 47.2,
+            "min": 27.71,
+            "p50": 29.5,
+            "p95": 39.81,
+            "p99": 45.72,
+            "runs": 15,
+            "stdev": 5.2
+          },
+          "tr_ms_p50": 26.44
+        },
+        "legacy_orig_fp": {
+          "first_ms": 53.46,
+          "fp_ms_p50": 7.05,
+          "total_ms": {
+            "max": 49.27,
+            "min": 33.48,
+            "p50": 35.69,
+            "p95": 48.91,
+            "p99": 49.2,
+            "runs": 15,
+            "stdev": 5.74
+          },
+          "tr_ms_p50": 28.03
+        }
+      },
+      "repo_name": "external_eval/cobra_repo",
+      "source_files_count": 36,
+      "source_total_bytes": 467001,
+      "table_sizes": {
+        "callsites_rows": 3990,
+        "dependencies_rows": 235,
+        "metadata_json_max_bytes": 34693,
+        "metadata_json_total_bytes": 192754,
+        "metadata_rows": 36,
+        "symbols_rows": 568
+      },
+      "target": "args.go::ExactArgs"
+    },
+    {
+      "available": true,
+      "cold_child_memory": {
+        "fast_fp": {
+          "fp_ms": 15.854,
+          "status": "RECONSTRUCTED",
+          "total_ms": 1210.21,
+          "tr_ms": 1192.723,
+          "tracemalloc_peak_mb": 20.74,
+          "vmhwm_after_mb": 77.39,
+          "vmhwm_before_mb": 29.8,
+          "vmhwm_delta_mb": 47.59
+        },
+        "orig_fp": {
+          "fp_ms": 66.048,
+          "status": "RECONSTRUCTED",
+          "total_ms": 1303.868,
+          "tr_ms": 1236.39,
+          "tracemalloc_peak_mb": 20.76,
+          "vmhwm_after_mb": 77.36,
+          "vmhwm_before_mb": 29.85,
+          "vmhwm_delta_mb": 47.51
+        }
+      },
+      "cprofile_5x_orig_fp": {
+        "cprofile_total_self_ms": 1343.27,
+        "json_decode_calls": 287730,
+        "json_self_ms": 340.12,
+        "pathlib_calls": 146735,
+        "pathlib_self_ms": 135.08,
+        "sqlite_calls": 120,
+        "sqlite_self_ms": 257.22,
+        "top_funcs": [
+          {
+            "calls": 5,
+            "cumtime_ms": 1053.76,
+            "func": "mcp_server/semantic_index/whole_graph.py:7504(_query_cpp)",
+            "tottime_ms": 280.07
+          },
+          {
+            "calls": 20,
+            "cumtime_ms": 179.94,
+            "func": "~:0(<method 'fetchall' of 'sqlite3.Cursor' objects>)",
+            "tottime_ms": 179.94
+          },
+          {
+            "calls": 95910,
+            "cumtime_ms": 330.18,
+            "func": "/usr/lib/python3.12/json/decoder.py:332(decode)",
+            "tottime_ms": 137.21
+          },
+          {
+            "calls": 95910,
+            "cumtime_ms": 464.34,
+            "func": "/usr/lib/python3.12/json/__init__.py:299(loads)",
+            "tottime_ms": 102.32
+          },
+          {
+            "calls": 95910,
+            "cumtime_ms": 100.46,
+            "func": "/usr/lib/python3.12/json/decoder.py:343(raw_decode)",
+            "tottime_ms": 100.46
+          },
+          {
+            "calls": 65,
+            "cumtime_ms": 75.71,
+            "func": "~:0(<method 'execute' of 'sqlite3.Connection' objects>)",
+            "tottime_ms": 75.71
+          },
+          {
+            "calls": 200040,
+            "cumtime_ms": 57.91,
+            "func": "~:0(<method 'match' of 're.Pattern' objects>)",
+            "tottime_ms": 57.91
+          },
+          {
+            "calls": 5,
+            "cumtime_ms": 1343.48,
+            "func": "mcp_server/semantic_index/whole_graph.py:4939(query)",
+            "tottime_ms": 46.67
+          }
+        ]
+      },
+      "db_bytes": 13983744,
+      "fanout": {
+        "direct_callers": 5,
+        "edges": 10,
+        "entities": 11,
+        "heuristic_candidates": 0,
+        "status": "RECONSTRUCTED",
+        "tests_affected": 3
+      },
+      "full_build": {
+        "parse_ms": 1924.008,
+        "persist_ms": 532.644,
+        "total_ms": 2519.341
+      },
+      "incremental": {
+        "dirty_files": 64,
+        "noop_ms": 76.248,
+        "one_file_dirty_ms": 2493.904,
+        "reused_files": 3
+      },
+      "language": "cpp",
+      "query_modes": {
+        "legacy_fast_fp": {
+          "first_ms": 166.0,
+          "fp_ms_p50": 8.1,
+          "total_ms": {
+            "max": 177.62,
+            "min": 134.67,
+            "p50": 150.05,
+            "p95": 173.0,
+            "p99": 176.69,
+            "runs": 15,
+            "stdev": 13.29
+          },
+          "tr_ms_p50": 141.41
+        },
+        "legacy_orig_fp": {
+          "first_ms": 188.14,
+          "fp_ms_p50": 22.4,
+          "total_ms": {
+            "max": 193.22,
+            "min": 148.88,
+            "p50": 166.75,
+            "p95": 183.73,
+            "p99": 191.32,
+            "runs": 15,
+            "stdev": 12.6
+          },
+          "tr_ms_p50": 142.53
+        }
+      },
+      "repo_name": "external_eval/fmt_repo",
+      "source_files_count": 67,
+      "source_total_bytes": 2437958,
+      "table_sizes": {
+        "callsites_rows": 15505,
+        "dependencies_rows": 453,
+        "metadata_json_max_bytes": 93307,
+        "metadata_json_total_bytes": 508924,
+        "metadata_rows": 67,
+        "symbols_rows": 3426
+      },
+      "target": "include/fmt/core.h::vformat"
+    }
+  ]
+}

@@ -128,6 +128,7 @@ WHOLE_GRAPH_SCHEMA_VERSION = "12b4b.wg.v1"
 WHOLE_GRAPH_SCHEMA_VERSION_V2 = "12b4b.wg.v2"
 SUPPORTED_WG_SCHEMA_VERSIONS: frozenset[str] = frozenset({WHOLE_GRAPH_SCHEMA_VERSION, WHOLE_GRAPH_SCHEMA_VERSION_V2})
 R2B_PROJECTION_VERSION = "r2b2a.py.v2"
+R2B_CPP_PROJECTION_VERSION = "r2b2b1.cpp.v1"
 
 WHOLE_GRAPH_DDL = """
 PRAGMA foreign_keys = ON;
@@ -380,6 +381,86 @@ CREATE TABLE IF NOT EXISTS wg_py_file_ctx (
 ) WITHOUT ROWID;
 """
 
+WHOLE_GRAPH_V2_CPP_PROJECTION_DDL = """
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS wg_cpp_proj_generations (
+    gen_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    generation_id TEXT NOT NULL UNIQUE REFERENCES generations(generation_id) ON DELETE CASCADE,
+    projection_version TEXT NOT NULL,
+    source_snapshot_hash TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('BUILDING', 'VALIDATED', 'COMPLETE', 'RETIRED', 'INVALID')),
+    file_count INTEGER NOT NULL,
+    file_map_count INTEGER NOT NULL,
+    token_row_count INTEGER NOT NULL,
+    class_row_count INTEGER NOT NULL,
+    alias_row_count INTEGER NOT NULL,
+    ctx_row_count INTEGER NOT NULL,
+    file_map_digest TEXT NOT NULL,
+    token_digest TEXT NOT NULL,
+    class_digest TEXT NOT NULL,
+    alias_digest TEXT NOT NULL,
+    ctx_digest TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS wg_cpp_file_map (
+    gen_seq INTEGER NOT NULL REFERENCES wg_cpp_proj_generations(gen_seq) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL,
+    rel_path TEXT NOT NULL,
+    has_dynamic_filename INTEGER NOT NULL DEFAULT 0,
+    h1 INTEGER NOT NULL,
+    h2 INTEGER NOT NULL,
+    PRIMARY KEY (gen_seq, file_id),
+    UNIQUE (gen_seq, rel_path)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS wg_cpp_prefilter_tokens (
+    gen_seq INTEGER NOT NULL REFERENCES wg_cpp_proj_generations(gen_seq) ON DELETE CASCADE,
+    token TEXT NOT NULL,
+    file_id INTEGER NOT NULL,
+    h1 INTEGER NOT NULL,
+    h2 INTEGER NOT NULL,
+    PRIMARY KEY (gen_seq, token, file_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS wg_cpp_classes (
+    gen_seq INTEGER NOT NULL REFERENCES wg_cpp_proj_generations(gen_seq) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL,
+    class_key TEXT NOT NULL,
+    fqcn TEXT NOT NULL,
+    namespace TEXT NOT NULL DEFAULT '',
+    is_interface INTEGER NOT NULL DEFAULT 0,
+    extends_class TEXT,
+    implements_json TEXT NOT NULL DEFAULT '[]',
+    h1 INTEGER NOT NULL,
+    h2 INTEGER NOT NULL,
+    PRIMARY KEY (gen_seq, file_id, class_key)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS wg_cpp_type_aliases (
+    gen_seq INTEGER NOT NULL REFERENCES wg_cpp_proj_generations(gen_seq) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL,
+    seq_idx INTEGER NOT NULL,
+    rel_path TEXT NOT NULL,
+    alias TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    namespace TEXT NOT NULL DEFAULT '',
+    h1 INTEGER NOT NULL,
+    h2 INTEGER NOT NULL,
+    PRIMARY KEY (gen_seq, file_id, seq_idx)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS wg_cpp_file_ctx (
+    gen_seq INTEGER NOT NULL REFERENCES wg_cpp_proj_generations(gen_seq) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL,
+    ctx_json TEXT NOT NULL DEFAULT '{}',
+    h1 INTEGER NOT NULL,
+    h2 INTEGER NOT NULL,
+    PRIMARY KEY (gen_seq, file_id)
+) WITHOUT ROWID;
+"""
+
 SUPPORTED_WG_LANGUAGES: dict[str, tuple[str, ...]] = {
     "python": (".py",),
     "typescript": (".ts", ".tsx", ".mts", ".cts"),
@@ -443,15 +524,21 @@ class WholeGraphIndexStore:
         db_path: Path | str,
         *,
         enable_python_projections: bool = False,
+        enable_cpp_projections: bool = False,
         strict_schema_version: bool = False,
     ) -> None:
         self.db_path = Path(db_path).resolve()
         self.enable_python_projections = bool(enable_python_projections)
+        self.enable_cpp_projections = bool(enable_cpp_projections)
         self.strict_schema_version = bool(strict_schema_version)
 
     @property
     def effective_schema_version(self) -> str:
-        return WHOLE_GRAPH_SCHEMA_VERSION_V2 if self.enable_python_projections else WHOLE_GRAPH_SCHEMA_VERSION
+        return (
+            WHOLE_GRAPH_SCHEMA_VERSION_V2
+            if (self.enable_python_projections or self.enable_cpp_projections)
+            else WHOLE_GRAPH_SCHEMA_VERSION
+        )
 
     def initialize(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -464,6 +551,8 @@ class WholeGraphIndexStore:
             if existing is None:
                 if self.enable_python_projections:
                     conn.executescript(WHOLE_GRAPH_V2_PROJECTION_DDL)
+                if self.enable_cpp_projections:
+                    conn.executescript(WHOLE_GRAPH_V2_CPP_PROJECTION_DDL)
                 conn.execute(
                     "INSERT INTO schema_info (key, value) VALUES ('schema_version', ?)",
                     (target_ver,),
@@ -478,8 +567,11 @@ class WholeGraphIndexStore:
                     raise SchemaMismatchError(
                         f"WholeGraphIndexStore strict schema mismatch: expected {target_ver}, got {cur_ver}"
                     )
-                if self.enable_python_projections:
-                    conn.executescript(WHOLE_GRAPH_V2_PROJECTION_DDL)
+                if self.enable_python_projections or self.enable_cpp_projections:
+                    if self.enable_python_projections:
+                        conn.executescript(WHOLE_GRAPH_V2_PROJECTION_DDL)
+                    if self.enable_cpp_projections:
+                        conn.executescript(WHOLE_GRAPH_V2_CPP_PROJECTION_DDL)
                     if cur_ver == WHOLE_GRAPH_SCHEMA_VERSION:
                         conn.execute(
                             "UPDATE schema_info SET value = ? WHERE key = 'schema_version'",
@@ -3923,12 +4015,31 @@ _PROJ_LIVE_SQL: dict[str, str] = {
 
 
 def _compute_proj_table_summary(conn: sqlite3.Connection, table_name: str, gen_seq: int) -> tuple[int, str]:
-    live_expr = _PROJ_LIVE_SQL[table_name]
+    live_expr = _PROJ_LIVE_SQL.get(table_name) or _CPP_PROJ_LIVE_SQL[table_name]
     row = conn.execute(
         f"SELECT COUNT(*), COALESCE(SUM(h1), 0), COALESCE(SUM(h2), 0), {live_expr} FROM {table_name} WHERE gen_seq = ?",
         (gen_seq,),
     ).fetchone()
     return int(row[0]), f"{int(row[1])}:{int(row[2])}:{int(row[3])}"
+
+
+_CPP_PROJ_LIVE_SQL: dict[str, str] = {
+    "wg_cpp_file_map": (
+        f"COALESCE(SUM(file_id * 131 + has_dynamic_filename * 17 + ((file_id % 997) + 1) * (has_dynamic_filename + 1) * {_sql_text_sig('rel_path', mode='full')}), 0)"
+    ),
+    "wg_cpp_prefilter_tokens": (
+        f"COALESCE(SUM(file_id * 131 + ((file_id % 997) + 1) * {_sql_text_sig('token', mode='tail')}), 0)"
+    ),
+    "wg_cpp_classes": (
+        f"COALESCE(SUM(file_id * 131 + is_interface * 19 + ((file_id % 997) + 1) * (is_interface + 1) * ({_sql_text_sig('class_key', mode='full')} + {_sql_text_sig('fqcn', mode='full')} * 3 + {_sql_text_sig('namespace', mode='fast')} * 5 + {_sql_text_sig('extends_class', mode='fast')} * 7 + {_sql_text_sig('implements_json', mode='full')} * 11)), 0)"
+    ),
+    "wg_cpp_type_aliases": (
+        f"COALESCE(SUM(file_id * 131 + seq_idx * 17 + ((file_id % 997) + 1) * ((seq_idx % 97) + 1) * ({_sql_text_sig('rel_path', mode='full')} + {_sql_text_sig('alias', mode='full')} * 3 + {_sql_text_sig('target_type', mode='full')} * 5 + {_sql_text_sig('namespace', mode='fast')} * 7)), 0)"
+    ),
+    "wg_cpp_file_ctx": (
+        f"COALESCE(SUM(file_id * 131 + ((file_id % 997) + 1) * {_sql_text_sig('ctx_json', mode='fast')}), 0)"
+    ),
+}
 
 
 def _verify_proj_row_hash(table_name: str, payload: str, h1: Any, h2: Any) -> None:
@@ -4278,6 +4389,306 @@ def create_isolated_r2b_projected_db(
     }
 
 
+def _prepare_cpp_projection_rows(
+    gen_seq: int,
+    file_metas_ordered: Sequence[tuple[int, str, dict[str, Any]]],
+) -> dict[str, list[tuple[Any, ...]]]:
+    fmap_rows: list[tuple[Any, ...]] = []
+    token_rows: list[tuple[Any, ...]] = []
+    class_rows: list[tuple[Any, ...]] = []
+    alias_rows: list[tuple[Any, ...]] = []
+    ctx_rows: list[tuple[Any, ...]] = []
+
+    for fid, rel_path, meta in file_metas_ordered:
+        has_dyn = 1 if meta.get("has_dynamic_filename") else 0
+        fh1, fh2 = _row_hpair(f"{fid}\0{rel_path}\0{has_dyn}".encode("utf-8", "surrogatepass"))
+        fmap_rows.append((gen_seq, fid, rel_path, has_dyn, fh1, fh2))
+
+        tok_seen: set[str] = set()
+        for tok in meta.get("prefilter_tokens", ()):
+            if tok:
+                st = _safe_sqlite_text(str(tok))
+                if st not in tok_seen:
+                    tok_seen.add(st)
+                    th1, th2 = _row_hpair(f"{rel_path}\0{st}".encode("utf-8", "surrogatepass"))
+                    token_rows.append((gen_seq, st, fid, th1, th2))
+
+        audit_classes: dict[str, dict[str, Any]] = {}
+        for cname, csumm in (meta.get("classes_summary") or {}).items():
+            ckey = _safe_sqlite_text(str(cname))
+            fqcn = _safe_sqlite_text(str(csumm.get("fqcn") or cname))
+            ns = _safe_sqlite_text(str(csumm.get("namespace") or ""))
+            is_iface = 1 if csumm.get("is_interface") else 0
+            ext_v = csumm.get("extends_class")
+            ext_s = _safe_sqlite_text(str(ext_v)) if ext_v is not None else None
+            imp_j = json.dumps(list(csumm.get("implements_interfaces") or ()), sort_keys=True)
+            ch1, ch2 = _row_hpair(
+                f"{fid}\0{ckey}\0{fqcn}\0{ns}\0{is_iface}\0{ext_s}\0{imp_j}".encode("utf-8", "surrogatepass")
+            )
+            class_rows.append((gen_seq, fid, ckey, fqcn, ns, is_iface, ext_s, imp_j, ch1, ch2))
+            if ckey == "AuditLogger" or "audit" in ns.lower():
+                audit_classes[ckey] = {
+                    "namespace": ns,
+                    "fields": list(csumm.get("fields") or ()),
+                    "ctor_params": list(csumm.get("ctor_params") or ()),
+                }
+
+        for a_idx, al in enumerate(meta.get("type_aliases") or ()):
+            al_name = _safe_sqlite_text(str(al.get("alias") or ""))
+            t_type = _safe_sqlite_text(str(al.get("target_type") or ""))
+            a_ns = _safe_sqlite_text(str(al.get("namespace") or ""))
+            ah1, ah2 = _row_hpair(
+                f"{rel_path}\0{a_idx}\0{al_name}\0{t_type}\0{a_ns}".encode("utf-8", "surrogatepass")
+            )
+            alias_rows.append((gen_seq, fid, a_idx, rel_path, al_name, t_type, a_ns, ah1, ah2))
+
+        compact_ctx: dict[str, Any] = {"language": "cpp"}
+        if meta.get("namespace"):
+            compact_ctx["namespace"] = meta["namespace"]
+        if audit_classes:
+            compact_ctx["audit_classes"] = audit_classes
+            if meta.get("includes"):
+                compact_ctx["includes"] = list(meta["includes"])
+        cj = json.dumps(compact_ctx, separators=(",", ":"), sort_keys=True)
+        xh1, xh2 = _row_hpair(f"{rel_path}\0{cj}".encode("utf-8", "surrogatepass"))
+        ctx_rows.append((gen_seq, fid, cj, xh1, xh2))
+
+    return {
+        "file_map": fmap_rows,
+        "tokens": token_rows,
+        "classes": class_rows,
+        "aliases": alias_rows,
+        "ctxs": ctx_rows,
+    }
+
+
+def _insert_cpp_projection_rows(conn: sqlite3.Connection, rows_by_table: Mapping[str, list[tuple[Any, ...]]]) -> None:
+    if rows_by_table["file_map"]:
+        conn.executemany(
+            "INSERT INTO wg_cpp_file_map (gen_seq, file_id, rel_path, has_dynamic_filename, h1, h2) VALUES (?, ?, ?, ?, ?, ?)",
+            rows_by_table["file_map"],
+        )
+    if rows_by_table["tokens"]:
+        conn.executemany(
+            "INSERT INTO wg_cpp_prefilter_tokens (gen_seq, token, file_id, h1, h2) VALUES (?, ?, ?, ?, ?)",
+            rows_by_table["tokens"],
+        )
+    if rows_by_table["classes"]:
+        conn.executemany(
+            "INSERT INTO wg_cpp_classes (gen_seq, file_id, class_key, fqcn, namespace, is_interface, extends_class, implements_json, h1, h2) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows_by_table["classes"],
+        )
+    if rows_by_table["aliases"]:
+        conn.executemany(
+            "INSERT INTO wg_cpp_type_aliases (gen_seq, file_id, seq_idx, rel_path, alias, target_type, namespace, h1, h2) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows_by_table["aliases"],
+        )
+    if rows_by_table["ctxs"]:
+        conn.executemany(
+            "INSERT INTO wg_cpp_file_ctx (gen_seq, file_id, ctx_json, h1, h2) VALUES (?, ?, ?, ?, ?)",
+            rows_by_table["ctxs"],
+        )
+
+
+def _populate_cpp_projection_for_generation(
+    conn: sqlite3.Connection,
+    generation_id: str,
+    snap_hash: str,
+    *,
+    base_gen_id: Optional[str] = None,
+    reused_files: Sequence[str] = (),
+    dirty_extracted: Optional[ExtractedWholeGraphData] = None,
+    full_extracted: Optional[ExtractedWholeGraphData] = None,
+    fault_inject_stage: Optional[str] = None,
+) -> dict[str, Any]:
+    """Build or incrementally carry-forward compact v2 C++ projection rows inside an open BUILDING txn."""
+    t0 = time.perf_counter()
+    conn.execute("DELETE FROM wg_cpp_proj_generations WHERE generation_id = ?", (generation_id,))
+    file_cnt = int(conn.execute("SELECT COUNT(*) FROM file_records WHERE generation_id = ?", (generation_id,)).fetchone()[0])
+    cur = conn.execute(
+        """
+        INSERT INTO wg_cpp_proj_generations (
+            generation_id, projection_version, source_snapshot_hash, status,
+            file_count, file_map_count, token_row_count, class_row_count,
+            alias_row_count, ctx_row_count,
+            file_map_digest, token_digest, class_digest, alias_digest, ctx_digest,
+            created_at
+        ) VALUES (?, ?, ?, 'BUILDING', ?, 0, 0, 0, 0, 0, '0:0', '0:0', '0:0', '0:0', '0:0', ?)
+        """,
+        (generation_id, R2B_CPP_PROJECTION_VERSION, snap_hash, file_cnt, _utc_now()),
+    )
+    gen_seq = int(cur.lastrowid)
+
+    next_fid = 0
+    if full_extracted is not None:
+        ordered = [
+            (idx, rp, full_extracted.file_metadata[rp])
+            for idx, rp in enumerate(sorted(full_extracted.file_metadata.keys()))
+        ]
+        _insert_cpp_projection_rows(conn, _prepare_cpp_projection_rows(gen_seq, ordered))
+    elif dirty_extracted is not None:
+        carried_files: set[str] = set()
+        if base_gen_id and reused_files:
+            base_proj = conn.execute(
+                "SELECT gen_seq FROM wg_cpp_proj_generations WHERE generation_id = ? AND projection_version = ? AND status IN ('COMPLETE', 'RETIRED', 'ACTIVE', 'VALIDATED')",
+                (base_gen_id, R2B_CPP_PROJECTION_VERSION),
+            ).fetchone()
+            if base_proj is not None:
+                base_gseq = int(base_proj[0])
+                conn.execute("CREATE TEMP TABLE IF NOT EXISTS _wg_cpp_reused_fid (file_id INTEGER PRIMARY KEY)")
+                conn.execute("DELETE FROM _wg_cpp_reused_fid")
+                conn.execute(
+                    "INSERT INTO _wg_cpp_reused_fid (file_id) SELECT fm.file_id FROM wg_cpp_file_map fm WHERE fm.gen_seq = ? AND fm.rel_path IN (SELECT rel_path FROM _wg_reused)",
+                    (base_gseq,),
+                )
+                conn.execute(
+                    "INSERT INTO wg_cpp_file_map (gen_seq, file_id, rel_path, has_dynamic_filename, h1, h2) SELECT ?, file_id, rel_path, has_dynamic_filename, h1, h2 FROM wg_cpp_file_map WHERE gen_seq = ? AND file_id IN (SELECT file_id FROM _wg_cpp_reused_fid)",
+                    (gen_seq, base_gseq),
+                )
+                conn.execute(
+                    "INSERT INTO wg_cpp_prefilter_tokens (gen_seq, token, file_id, h1, h2) SELECT ?, token, file_id, h1, h2 FROM wg_cpp_prefilter_tokens WHERE gen_seq = ? AND file_id IN (SELECT file_id FROM _wg_cpp_reused_fid)",
+                    (gen_seq, base_gseq),
+                )
+                conn.execute(
+                    "INSERT INTO wg_cpp_classes (gen_seq, file_id, class_key, fqcn, namespace, is_interface, extends_class, implements_json, h1, h2) SELECT ?, file_id, class_key, fqcn, namespace, is_interface, extends_class, implements_json, h1, h2 FROM wg_cpp_classes WHERE gen_seq = ? AND file_id IN (SELECT file_id FROM _wg_cpp_reused_fid)",
+                    (gen_seq, base_gseq),
+                )
+                conn.execute(
+                    "INSERT INTO wg_cpp_type_aliases (gen_seq, file_id, seq_idx, rel_path, alias, target_type, namespace, h1, h2) SELECT ?, file_id, seq_idx, rel_path, alias, target_type, namespace, h1, h2 FROM wg_cpp_type_aliases WHERE gen_seq = ? AND file_id IN (SELECT file_id FROM _wg_cpp_reused_fid)",
+                    (gen_seq, base_gseq),
+                )
+                conn.execute(
+                    "INSERT INTO wg_cpp_file_ctx (gen_seq, file_id, ctx_json, h1, h2) SELECT ?, file_id, ctx_json, h1, h2 FROM wg_cpp_file_ctx WHERE gen_seq = ? AND file_id IN (SELECT file_id FROM _wg_cpp_reused_fid)",
+                    (gen_seq, base_gseq),
+                )
+                carried_files = {
+                    str(r[0]) for r in conn.execute("SELECT rel_path FROM wg_cpp_file_map WHERE gen_seq = ?", (gen_seq,)).fetchall()
+                }
+                max_row = conn.execute("SELECT COALESCE(MAX(file_id), -1) FROM wg_cpp_file_map WHERE gen_seq = ?", (gen_seq,)).fetchone()
+                next_fid = int(max_row[0]) + 1
+
+        dirty_map = dirty_extracted.file_metadata
+        missing_reused = [rp for rp in reused_files if rp not in carried_files]
+        extra_ordered: list[tuple[int, str, dict[str, Any]]] = []
+        if missing_reused:
+            for r_p, mjson in _query_in_chunks(
+                conn,
+                "SELECT rel_path, metadata_json FROM graph_file_metadata WHERE generation_id = ? AND rel_path IN",
+                (generation_id,),
+                sorted(missing_reused),
+            ):
+                extra_ordered.append((next_fid, str(r_p), json.loads(mjson or "{}")))
+                next_fid += 1
+        for rp in sorted(dirty_map.keys()):
+            extra_ordered.append((next_fid, rp, dirty_map[rp]))
+            next_fid += 1
+        if extra_ordered:
+            _insert_cpp_projection_rows(conn, _prepare_cpp_projection_rows(gen_seq, extra_ordered))
+    else:
+        meta_rows = conn.execute(
+            "SELECT rel_path, metadata_json FROM graph_file_metadata WHERE generation_id = ? AND language = 'cpp' ORDER BY rel_path",
+            (generation_id,),
+        ).fetchall()
+        ordered = [(idx, str(rp), json.loads(mjson or "{}")) for idx, (rp, mjson) in enumerate(meta_rows)]
+        _insert_cpp_projection_rows(conn, _prepare_cpp_projection_rows(gen_seq, ordered))
+
+    if fault_inject_stage == "in_proj_building":
+        raise RuntimeError("Injected fault while C++ projection is BUILDING")
+
+    fm_c, fm_d = _compute_proj_table_summary(conn, "wg_cpp_file_map", gen_seq)
+    tk_c, tk_d = _compute_proj_table_summary(conn, "wg_cpp_prefilter_tokens", gen_seq)
+    cl_c, cl_d = _compute_proj_table_summary(conn, "wg_cpp_classes", gen_seq)
+    al_c, al_d = _compute_proj_table_summary(conn, "wg_cpp_type_aliases", gen_seq)
+    cx_c, cx_d = _compute_proj_table_summary(conn, "wg_cpp_file_ctx", gen_seq)
+    expected_meta_cnt = int(
+        conn.execute(
+            "SELECT COUNT(*) FROM graph_file_metadata WHERE generation_id = ? AND language = 'cpp'",
+            (generation_id,),
+        ).fetchone()[0]
+    )
+    if fm_c != expected_meta_cnt or cx_c != expected_meta_cnt:
+        raise RuntimeError(f"Incomplete C++ projection coverage: file_map={fm_c}, ctx={cx_c}, expected={expected_meta_cnt}")
+
+    conn.execute(
+        """
+        UPDATE wg_cpp_proj_generations
+           SET status = 'VALIDATED',
+               file_map_count = ?,
+               token_row_count = ?,
+               class_row_count = ?,
+               alias_row_count = ?,
+               ctx_row_count = ?,
+               file_map_digest = ?,
+               token_digest = ?,
+               class_digest = ?,
+               alias_digest = ?,
+               ctx_digest = ?
+         WHERE gen_seq = ?
+        """,
+        (fm_c, tk_c, cl_c, al_c, cx_c, fm_d, tk_d, cl_d, al_d, cx_d, gen_seq),
+    )
+    return {
+        "gen_seq": gen_seq,
+        "generation_id": generation_id,
+        "projection_version": R2B_CPP_PROJECTION_VERSION,
+        "source_snapshot_hash": snap_hash,
+        "file_count": file_cnt,
+        "file_map_count": fm_c,
+        "token_row_count": tk_c,
+        "class_row_count": cl_c,
+        "alias_row_count": al_c,
+        "ctx_row_count": cx_c,
+        "build_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
+
+
+def build_r2b_cpp_projections(
+    db_path: Path | str,
+    *,
+    generation_id: Optional[str] = None,
+    workspace_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Populate compact v2 C++ projection tables cleanly on an isolated/upgraded DB."""
+    dbp = Path(db_path).resolve()
+    conn = sqlite3.connect(str(dbp), timeout=5.0)
+    try:
+        apply_sqlite_pragmas(conn, read_only=False)
+        conn.executescript(WHOLE_GRAPH_V2_CPP_PROJECTION_DDL)
+        gen_id = generation_id
+        if gen_id is None:
+            if workspace_id is not None:
+                row = conn.execute("SELECT generation_id FROM active_generation WHERE workspace_id = ?", (workspace_id,)).fetchone()
+            else:
+                row = conn.execute("SELECT generation_id FROM active_generation LIMIT 1").fetchone()
+            if not row:
+                raise SnapshotStaleError("No active generation found for R2B C++ projection build")
+            gen_id = str(row[0])
+
+        gen_row = conn.execute(
+            "SELECT source_snapshot_hash, status FROM generations WHERE generation_id = ?",
+            (gen_id,),
+        ).fetchone()
+        if not gen_row:
+            raise SnapshotStaleError(f"Unknown generation_id for C++ projection build: {gen_id}")
+        snap_hash, gen_status = str(gen_row[0]), str(gen_row[1])
+        if gen_status != GenerationState.ACTIVE.value:
+            raise SnapshotStaleError(f"Generation {gen_id} is not ACTIVE: {gen_status}")
+
+        conn.execute("BEGIN IMMEDIATE;")
+        stats = _populate_cpp_projection_for_generation(conn, gen_id, snap_hash)
+        conn.execute("UPDATE wg_cpp_proj_generations SET status = 'COMPLETE' WHERE generation_id = ?", (gen_id,))
+        conn.commit()
+        return stats
+    except Exception:
+        try:
+            conn.rollback()
+        except sqlite3.Error:
+            pass
+        raise
+    finally:
+        conn.close()
+
+
 class WholeGraphIndexBuilder:
     """Builds and incrementally updates a canonical whole-graph generation in 1 bounded pass."""
 
@@ -4300,7 +4711,7 @@ class WholeGraphIndexBuilder:
         cfg = config or capture_config_fingerprint(root)
         rel_files = (
             _discover_language_files_fast(root, language)
-            if self.store.enable_python_projections
+            if (self.store.enable_python_projections or self.store.enable_cpp_projections)
             else discover_language_files(root, language)
         )
         snap = capture_source_snapshot(root, allow_non_git_walk=True)
@@ -4365,7 +4776,7 @@ class WholeGraphIndexBuilder:
         if not base_gen_id:
             return self.build_full(root, language, config=cfg, fault_inject_stage=fault_inject_stage)
 
-        if self.store.enable_python_projections:
+        if self.store.enable_python_projections or self.store.enable_cpp_projections:
             rel_files = _discover_language_files_fast(root, language)
             live_hashes, err = _compute_effective_file_hashes_fast(root, rel_files)
         else:
@@ -4664,22 +5075,25 @@ class WholeGraphIndexBuilder:
             "UPDATE generations SET status = 'VALIDATED', file_count = ?, symbol_count = ?, callsite_count = ?, dependency_count = ? WHERE generation_id = ?",
             (file_cnt, sym_cnt, cs_cnt, dep_cnt, generation_id),
         )
-        has_proj_tbl = bool(
-            conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wg_py_proj_generations'"
-            ).fetchone()
-        )
-        if has_proj_tbl:
+        for proj_tbl in ("wg_py_proj_generations", "wg_cpp_proj_generations"):
+            has_proj_tbl = bool(
+                conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?",
+                    (proj_tbl,),
+                ).fetchone()
+            )
+            if not has_proj_tbl:
+                continue
             proj_row = conn.execute(
-                "SELECT status FROM wg_py_proj_generations WHERE generation_id = ?",
+                f"SELECT status FROM {proj_tbl} WHERE generation_id = ?",
                 (generation_id,),
             ).fetchone()
             if proj_row is not None:
                 if str(proj_row[0]) != "VALIDATED":
-                    raise RuntimeError(f"Cannot activate generation {generation_id} with non-VALIDATED projection: {proj_row[0]}")
+                    raise RuntimeError(f"Cannot activate generation {generation_id} with non-VALIDATED projection ({proj_tbl}): {proj_row[0]}")
                 conn.execute(
-                    """
-                    UPDATE wg_py_proj_generations
+                    f"""
+                    UPDATE {proj_tbl}
                        SET status = 'RETIRED'
                      WHERE generation_id IN (
                          SELECT generation_id FROM generations WHERE workspace_id = ? AND status = 'ACTIVE'
@@ -4688,7 +5102,7 @@ class WholeGraphIndexBuilder:
                     (workspace_id,),
                 )
                 conn.execute(
-                    "UPDATE wg_py_proj_generations SET status = 'COMPLETE' WHERE generation_id = ?",
+                    f"UPDATE {proj_tbl} SET status = 'COMPLETE' WHERE generation_id = ?",
                     (generation_id,),
                 )
 
@@ -4795,6 +5209,16 @@ class WholeGraphIndexBuilder:
                     dirty_extracted=dirty_extracted,
                     fault_inject_stage=fault_inject_stage,
                 )
+            if self.store.enable_cpp_projections and language == "cpp":
+                _populate_cpp_projection_for_generation(
+                    conn,
+                    generation_id,
+                    snap.digest(),
+                    base_gen_id=base_gen_id,
+                    reused_files=reused_files,
+                    dirty_extracted=dirty_extracted,
+                    fault_inject_stage=fault_inject_stage,
+                )
             return self._finalize_generation(
                 conn,
                 workspace_id,
@@ -4862,6 +5286,14 @@ class WholeGraphIndexBuilder:
             self._insert_extracted_rows(conn, generation_id, language, extracted)
             if self.store.enable_python_projections and language == "python":
                 _populate_py_projection_for_generation(
+                    conn,
+                    generation_id,
+                    snap.digest(),
+                    full_extracted=extracted,
+                    fault_inject_stage=fault_inject_stage,
+                )
+            if self.store.enable_cpp_projections and language == "cpp":
+                _populate_cpp_projection_for_generation(
                     conn,
                     generation_id,
                     snap.digest(),
@@ -5066,7 +5498,10 @@ class WholeGraphQueryEngine:
                 # 4. Synthesize UnifiedImpactReport strictly from SQLite records
                 t_tr0 = time.perf_counter()
                 diag_items: list[str] = []
-                if query_mode != "legacy" and lang != "python":
+                if query_mode != "legacy" and (
+                    lang not in ("python", "cpp")
+                    or (lang == "cpp" and query_mode not in ("selective_projected", "selective_projected_with_fallback"))
+                ):
                     return self._rej(
                         ReconstructionStatus.REJECTED_UNSUPPORTED.value,
                         f"SELECTIVE_MODE_PYTHON_ONLY:{lang}",
@@ -5103,7 +5538,29 @@ class WholeGraphQueryEngine:
                 elif lang == "typescript":
                     prov_res, syms_analyzed = self._query_typescript(conn, gen_id, root, norm_files, norm_syms)
                 elif lang == "cpp":
-                    prov_res, syms_analyzed = self._query_cpp(conn, gen_id, norm_files, norm_syms)
+                    if query_mode == "legacy":
+                        prov_res, syms_analyzed = self._query_cpp(conn, gen_id, norm_files, norm_syms)
+                    else:
+                        prov_res, syms_analyzed, sel_diag, rej_status, rej_reason = self._query_cpp_selective(
+                            conn,
+                            gen_id,
+                            str(gen_row[0]),
+                            len(rec_rows),
+                            norm_files,
+                            norm_syms,
+                            query_mode=query_mode,
+                        )
+                        if rej_status is not None:
+                            return self._rej(
+                                rej_status,
+                                rej_reason or "R2B_SELECTIVE_QUERY_REJECTED",
+                                t0,
+                                generation_id=gen_id,
+                                completeness_level=comp_level,
+                                fp_ms=fp_ms,
+                                cov_ms=cov_ms,
+                            )
+                        diag_items.extend(sel_diag)
                 elif lang == "rust":
                     prov_res, syms_analyzed = self._query_rust(conn, gen_id, norm_files, norm_syms)
                 elif lang == "go":
@@ -5266,6 +5723,81 @@ class WholeGraphQueryEngine:
             ("wg_py_imports", p_im_c, p_im_d),
             ("wg_py_types", p_ty_c, p_ty_d),
             ("wg_py_file_ctx", p_cx_c, p_cx_d),
+        ]
+        for tbl, exp_c, exp_d in checks:
+            act_c, act_d = _compute_proj_table_summary(conn, tbl, gen_seq)
+            if act_c != exp_c:
+                return (
+                    ReconstructionStatus.REJECTED_CORRUPT_INDEX.value,
+                    f"R2B_PROJECTION_ROW_COUNT_MISMATCH:{tbl}:{act_c}!={exp_c}",
+                    None,
+                )
+            if act_d != exp_d:
+                return (
+                    ReconstructionStatus.REJECTED_CORRUPT_INDEX.value,
+                    f"R2B_PROJECTION_DIGEST_MISMATCH:{tbl}:{act_d}!={exp_d}",
+                    None,
+                )
+        return None, None, gen_seq
+
+    @staticmethod
+    def _validate_r2b_cpp_projection(
+        conn: sqlite3.Connection,
+        gen_id: str,
+        gen_source_hash: str,
+        expected_file_count: int,
+    ) -> tuple[Optional[str], Optional[str], Optional[int]]:
+        """Validate C++ projection tables fresh within conn's pinned SQLite snapshot."""
+        required = {
+            "wg_cpp_proj_generations",
+            "wg_cpp_file_map",
+            "wg_cpp_prefilter_tokens",
+            "wg_cpp_classes",
+            "wg_cpp_type_aliases",
+            "wg_cpp_file_ctx",
+        }
+        placeholders = ",".join("?" * len(required))
+        found = {
+            str(r[0])
+            for r in conn.execute(
+                f"SELECT name FROM sqlite_master WHERE type='table' AND name IN ({placeholders})",
+                tuple(sorted(required)),
+            ).fetchall()
+        }
+        if found != required:
+            return ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, "MISSING_R2B_CPP_PROJECTION_TABLES", None
+
+        meta_row = conn.execute(
+            """
+            SELECT gen_seq, projection_version, source_snapshot_hash, status,
+                   file_count, file_map_count, token_row_count, class_row_count,
+                   alias_row_count, ctx_row_count,
+                   file_map_digest, token_digest, class_digest, alias_digest, ctx_digest
+              FROM wg_cpp_proj_generations
+             WHERE generation_id = ?
+            """,
+            (gen_id,),
+        ).fetchone()
+        if not meta_row:
+            return ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, "MISSING_R2B_CPP_PROJECTION_META", None
+
+        gen_seq = int(meta_row[0])
+        p_ver, p_hash, p_status, p_files = str(meta_row[1]), str(meta_row[2]), str(meta_row[3]), int(meta_row[4])
+        if p_ver != R2B_CPP_PROJECTION_VERSION:
+            return ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, f"UNSUPPORTED_R2B_CPP_PROJECTION_VERSION:{p_ver}", None
+        if p_status != "COMPLETE":
+            return ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, f"INCOMPLETE_R2B_CPP_PROJECTION:{p_status}", None
+        if p_hash != gen_source_hash:
+            return ReconstructionStatus.REJECTED_STALE_SNAPSHOT.value, "R2B_CPP_PROJECTION_SNAPSHOT_MISMATCH", None
+        if p_files != expected_file_count:
+            return ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, f"R2B_CPP_PROJECTION_FILE_COUNT_MISMATCH:{p_files}!={expected_file_count}", None
+
+        checks = [
+            ("wg_cpp_file_map", int(meta_row[5]), str(meta_row[10])),
+            ("wg_cpp_prefilter_tokens", int(meta_row[6]), str(meta_row[11])),
+            ("wg_cpp_classes", int(meta_row[7]), str(meta_row[12])),
+            ("wg_cpp_type_aliases", int(meta_row[8]), str(meta_row[13])),
+            ("wg_cpp_file_ctx", int(meta_row[9]), str(meta_row[14])),
         ]
         for tbl, exp_c, exp_d in checks:
             act_c, act_d = _compute_proj_table_summary(conn, tbl, gen_seq)
@@ -7501,83 +8033,22 @@ class WholeGraphQueryEngine:
             symbols_analyzed,
         )
 
-    def _query_cpp(
-        self,
-        conn: sqlite3.Connection,
-        gen_id: str,
-        target_files: list[str],
+    @staticmethod
+    def _cpp_emit_target_declarations(
+        target_sym_rows: Sequence[tuple[Any, ...]],
+        target_files: Sequence[str],
         query_symbols: tuple[str, ...],
-    ) -> tuple[ProviderResult, list[str]]:
-        entities: list[ImpactedEntity] = []
-        edges: list[UnifiedImpactEdge] = []
-        direct_callers: list[str] = []
-        tests_affected: list[str] = []
-        heuristic_candidates: list[str] = []
-        symbols_analyzed = list(query_symbols)
-        candidate_targets = [s for s in query_symbols if s]
-        target_types: set[str] = set()
-
-        file_metas = {
-            str(r[0]): json.loads(r[1] or "{}")
-            for r in conn.execute("SELECT rel_path, metadata_json FROM graph_file_metadata WHERE generation_id = ?", (gen_id,)).fetchall()
-        }
-        all_sym_rows = conn.execute(
-            "SELECT symbol_uid, rel_path, name, container, kind, line_start, metadata_json FROM symbol_declarations WHERE generation_id = ?",
-            (gen_id,),
-        ).fetchall()
-
-        # Reconstruct lightweight symbol table for overload & virtual resolution without touching disk
-        class_methods: dict[str, list[tuple[str, str, list[dict[str, Any]]]]] = {}
-        class_meta_all: dict[str, dict[str, Any]] = {}
-        for fmeta in file_metas.values():
-            for c_n, c_s in fmeta.get("classes_summary", {}).items():
-                class_meta_all[c_n] = dict(c_s)
-                fq_c = str(c_s.get("fqcn") or c_n)
-                class_meta_all[fq_c] = dict(c_s)
-        for _, rp, nm, cont, kind, line_st, mjson in all_sym_rows:
-            s_meta = json.loads(mjson or "{}")
-            if kind == "method" and cont:
-                class_methods.setdefault(cont, []).append((nm, str(s_meta.get("fqcn") or cont), s_meta.get("params", [])))
-                fqcn = str(s_meta.get("fqcn") or cont)
-                class_methods.setdefault(fqcn, class_methods[cont])
-                class_meta_all.setdefault(cont, s_meta)
-                class_meta_all.setdefault(fqcn, s_meta)
-
-        def _cpp_is_subtype(cls_n: str, base_n: str) -> bool:
-            if not cls_n or not base_n:
-                return False
-            base_short = base_n.split("::")[-1]
-            visited: set[str] = set()
-            queue: list[str] = [cls_n, cls_n.split("::")[-1]]
-            while queue and len(visited) < 32:
-                cur_c = queue.pop(0)
-                if cur_c in visited:
-                    continue
-                visited.add(cur_c)
-                meta_c = class_meta_all.get(cur_c, {})
-                parents: list[str] = []
-                ext_c = meta_c.get("extends_class")
-                if ext_c:
-                    parents.append(str(ext_c))
-                for imp_i in meta_c.get("implements_interfaces", []):
-                    if imp_i:
-                        parents.append(str(imp_i))
-                for p in parents:
-                    p_short = p.split("::")[-1]
-                    if p == base_n or p_short == base_short:
-                        return True
-                    if p not in visited:
-                        queue.append(p)
-                    if p_short not in visited:
-                        queue.append(p_short)
-            return False
-
-        # Target definitions (`cpp.py:1964-2049`)
+        *,
+        target_types: set[str],
+        candidate_targets: list[str],
+        symbols_analyzed: list[str],
+        entities: list[ImpactedEntity],
+    ) -> None:
         query_set = set(query_symbols)
+        target_file_set = set(target_files)
         seen_ent_ids: set[str] = set()
-        rel_target_str = target_files[0] if target_files else ""
-        for sym_uid, rp, nm, cont, kind, line_st, mjson in all_sym_rows:
-            if rp not in target_files:
+        for sym_uid, rp, nm, cont, kind, line_st, mjson in target_sym_rows:
+            if rp not in target_file_set:
                 continue
             s_meta = json.loads(mjson or "{}")
             if kind == "method":
@@ -7650,103 +8121,60 @@ class WholeGraphQueryEngine:
                         )
                     )
 
-        primary_target_type = sorted(target_types)[0] if target_types else ""
-        target_set = set(candidate_targets)
-        target_stems = {Path(f).stem for f in target_files if Path(f).stem}
+    @staticmethod
+    def _cpp_evaluate_callsites_and_finalize(
+        *,
+        scan_files: set[str],
+        norm_target_set: set[str],
+        target_types: set[str],
+        primary_target_type: str,
+        rel_target_str: str,
+        class_methods: dict[str, list[tuple[str, str, list[dict[str, Any]]]]],
+        class_meta_all: dict[str, dict[str, Any]],
+        calls_by_file: dict[str, list[dict[str, Any]]],
+        dynamic_files: set[str],
+        file_audit_ctx: dict[str, dict[str, Any]],
+        symbols_analyzed: list[str],
+        entities: list[ImpactedEntity],
+        edges: list[UnifiedImpactEdge],
+    ) -> tuple[ProviderResult, list[str]]:
+        direct_callers: list[str] = []
+        tests_affected: list[str] = []
+        heuristic_candidates: list[str] = []
 
-        # Package exposures (`cpp.py:2100-2145`)
-        target_set_files = set(target_files)
-        for p_rel, meta in sorted(file_metas.items()):
-            if p_rel in target_set_files:
-                continue
-            for al in meta.get("type_aliases", []):
-                clean_t = CppSemanticAdapter._normalize_type(al["target_type"])
-                if clean_t in target_types or al["target_type"] in target_types or any(t in al["target_type"] for t in target_types):
-                    ev = f"Public header alias in {al.get('namespace') or 'global'} re-exports {al['target_type']} as {al['alias']}"
-                    entities.append(
-                        ImpactedEntity(
-                            id=f"file:{p_rel}",
-                            entity_type="file",
-                            name=al["alias"],
-                            path=p_rel,
-                            confidence=0.95,
-                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
-                            severity=ImpactSeverity.MEDIUM.value,
-                            reason=f"Public type alias exposure of {primary_target_type}",
-                            evidence=ev,
-                            classification="package_export_exposure",
-                            direct_or_transitive="direct",
-                            hop_distance=1,
-                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                            metadata={"alias": al["alias"], "target": al["target_type"]},
-                        )
-                    )
-                    edges.append(
-                        UnifiedImpactEdge(
-                            source=f"file:{p_rel}",
-                            target=f"symbol:{primary_target_type}",
-                            relationship=EdgeRelationship.EXPOSES_PACKAGE.value,
-                            confidence=0.95,
-                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
-                            severity=ImpactSeverity.MEDIUM.value,
-                            evidence=ev,
-                            classification="package_export_exposure",
-                            hop_distance=1,
-                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                            attributes={"alias": al["alias"], "target": al["target_type"], "exposed_symbol": primary_target_type, "container_class": primary_target_type},
-                        )
-                    )
+        def _cpp_is_subtype(cls_n: str, base_n: str) -> bool:
+            if not cls_n or not base_n:
+                return False
+            base_short = base_n.split("::")[-1]
+            visited: set[str] = set()
+            queue: list[str] = [cls_n, cls_n.split("::")[-1]]
+            while queue and len(visited) < 32:
+                cur_c = queue.pop(0)
+                if cur_c in visited:
+                    continue
+                visited.add(cur_c)
+                meta_c = class_meta_all.get(cur_c, {})
+                parents: list[str] = []
+                ext_c = meta_c.get("extends_class")
+                if ext_c:
+                    parents.append(str(ext_c))
+                for imp_i in meta_c.get("implements_interfaces", []):
+                    if imp_i:
+                        parents.append(str(imp_i))
+                for p in parents:
+                    p_short = p.split("::")[-1]
+                    if p == base_n or p_short == base_short:
+                        return True
+                    if p not in visited:
+                        queue.append(p)
+                    if p_short not in visited:
+                        queue.append(p_short)
+            return False
 
-        # Norm target set (`cpp.py:2220-2226`)
-        norm_target_set: set[str] = set()
-        for t in target_set:
-            norm_target_set.add(t)
-            if "::" in t:
-                norm_target_set.add(t.split("::")[-1].split("@")[0].replace("symbol:", ""))
-            if ":" in t:
-                norm_target_set.add(t.split(":")[-1].split("@")[0].replace("symbol:", ""))
-
-        # Candidate discovery (`cpp.py:2174-2190` + target_files union `code.py:1812`)
-        search_tokens = norm_target_set | target_stems | target_types
-        scan_files: set[str] = set(target_files)
-        for cf_rel, meta in file_metas.items():
-            if cf_rel in scan_files:
-                continue
-            toks = set(meta.get("prefilter_tokens", ()))
-            if (toks & search_tokens) or meta.get("has_dynamic_filename"):
-                scan_files.add(cf_rel)
-
-        calls_by_file: dict[str, list[dict[str, Any]]] = {}
-        for cs_r in conn.execute(
-            """
-            SELECT caller_file, caller_symbol, caller_container, callee_name, receiver_expr,
-                   receiver_bound_type, arg_count, arg_types_json, line_number, is_test,
-                   is_conditional, is_dynamic
-            FROM graph_callsites
-            WHERE generation_id = ?
-            ORDER BY line_number, callsite_id
-            """,
-            (gen_id,),
-        ).fetchall():
-            calls_by_file.setdefault(str(cs_r[0]), []).append({
-                "caller_symbol": cs_r[1],
-                "caller_container": cs_r[2],
-                "callee": cs_r[3],
-                "receiver_expr": cs_r[4],
-                "receiver_bound_type": cs_r[5],
-                "arg_count": cs_r[6],
-                "arg_types": json.loads(cs_r[7] or "[]"),
-                "line": int(cs_r[8]),
-                "is_test": bool(cs_r[9]),
-                "is_conditional": bool(cs_r[10]),
-                "is_dynamic": bool(cs_r[11]),
-            })
-
-        helper_adapter = CppSemanticAdapter()
         seen_callsites: set[tuple[str, int, str, str]] = set()
         for cf_rel in sorted(scan_files):
-            meta = file_metas.get(cf_rel, {})
-            if meta.get("has_dynamic_filename"):
+            ctx = file_audit_ctx.get(cf_rel, {})
+            if cf_rel in dynamic_files:
                 cid = f"file:{cf_rel}"
                 clab = f"{cf_rel} (heuristic: dynamic_dispatch_candidate, confidence=0.20)"
                 if clab not in heuristic_candidates:
@@ -7763,16 +8191,16 @@ class WholeGraphQueryEngine:
                         classification="dynamic_dispatch_candidate",
                         hop_distance=1,
                         resolution_evidence=ResolutionEvidence.UNKNOWN.value,
-                        attributes={"container_class": Path(cf_rel).stem, "binding_strength": BindingStrength.EXACT_AST_SYMBOL.value},
+                        attributes={"container_class": _posix_stem(cf_rel), "binding_strength": BindingStrength.EXACT_AST_SYMBOL.value},
                     )
                 )
 
-            # Determine skipped audit classes if any (`cpp.py:2308-2315`)
             skipped_containers: set[str] = set()
-            for cname, csumm in meta.get("classes_summary", {}).items():
+            includes_list = ctx.get("includes", ())
+            for cname, csumm in ctx.get("audit_classes", {}).items():
                 if cname == "AuditLogger" or "audit" in str(csumm.get("namespace", "")).lower():
                     has_ref = (
-                        any(t in inc for inc in meta.get("includes", []) for t in target_types)
+                        any(t in inc for inc in includes_list for t in target_types)
                         or any(t in ft for ft in csumm.get("fields", []) for t in target_types)
                         or any(t in pt for pt in csumm.get("ctor_params", []) for t in target_types)
                     )
@@ -7798,7 +8226,6 @@ class WholeGraphQueryEngine:
                     continue
                 seen_callsites.add(ckey)
 
-                # Resolve container / check overload ambiguity when applicable
                 cand_container = rec_clean or primary_target_type
                 matched_sigs = [m for m in class_methods.get(cand_container, []) if m[0] == cs["callee"]]
                 if len(matched_sigs) > 1 and cs["arg_count"] is not None:
@@ -7825,7 +8252,6 @@ class WholeGraphQueryEngine:
                         is_concrete = True
                         cont_use = rec_expr
                     elif not rec_expr and (not rec_clean or rec_clean in target_types or primary_target_type in target_types):
-                        # Reject bare calls inside an unrelated class that defines its own method with the same name
                         unrelated_own_method = bool(
                             cls_name
                             and cls_name not in target_types
@@ -7834,7 +8260,7 @@ class WholeGraphQueryEngine:
                         )
                         if not unrelated_own_method:
                             is_concrete = True
-                            cont_use = primary_target_type or meta.get("namespace", "") or ""
+                            cont_use = primary_target_type or ctx.get("namespace", "") or ""
 
                 if is_concrete:
                     target_ep = f"symbol:{cont_use}::{cs['callee']}@{rel_target_str}" if rel_target_str else f"symbol:{cont_use}::{cs['callee']}"
@@ -8000,6 +8426,512 @@ class WholeGraphQueryEngine:
                 },
             ),
             symbols_analyzed,
+        )
+
+    def _query_cpp_selective(
+        self,
+        conn: sqlite3.Connection,
+        gen_id: str,
+        gen_source_hash: str,
+        expected_file_count: int,
+        target_files: list[str],
+        query_symbols: tuple[str, ...],
+        *,
+        query_mode: str,
+    ) -> tuple[Optional[ProviderResult], list[str], list[str], Optional[str], Optional[str]]:
+        diagnostics: list[str] = []
+        rej_status, rej_reason, gen_seq = self._validate_r2b_cpp_projection(
+            conn,
+            gen_id,
+            gen_source_hash,
+            expected_file_count,
+        )
+        if rej_status is not None:
+            if (
+                query_mode == "selective_projected_with_fallback"
+                and rej_status != ReconstructionStatus.REJECTED_STALE_SNAPSHOT.value
+            ):
+                prov_res, syms = self._query_cpp(conn, gen_id, target_files, query_symbols)
+                return (
+                    prov_res,
+                    syms,
+                    ["fallback_to_legacy=True", f"fallback_reason={rej_reason}"],
+                    None,
+                    None,
+                )
+            return None, [], diagnostics, rej_status, rej_reason
+
+        try:
+            assert gen_seq is not None
+            return self._query_cpp_selective_inner(
+                conn,
+                gen_id,
+                gen_seq,
+                target_files,
+                query_symbols,
+                diagnostics=diagnostics,
+            )
+        except (json.JSONDecodeError, sqlite3.Error, KeyError, TypeError, ValueError) as exc:
+            if query_mode == "selective_projected_with_fallback":
+                prov_res, syms = self._query_cpp(conn, gen_id, target_files, query_symbols)
+                return (
+                    prov_res,
+                    syms,
+                    ["fallback_to_legacy=True", f"fallback_reason=selective_exception:{type(exc).__name__}"],
+                    None,
+                    None,
+                )
+            raise
+
+    def _query_cpp_selective_inner(
+        self,
+        conn: sqlite3.Connection,
+        gen_id: str,
+        gen_seq: int,
+        target_files: list[str],
+        query_symbols: tuple[str, ...],
+        *,
+        diagnostics: list[str],
+    ) -> tuple[ProviderResult, list[str], list[str], Optional[str], Optional[str]]:
+        entities: list[ImpactedEntity] = []
+        edges: list[UnifiedImpactEdge] = []
+        symbols_analyzed = list(query_symbols)
+        candidate_targets = [s for s in query_symbols if s]
+        target_types: set[str] = set()
+
+        target_sym_rows = _query_in_chunks(
+            conn,
+            "SELECT symbol_uid, rel_path, name, container, kind, line_start, metadata_json "
+            "FROM symbol_declarations WHERE generation_id = ? AND rel_path IN",
+            (gen_id,),
+            sorted(set(target_files)),
+            "ORDER BY rowid",
+        )
+        self._cpp_emit_target_declarations(
+            target_sym_rows,
+            target_files,
+            query_symbols,
+            target_types=target_types,
+            candidate_targets=candidate_targets,
+            symbols_analyzed=symbols_analyzed,
+            entities=entities,
+        )
+
+        primary_target_type = sorted(target_types)[0] if target_types else ""
+        target_set = set(candidate_targets)
+        target_stems = {_posix_stem(f) for f in target_files if _posix_stem(f)}
+        target_set_files = set(target_files)
+        rel_target_str = target_files[0] if target_files else ""
+
+        for fid_v, seq_v, p_rel, al_name, t_type, a_ns, ah1, ah2 in conn.execute(
+            "SELECT file_id, seq_idx, rel_path, alias, target_type, namespace, h1, h2 "
+            "FROM wg_cpp_type_aliases WHERE gen_seq = ? ORDER BY rel_path, seq_idx",
+            (gen_seq,),
+        ).fetchall():
+            p_rel_s = str(p_rel)
+            al_s = str(al_name)
+            tt_s = str(t_type)
+            ns_s = str(a_ns or "")
+            _verify_proj_row_hash(
+                "wg_cpp_type_aliases",
+                f"{p_rel_s}\0{int(seq_v)}\0{al_s}\0{tt_s}\0{ns_s}",
+                ah1,
+                ah2,
+            )
+            if p_rel_s in target_set_files:
+                continue
+            clean_t = CppSemanticAdapter._normalize_type(tt_s)
+            if clean_t in target_types or tt_s in target_types or any(t in tt_s for t in target_types):
+                ev = f"Public header alias in {ns_s or 'global'} re-exports {tt_s} as {al_s}"
+                entities.append(
+                    ImpactedEntity(
+                        id=f"file:{p_rel_s}",
+                        entity_type="file",
+                        name=al_s,
+                        path=p_rel_s,
+                        confidence=0.95,
+                        tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                        severity=ImpactSeverity.MEDIUM.value,
+                        reason=f"Public type alias exposure of {primary_target_type}",
+                        evidence=ev,
+                        classification="package_export_exposure",
+                        direct_or_transitive="direct",
+                        hop_distance=1,
+                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                        metadata={"alias": al_s, "target": tt_s},
+                    )
+                )
+                edges.append(
+                    UnifiedImpactEdge(
+                        source=f"file:{p_rel_s}",
+                        target=f"symbol:{primary_target_type}",
+                        relationship=EdgeRelationship.EXPOSES_PACKAGE.value,
+                        confidence=0.95,
+                        tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                        severity=ImpactSeverity.MEDIUM.value,
+                        evidence=ev,
+                        classification="package_export_exposure",
+                        hop_distance=1,
+                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                        attributes={"alias": al_s, "target": tt_s, "exposed_symbol": primary_target_type, "container_class": primary_target_type},
+                    )
+                )
+
+        norm_target_set: set[str] = set()
+        for t in target_set:
+            norm_target_set.add(t)
+            if "::" in t:
+                norm_target_set.add(t.split("::")[-1].split("@")[0].replace("symbol:", ""))
+            if ":" in t:
+                norm_target_set.add(t.split(":")[-1].split("@")[0].replace("symbol:", ""))
+
+        search_tokens = norm_target_set | target_stems | target_types
+        fid_to_path: dict[int, str] = {}
+        path_to_fid: dict[str, int] = {}
+        dynamic_files: set[str] = set()
+
+        for fid_v, rp_v, has_dyn, fh1, fh2 in _query_in_chunks(
+            conn,
+            "SELECT file_id, rel_path, has_dynamic_filename, h1, h2 FROM wg_cpp_file_map WHERE gen_seq = ? AND rel_path IN",
+            (gen_seq,),
+            sorted(target_set_files),
+        ):
+            fid_i, rp_s, hd_i = int(fid_v), str(rp_v), int(has_dyn)
+            _verify_proj_row_hash("wg_cpp_file_map", f"{fid_i}\0{rp_s}\0{hd_i}", fh1, fh2)
+            fid_to_path[fid_i] = rp_s
+            path_to_fid[rp_s] = fid_i
+            if hd_i:
+                dynamic_files.add(rp_s)
+
+        hit_fids: set[int] = set(fid_to_path.keys())
+        fetched_toks: list[tuple[int, str, Any, Any]] = []
+        for fid_hit, tok_s, th1, th2 in _query_in_chunks(
+            conn,
+            "SELECT file_id, token, h1, h2 FROM wg_cpp_prefilter_tokens WHERE gen_seq = ? AND token IN",
+            (gen_seq,),
+            sorted(_safe_sqlite_text(t) for t in search_tokens if t),
+        ):
+            fid_i = int(fid_hit)
+            hit_fids.add(fid_i)
+            fetched_toks.append((fid_i, str(tok_s), th1, th2))
+
+        for fid_dyn, rp_dyn, has_dyn, fh1, fh2 in conn.execute(
+            "SELECT file_id, rel_path, has_dynamic_filename, h1, h2 FROM wg_cpp_file_map WHERE gen_seq = ? AND has_dynamic_filename = 1",
+            (gen_seq,),
+        ).fetchall():
+            fid_i, rp_s, hd_i = int(fid_dyn), str(rp_dyn), int(has_dyn)
+            _verify_proj_row_hash("wg_cpp_file_map", f"{fid_i}\0{rp_s}\0{hd_i}", fh1, fh2)
+            fid_to_path[fid_i] = rp_s
+            path_to_fid[rp_s] = fid_i
+            hit_fids.add(fid_i)
+            dynamic_files.add(rp_s)
+
+        unmapped = sorted(fid for fid in hit_fids if fid not in fid_to_path)
+        if unmapped:
+            for fid_v, rp_v, has_dyn, fh1, fh2 in _query_in_chunks(
+                conn,
+                "SELECT file_id, rel_path, has_dynamic_filename, h1, h2 FROM wg_cpp_file_map WHERE gen_seq = ? AND file_id IN",
+                (gen_seq,),
+                unmapped,
+            ):
+                fid_i, rp_s, hd_i = int(fid_v), str(rp_v), int(has_dyn)
+                _verify_proj_row_hash("wg_cpp_file_map", f"{fid_i}\0{rp_s}\0{hd_i}", fh1, fh2)
+                fid_to_path[fid_i] = rp_s
+                path_to_fid[rp_s] = fid_i
+                if hd_i:
+                    dynamic_files.add(rp_s)
+
+        for fid_i, tok_s, th1, th2 in fetched_toks:
+            if fid_i not in fid_to_path:
+                raise ValueError(f"R2B_PROJECTION_MISSING_FILE_MAP:{fid_i}")
+            _verify_proj_row_hash("wg_cpp_prefilter_tokens", f"{fid_to_path[fid_i]}\0{tok_s}", th1, th2)
+
+        scan_files: set[str] = set(target_files)
+        scan_fids: list[int] = []
+        for fid in sorted(hit_fids):
+            rp_s = fid_to_path.get(fid)
+            if rp_s:
+                scan_files.add(rp_s)
+                scan_fids.append(fid)
+
+        calls_by_file: dict[str, list[dict[str, Any]]] = {}
+        if norm_target_set:
+            for cs_r in _query_in_chunks(
+                conn,
+                """
+                SELECT caller_file, caller_symbol, caller_container, callee_name, receiver_expr,
+                       receiver_bound_type, arg_count, line_number, is_test, is_conditional, is_dynamic
+                  FROM graph_callsites
+                 WHERE generation_id = ? AND callee_name IN
+                """,
+                (gen_id,),
+                sorted(norm_target_set),
+                "ORDER BY line_number, callsite_id",
+            ):
+                cf = str(cs_r[0])
+                if cf not in scan_files:
+                    continue
+                calls_by_file.setdefault(cf, []).append({
+                    "caller_symbol": cs_r[1],
+                    "caller_container": cs_r[2],
+                    "callee": cs_r[3],
+                    "receiver_expr": cs_r[4],
+                    "receiver_bound_type": cs_r[5],
+                    "arg_count": cs_r[6],
+                    "line": int(cs_r[7]),
+                    "is_test": bool(cs_r[8]),
+                    "is_conditional": bool(cs_r[9]),
+                    "is_dynamic": bool(cs_r[10]),
+                })
+
+        file_audit_ctx: dict[str, dict[str, Any]] = {}
+        for fid_v, cj, xh1, xh2 in _query_in_chunks(
+            conn,
+            "SELECT file_id, ctx_json, h1, h2 FROM wg_cpp_file_ctx WHERE gen_seq = ? AND file_id IN",
+            (gen_seq,),
+            sorted(set(scan_fids)),
+        ):
+            fid_i = int(fid_v)
+            rp_s = fid_to_path[fid_i]
+            cj_s = str(cj or "{}")
+            _verify_proj_row_hash("wg_cpp_file_ctx", f"{rp_s}\0{cj_s}", xh1, xh2)
+            file_audit_ctx[rp_s] = json.loads(cj_s)
+
+        class_methods: dict[str, list[tuple[str, str, list[dict[str, Any]]]]] = {}
+        class_meta_all: dict[str, dict[str, Any]] = {}
+        if calls_by_file:
+            for fid_v, ckey, fqcn, ns, is_iface, ext_v, imp_j, ch1, ch2 in conn.execute(
+                "SELECT file_id, class_key, fqcn, namespace, is_interface, extends_class, implements_json, h1, h2 "
+                "FROM wg_cpp_classes WHERE gen_seq = ?",
+                (gen_seq,),
+            ).fetchall():
+                fid_i = int(fid_v)
+                ck_s = str(ckey)
+                fq_s = str(fqcn)
+                ns_s = str(ns or "")
+                ii_i = int(is_iface)
+                ext_s = str(ext_v) if ext_v is not None else None
+                imp_j_s = str(imp_j or "[]")
+                _verify_proj_row_hash(
+                    "wg_cpp_classes",
+                    f"{fid_i}\0{ck_s}\0{fq_s}\0{ns_s}\0{ii_i}\0{ext_s}\0{imp_j_s}",
+                    ch1,
+                    ch2,
+                )
+                c_dict = {
+                    "fqcn": fq_s,
+                    "namespace": ns_s,
+                    "is_interface": bool(ii_i),
+                    "extends_class": ext_s,
+                    "implements_interfaces": json.loads(imp_j_s),
+                }
+                class_meta_all[ck_s] = dict(c_dict)
+                class_meta_all[fq_s] = dict(c_dict)
+
+            if norm_target_set:
+                for nm, cont, mjson in _query_in_chunks(
+                    conn,
+                    "SELECT name, container, metadata_json FROM symbol_declarations "
+                    "WHERE generation_id = ? AND kind = 'method' AND container IS NOT NULL AND name IN",
+                    (gen_id,),
+                    sorted(norm_target_set),
+                ):
+                    s_meta = json.loads(mjson or "{}")
+                    cont_s = str(cont)
+                    fqcn = str(s_meta.get("fqcn") or cont_s)
+                    class_methods.setdefault(cont_s, []).append((str(nm), fqcn, s_meta.get("params", [])))
+                    class_methods.setdefault(fqcn, class_methods[cont_s])
+                    class_meta_all.setdefault(cont_s, s_meta)
+                    class_meta_all.setdefault(fqcn, s_meta)
+
+        diagnostics.append(f"cpp_selective_scan_files={len(scan_files)}")
+        prov_res, final_syms = self._cpp_evaluate_callsites_and_finalize(
+            scan_files=scan_files,
+            norm_target_set=norm_target_set,
+            target_types=target_types,
+            primary_target_type=primary_target_type,
+            rel_target_str=rel_target_str,
+            class_methods=class_methods,
+            class_meta_all=class_meta_all,
+            calls_by_file=calls_by_file,
+            dynamic_files=dynamic_files,
+            file_audit_ctx=file_audit_ctx,
+            symbols_analyzed=symbols_analyzed,
+            entities=entities,
+            edges=edges,
+        )
+        return prov_res, final_syms, diagnostics, None, None
+
+    def _query_cpp(
+        self,
+        conn: sqlite3.Connection,
+        gen_id: str,
+        target_files: list[str],
+        query_symbols: tuple[str, ...],
+    ) -> tuple[ProviderResult, list[str]]:
+        entities: list[ImpactedEntity] = []
+        edges: list[UnifiedImpactEdge] = []
+        symbols_analyzed = list(query_symbols)
+        candidate_targets = [s for s in query_symbols if s]
+        target_types: set[str] = set()
+
+        file_metas = {
+            str(r[0]): json.loads(r[1] or "{}")
+            for r in conn.execute("SELECT rel_path, metadata_json FROM graph_file_metadata WHERE generation_id = ?", (gen_id,)).fetchall()
+        }
+        all_sym_rows = conn.execute(
+            "SELECT symbol_uid, rel_path, name, container, kind, line_start, metadata_json FROM symbol_declarations WHERE generation_id = ?",
+            (gen_id,),
+        ).fetchall()
+
+        class_methods: dict[str, list[tuple[str, str, list[dict[str, Any]]]]] = {}
+        class_meta_all: dict[str, dict[str, Any]] = {}
+        for fmeta in file_metas.values():
+            for c_n, c_s in fmeta.get("classes_summary", {}).items():
+                class_meta_all[c_n] = dict(c_s)
+                fq_c = str(c_s.get("fqcn") or c_n)
+                class_meta_all[fq_c] = dict(c_s)
+        for _, rp, nm, cont, kind, line_st, mjson in all_sym_rows:
+            s_meta = json.loads(mjson or "{}")
+            if kind == "method" and cont:
+                class_methods.setdefault(cont, []).append((nm, str(s_meta.get("fqcn") or cont), s_meta.get("params", [])))
+                fqcn = str(s_meta.get("fqcn") or cont)
+                class_methods.setdefault(fqcn, class_methods[cont])
+                class_meta_all.setdefault(cont, s_meta)
+                class_meta_all.setdefault(fqcn, s_meta)
+
+        rel_target_str = target_files[0] if target_files else ""
+        self._cpp_emit_target_declarations(
+            all_sym_rows,
+            target_files,
+            query_symbols,
+            target_types=target_types,
+            candidate_targets=candidate_targets,
+            symbols_analyzed=symbols_analyzed,
+            entities=entities,
+        )
+
+        primary_target_type = sorted(target_types)[0] if target_types else ""
+        target_set = set(candidate_targets)
+        target_stems = {Path(f).stem for f in target_files if Path(f).stem}
+
+        # Package exposures (`cpp.py:2100-2145`)
+        target_set_files = set(target_files)
+        for p_rel, meta in sorted(file_metas.items()):
+            if p_rel in target_set_files:
+                continue
+            for al in meta.get("type_aliases", []):
+                clean_t = CppSemanticAdapter._normalize_type(al["target_type"])
+                if clean_t in target_types or al["target_type"] in target_types or any(t in al["target_type"] for t in target_types):
+                    ev = f"Public header alias in {al.get('namespace') or 'global'} re-exports {al['target_type']} as {al['alias']}"
+                    entities.append(
+                        ImpactedEntity(
+                            id=f"file:{p_rel}",
+                            entity_type="file",
+                            name=al["alias"],
+                            path=p_rel,
+                            confidence=0.95,
+                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                            severity=ImpactSeverity.MEDIUM.value,
+                            reason=f"Public type alias exposure of {primary_target_type}",
+                            evidence=ev,
+                            classification="package_export_exposure",
+                            direct_or_transitive="direct",
+                            hop_distance=1,
+                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                            metadata={"alias": al["alias"], "target": al["target_type"]},
+                        )
+                    )
+                    edges.append(
+                        UnifiedImpactEdge(
+                            source=f"file:{p_rel}",
+                            target=f"symbol:{primary_target_type}",
+                            relationship=EdgeRelationship.EXPOSES_PACKAGE.value,
+                            confidence=0.95,
+                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                            severity=ImpactSeverity.MEDIUM.value,
+                            evidence=ev,
+                            classification="package_export_exposure",
+                            hop_distance=1,
+                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                            attributes={"alias": al["alias"], "target": al["target_type"], "exposed_symbol": primary_target_type, "container_class": primary_target_type},
+                        )
+                    )
+
+        # Norm target set (`cpp.py:2220-2226`)
+        norm_target_set: set[str] = set()
+        for t in target_set:
+            norm_target_set.add(t)
+            if "::" in t:
+                norm_target_set.add(t.split("::")[-1].split("@")[0].replace("symbol:", ""))
+            if ":" in t:
+                norm_target_set.add(t.split(":")[-1].split("@")[0].replace("symbol:", ""))
+
+        # Candidate discovery (`cpp.py:2174-2190` + target_files union `code.py:1812`)
+        search_tokens = norm_target_set | target_stems | target_types
+        scan_files: set[str] = set(target_files)
+        dynamic_files: set[str] = set()
+        for cf_rel, meta in file_metas.items():
+            if meta.get("has_dynamic_filename"):
+                dynamic_files.add(cf_rel)
+            if cf_rel in scan_files:
+                continue
+            toks = set(meta.get("prefilter_tokens", ()))
+            if (toks & search_tokens) or meta.get("has_dynamic_filename"):
+                scan_files.add(cf_rel)
+
+        calls_by_file: dict[str, list[dict[str, Any]]] = {}
+        for cs_r in conn.execute(
+            """
+            SELECT caller_file, caller_symbol, caller_container, callee_name, receiver_expr,
+                   receiver_bound_type, arg_count, arg_types_json, line_number, is_test,
+                   is_conditional, is_dynamic
+            FROM graph_callsites
+            WHERE generation_id = ?
+            ORDER BY line_number, callsite_id
+            """,
+            (gen_id,),
+        ).fetchall():
+            calls_by_file.setdefault(str(cs_r[0]), []).append({
+                "caller_symbol": cs_r[1],
+                "caller_container": cs_r[2],
+                "callee": cs_r[3],
+                "receiver_expr": cs_r[4],
+                "receiver_bound_type": cs_r[5],
+                "arg_count": cs_r[6],
+                "arg_types": json.loads(cs_r[7] or "[]"),
+                "line": int(cs_r[8]),
+                "is_test": bool(cs_r[9]),
+                "is_conditional": bool(cs_r[10]),
+                "is_dynamic": bool(cs_r[11]),
+            })
+
+        file_audit_ctx = {
+            cf_rel: {
+                "namespace": (m := file_metas.get(cf_rel, {})).get("namespace", ""),
+                "includes": m.get("includes", ()),
+                "audit_classes": {
+                    cn: cs
+                    for cn, cs in (m.get("classes_summary") or {}).items()
+                    if cn == "AuditLogger" or "audit" in str(cs.get("namespace", "")).lower()
+                },
+            }
+            for cf_rel in scan_files
+        }
+        return self._cpp_evaluate_callsites_and_finalize(
+            scan_files=scan_files,
+            norm_target_set=norm_target_set,
+            target_types=target_types,
+            primary_target_type=primary_target_type,
+            rel_target_str=rel_target_str,
+            class_methods=class_methods,
+            class_meta_all=class_meta_all,
+            calls_by_file=calls_by_file,
+            dynamic_files=dynamic_files,
+            file_audit_ctx=file_audit_ctx,
+            symbols_analyzed=symbols_analyzed,
+            entities=entities,
+            edges=edges,
         )
 
     def _query_rust(
