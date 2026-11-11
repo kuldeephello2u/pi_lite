@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import sys
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -40,6 +41,8 @@ MAX_EVIDENCE_PAGE_SIZE = 100
 DEFAULT_EVIDENCE_PAGE_SIZE = 25
 DEFAULT_SNAPSHOT_TTL_SECONDS = 900.0
 DEFAULT_MAX_SNAPSHOTS = 64
+DEFAULT_MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
+DEFAULT_MAX_SINGLE_SNAPSHOT_BYTES = 16 * 1024 * 1024
 
 _EVIDENCE_REF_RE = re.compile(r"^ev_[a-f0-9]{24}$")
 _TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[^\sA-Za-z0-9_]|\s+")
@@ -147,6 +150,26 @@ def _split_symbol_and_path(raw: str) -> tuple[str, str]:
     return "", text
 
 
+def _estimate_deep_bytes(root_obj: Any) -> int:
+    """Iteratively estimate retained Python heap bytes for nested snapshot edge structures."""
+    seen: set[int] = set()
+    stack: list[Any] = [root_obj]
+    total = 0
+    while stack:
+        obj = stack.pop()
+        obj_id = id(obj)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+        total += sys.getsizeof(obj)
+        if isinstance(obj, dict):
+            stack.extend(obj.keys())
+            stack.extend(obj.values())
+        elif isinstance(obj, (list, tuple, set, frozenset)):
+            stack.extend(obj)
+    return total
+
+
 @dataclass(frozen=True)
 class EvidenceSnapshot:
     """Immutable point-in-time snapshot of ordered impact edges for a single query/generation."""
@@ -162,29 +185,97 @@ class EvidenceSnapshot:
     providers_completed: tuple[str, ...]
     created_at_monotonic: float
     expires_at_monotonic: float
+    estimated_bytes: int = 0
+    bound_session_id: str | None = None
     retired: bool = False
     retired_reason: str | None = None
 
 
 class EvidenceSnapshotStore:
-    """Thread-safe bounded LRU snapshot store enforcing live freshness and HMAC cursor integrity."""
+    """Thread-safe count-, byte-, and TTL-bounded LRU snapshot store with live freshness checks."""
 
     def __init__(
         self,
         *,
         max_snapshots: int = DEFAULT_MAX_SNAPSHOTS,
+        max_total_bytes: int = DEFAULT_MAX_SNAPSHOT_BYTES,
+        max_single_snapshot_bytes: int = DEFAULT_MAX_SINGLE_SNAPSHOT_BYTES,
         ttl_seconds: float = DEFAULT_SNAPSHOT_TTL_SECONDS,
         signing_key: bytes | None = None,
         time_fn: Callable[[], float] | None = None,
     ) -> None:
         self._max_snapshots = max(1, int(max_snapshots))
+        self._max_total_bytes = max(1024, int(max_total_bytes))
+        self._max_single_snapshot_bytes = min(self._max_total_bytes, max(512, int(max_single_snapshot_bytes)))
         self._ttl_seconds = max(1.0, float(ttl_seconds))
         self._signing_key = signing_key if signing_key is not None else secrets.token_bytes(32)
         self._time_fn = time_fn if time_fn is not None else time.monotonic
         self._lock = threading.Lock()
         self._snapshots: OrderedDict[str, EvidenceSnapshot] = OrderedDict()
         self._active_by_scope: dict[tuple[str, str], str] = {}
+        self._total_bytes = 0
         self._seq = 0
+        self._last_reject_reason: str | None = None
+        self._rejected_oversized_count = 0
+        self._evicted_lru_count = 0
+        self._expired_purged_count = 0
+
+    def get_stats(self) -> dict[str, Any]:
+        """Return live memory, count, and eviction telemetry for capacity auditing."""
+        with self._lock:
+            active_cnt = sum(1 for s in self._snapshots.values() if not s.retired)
+            tomb_cnt = len(self._snapshots) - active_cnt
+            return {
+                "snapshot_count": len(self._snapshots),
+                "active_count": active_cnt,
+                "retired_tombstone_count": tomb_cnt,
+                "total_bytes": self._total_bytes,
+                "max_snapshots": self._max_snapshots,
+                "max_total_bytes": self._max_total_bytes,
+                "max_single_snapshot_bytes": self._max_single_snapshot_bytes,
+                "ttl_seconds": self._ttl_seconds,
+                "rejected_oversized_count": self._rejected_oversized_count,
+                "evicted_lru_count": self._evicted_lru_count,
+                "expired_purged_count": self._expired_purged_count,
+            }
+
+    @property
+    def last_reject_reason(self) -> str | None:
+        return self._last_reject_reason
+
+    def _purge_expired_locked(self, now: float) -> None:
+        expired_refs = [
+            ref for ref, s in self._snapshots.items() if now > s.expires_at_monotonic
+        ]
+        for ref in expired_refs:
+            s = self._snapshots.pop(ref)
+            self._total_bytes = max(0, self._total_bytes - s.estimated_bytes)
+            s_key = (s.workspace_root, s.query_signature)
+            if self._active_by_scope.get(s_key) == ref:
+                self._active_by_scope.pop(s_key, None)
+            self._expired_purged_count += 1
+
+    def _retire_snap_locked(self, ref: str, snap: EvidenceSnapshot, reason: str) -> None:
+        # Release retained edge structures immediately on retirement; keep lightweight tombstone only
+        freed = snap.estimated_bytes
+        self._total_bytes = max(0, self._total_bytes - freed)
+        self._snapshots[ref] = EvidenceSnapshot(
+            evidence_ref=snap.evidence_ref,
+            generation_id=snap.generation_id,
+            workspace_root=snap.workspace_root,
+            workspace_id=snap.workspace_id,
+            source_snapshot_hash=snap.source_snapshot_hash,
+            analysis_mode=snap.analysis_mode,
+            query_signature=snap.query_signature,
+            edges=(),
+            providers_completed=snap.providers_completed,
+            created_at_monotonic=snap.created_at_monotonic,
+            expires_at_monotonic=snap.expires_at_monotonic,
+            estimated_bytes=0,
+            bound_session_id=snap.bound_session_id,
+            retired=True,
+            retired_reason=reason,
+        )
 
     def create_snapshot(
         self,
@@ -196,9 +287,11 @@ class EvidenceSnapshotStore:
         analysis_mode: str,
         providers_completed: list[str],
         source_snapshot_hash: str | None,
+        session_id: str | None = None,
     ) -> EvidenceSnapshot | None:
-        """Register an immutable snapshot when live source verification succeeded; else return None."""
+        """Register an immutable, memory-bounded snapshot when source verification succeeds; else fail closed."""
         if not source_snapshot_hash:
+            self._last_reject_reason = "DURABLE_PAGINATION_UNAVAILABLE_UNVERIFIED_SOURCE"
             return None
 
         resolved_ws = str(Path(workspace_root).resolve())
@@ -222,12 +315,21 @@ class EvidenceSnapshotStore:
                 key=_edge_sort_key,
             )
         )
+        snap_bytes = _estimate_deep_bytes(sorted_edges)
+        if snap_bytes > self._max_single_snapshot_bytes or snap_bytes > self._max_total_bytes:
+            with self._lock:
+                self._rejected_oversized_count += 1
+                self._last_reject_reason = "EVIDENCE_SNAPSHOT_EXCEEDS_MEMORY_BUDGET"
+            return None
+
         edges_digest = hashlib.sha256(format_compact_json(sorted_edges).encode("utf-8")).hexdigest()
         gen_payload = f"{ws_id}|{source_snapshot_hash}|{query_sig}|{edges_digest}"
         generation_id = hashlib.sha256(gen_payload.encode("utf-8")).hexdigest()[:32]
 
         now = self._time_fn()
         with self._lock:
+            self._last_reject_reason = None
+            self._purge_expired_locked(now)
             self._seq += 1
             ref_digest = hashlib.sha256(f"{generation_id}:{self._seq}".encode("utf-8")).hexdigest()[:24]
             evidence_ref = f"ev_{ref_digest}"
@@ -236,14 +338,19 @@ class EvidenceSnapshotStore:
             prev_ref = self._active_by_scope.get(scope_key)
             if prev_ref and prev_ref in self._snapshots:
                 prev_snap = self._snapshots[prev_ref]
-                if prev_snap.generation_id != generation_id:
-                    self._snapshots[prev_ref] = EvidenceSnapshot(
-                        **{
-                            **prev_snap.__dict__,
-                            "retired": True,
-                            "retired_reason": "SUPERSEDED_BY_NEWER_GENERATION",
-                        }
-                    )
+                if prev_snap.generation_id != generation_id and not prev_snap.retired:
+                    self._retire_snap_locked(prev_ref, prev_snap, "SUPERSEDED_BY_NEWER_GENERATION")
+
+            while self._snapshots and (
+                len(self._snapshots) >= self._max_snapshots
+                or (self._total_bytes + snap_bytes) > self._max_total_bytes
+            ):
+                evicted_ref, evicted_snap = self._snapshots.popitem(last=False)
+                self._total_bytes = max(0, self._total_bytes - evicted_snap.estimated_bytes)
+                s_key = (evicted_snap.workspace_root, evicted_snap.query_signature)
+                if self._active_by_scope.get(s_key) == evicted_ref:
+                    self._active_by_scope.pop(s_key, None)
+                self._evicted_lru_count += 1
 
             snap = EvidenceSnapshot(
                 evidence_ref=evidence_ref,
@@ -257,28 +364,23 @@ class EvidenceSnapshotStore:
                 providers_completed=tuple(providers_completed),
                 created_at_monotonic=now,
                 expires_at_monotonic=now + self._ttl_seconds,
+                estimated_bytes=snap_bytes,
+                bound_session_id=session_id or None,
             )
             self._snapshots[evidence_ref] = snap
             self._snapshots.move_to_end(evidence_ref)
+            self._total_bytes += snap_bytes
             self._active_by_scope[scope_key] = evidence_ref
-
-            while len(self._snapshots) > self._max_snapshots:
-                evicted_ref, evicted_snap = self._snapshots.popitem(last=False)
-                s_key = (evicted_snap.workspace_root, evicted_snap.query_signature)
-                if self._active_by_scope.get(s_key) == evicted_ref:
-                    self._active_by_scope.pop(s_key, None)
 
         return snap
 
     def retire_generation(self, evidence_ref: str, reason: str = "RETIRED_BY_CALLER") -> bool:
-        """Explicitly mark a snapshot generation retired (used for lifecycle & concurrency safety)."""
+        """Explicitly retire a generation and release its retained edge payload."""
         with self._lock:
             snap = self._snapshots.get(evidence_ref)
             if snap is None:
                 return False
-            self._snapshots[evidence_ref] = EvidenceSnapshot(
-                **{**snap.__dict__, "retired": True, "retired_reason": reason}
-            )
+            self._retire_snap_locked(evidence_ref, snap, reason)
             return True
 
     def sign_cursor(
@@ -333,9 +435,11 @@ class EvidenceSnapshotStore:
         relationship: str | None = None,
         min_confidence: float | None = None,
         workspace: str | None = None,
+        raw_workspace_arg: str | None = None,
+        session_id: str | None = None,
         allowed_workspace_roots: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
-        """Validate boundary, freshness, generation, and cursor integrity; return deterministic edge page."""
+        """Validate boundary, freshness, generation, session, and cursor integrity; return deterministic edge page."""
         if not isinstance(evidence_ref, str) or not _EVIDENCE_REF_RE.match(evidence_ref):
             raise EvidenceAccessError(
                 "INVALID_EVIDENCE_REF",
@@ -351,9 +455,35 @@ class EvidenceSnapshotStore:
         if min_confidence is not None and (min_confidence < 0.0 or min_confidence > 1.0):
             raise EvidenceAccessError("INVALID_FILTER", "min_confidence must be between 0.0 and 1.0.")
 
+        # Validate caller-supplied workspace before store lookup so null/symlink escapes fail closed early
+        check_ws = raw_workspace_arg if raw_workspace_arg is not None else workspace
+        if check_ws is not None:
+            if "\x00" in check_ws:
+                raise EvidenceAccessError("WORKSPACE_BOUNDARY_VIOLATION", "Invalid workspace path.")
+            ws_norm_abs = os.path.normpath(os.path.abspath(check_ws))
+            if raw_workspace_arg is not None and os.path.islink(ws_norm_abs):
+                raise EvidenceAccessError(
+                    "WORKSPACE_BOUNDARY_VIOLATION",
+                    "Symlinked workspace roots are rejected for evidence retrieval.",
+                )
+            caller_ws_resolved = str(Path(check_ws).resolve())
+            if allowed_workspace_roots:
+                if not any(
+                    is_subpath(os.path.abspath(allowed_root), ws_norm_abs)
+                    and is_subpath(str(Path(allowed_root).resolve()), caller_ws_resolved)
+                    for allowed_root in allowed_workspace_roots
+                ):
+                    raise EvidenceAccessError(
+                        "WORKSPACE_BOUNDARY_VIOLATION",
+                        "Requested workspace is outside authorized workspace boundaries.",
+                    )
+        else:
+            caller_ws_resolved = None
+
+        now = self._time_fn()
         with self._lock:
             snap = self._snapshots.get(evidence_ref)
-            if snap is not None:
+            if snap is not None and not snap.retired and now <= snap.expires_at_monotonic:
                 self._snapshots.move_to_end(evidence_ref)
 
         if snap is None:
@@ -366,29 +496,42 @@ class EvidenceSnapshotStore:
                 "RETIRED_GENERATION",
                 f"Evidence generation '{snap.generation_id}' is retired ({snap.retired_reason}).",
             )
-        if self._time_fn() > snap.expires_at_monotonic:
+        if now > snap.expires_at_monotonic:
+            with self._lock:
+                cur_s = self._snapshots.get(evidence_ref)
+                if cur_s is not None and now > cur_s.expires_at_monotonic:
+                    self._snapshots.pop(evidence_ref, None)
+                    self._total_bytes = max(0, self._total_bytes - cur_s.estimated_bytes)
+                    s_key = (cur_s.workspace_root, cur_s.query_signature)
+                    if self._active_by_scope.get(s_key) == evidence_ref:
+                        self._active_by_scope.pop(s_key, None)
+                    self._expired_purged_count += 1
             raise EvidenceAccessError(
                 "EXPIRED_EVIDENCE",
                 f"Evidence snapshot '{evidence_ref}' exceeded its TTL and expired.",
             )
 
-        # Workspace validation & escape protection
-        if workspace is not None:
-            if "\x00" in workspace:
-                raise EvidenceAccessError("WORKSPACE_BOUNDARY_VIOLATION", "Invalid workspace path.")
-            req_ws_resolved = str(Path(workspace).resolve())
-            if req_ws_resolved != snap.workspace_root:
-                raise EvidenceAccessError(
-                    "WORKSPACE_MISMATCH",
-                    "Requested workspace does not match the snapshot's bound workspace.",
-                )
+        if caller_ws_resolved is not None and caller_ws_resolved != snap.workspace_root:
+            raise EvidenceAccessError(
+                "WORKSPACE_MISMATCH",
+                "Requested or active workspace does not match the snapshot's bound workspace.",
+            )
 
         if allowed_workspace_roots:
-            if not any(is_subpath(allowed_root, snap.workspace_root) for allowed_root in allowed_workspace_roots):
+            if not any(
+                is_subpath(str(Path(allowed_root).resolve()), snap.workspace_root)
+                for allowed_root in allowed_workspace_roots
+            ):
                 raise EvidenceAccessError(
                     "WORKSPACE_BOUNDARY_VIOLATION",
                     "Snapshot workspace is outside authorized workspace boundaries.",
                 )
+
+        if snap.bound_session_id and session_id != snap.bound_session_id:
+            raise EvidenceAccessError(
+                "SESSION_MISMATCH",
+                "Caller session_id does not match the snapshot's bound session.",
+            )
 
         if not Path(snap.workspace_root).is_dir():
             raise EvidenceAccessError(
@@ -581,6 +724,7 @@ def build_unified_impact_summary_payload(
     max_output_tokens: int | None = None,
     store: EvidenceSnapshotStore | None = None,
     analysis_mode: str = "LIVE_COLD_AST",
+    session_id: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build `r2a.summary.v1` or `r2a.evidence.v1` structured data & metadata for `analyze_unified_impact`.
 
@@ -604,6 +748,7 @@ def build_unified_impact_summary_payload(
         analysis_mode=analysis_mode,
         providers_completed=providers_completed,
         source_snapshot_hash=snap_hash,
+        session_id=session_id,
     )
 
     rel_counts: dict[str, int] = {}
@@ -653,18 +798,24 @@ def build_unified_impact_summary_payload(
             "next_step": f"get_impact_evidence(evidence_ref='{ev_snap.evidence_ref}')" if len(ev_snap.edges) > 0 else None,
         }
     else:
+        reject_reason = (
+            active_store.last_reject_reason
+            or live_snap.invalid_reason
+            or "SNAPSHOT_UNAVAILABLE"
+        )
+        is_budget_reject = reject_reason == "EVIDENCE_SNAPSHOT_EXCEEDS_MEMORY_BUDGET"
         provenance_block = {
-            "source_snapshot_hash": None,
+            "source_snapshot_hash": snap_hash[:16] if snap_hash else None,
             "generation_id": None,
-            "freshness": "UNVERIFIED",
+            "freshness": "FRESH_LIVE_SNAPSHOT" if is_budget_reject else "UNVERIFIED",
             "durable_pagination_available": False,
-            "unverified_reason": live_snap.invalid_reason or "SNAPSHOT_UNAVAILABLE",
+            "unverified_reason": None if is_budget_reject else reject_reason,
         }
         evidence_block = {
             "available": False,
             "evidence_ref": None,
             "total_edges": len(edges),
-            "reason": "DURABLE_PAGINATION_UNAVAILABLE_UNVERIFIED_SOURCE",
+            "reason": reject_reason if is_budget_reject else "DURABLE_PAGINATION_UNAVAILABLE_UNVERIFIED_SOURCE",
         }
 
     direct_callers = impacted_code.get("direct_callers") or []

@@ -846,6 +846,7 @@ async def analyze_unified_impact(
             verbosity=verbosity,
             max_results=max_results,
             max_output_tokens=max_output_tokens,
+            session_id=session_id,
         )
     except PresentationBudgetError as err:
         return _presentation_error_response(
@@ -879,11 +880,13 @@ async def get_impact_evidence(
     relationship: str | None = None,
     min_confidence: float | None = None,
     workspace: str | None = None,
+    session_id: str | None = None,
 ) -> str:
     """Retrieve deterministic, generation-verified paginated impact edges referenced by a compact summary response."""
     start = perf_counter()
     env_allowed = os.environ.get("PI_LITE_ALLOWED_ROOT")
     allowed_roots = (env_allowed,) if env_allowed else None
+    caller_root = target_root(workspace)
     try:
         page_payload = DEFAULT_EVIDENCE_STORE.fetch_page(
             evidence_ref=evidence_ref,
@@ -891,7 +894,9 @@ async def get_impact_evidence(
             page_size=page_size,
             relationship=relationship,
             min_confidence=min_confidence,
-            workspace=workspace,
+            workspace=caller_root,
+            raw_workspace_arg=workspace,
+            session_id=session_id,
             allowed_workspace_roots=allowed_roots,
         )
     except EvidenceAccessError as err:

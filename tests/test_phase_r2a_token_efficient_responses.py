@@ -202,6 +202,7 @@ async def test_verbosity_evidence_mode_and_filters(tmp_path: Path) -> None:
             evidence_ref=edata["evidence"]["evidence_ref"],
             cursor=next_cur,
             page_size=10,
+            workspace=str(tmp_path),
         )
     )
     assert page2["data"]["page"]["offset"] == 1
@@ -213,6 +214,7 @@ async def test_verbosity_evidence_mode_and_filters(tmp_path: Path) -> None:
             evidence_ref=edata["evidence"]["evidence_ref"],
             relationship="calls",
             page_size=10,
+            workspace=str(tmp_path),
         )
     )
     assert all(e["relationship"] == "calls" for e in calls_only["data"]["edges"])
@@ -351,31 +353,33 @@ async def test_adversarial_cursor_tampering_staleness_and_workspace_isolation(tm
 
     # 1. Tampered HMAC signature
     tampered_cur = cur1[:-4] + ("0000" if cur1[-4:] != "0000" else "ffff")
-    bad_cur_res = json.loads(await get_impact_evidence(evidence_ref=ev1, cursor=tampered_cur, page_size=1))
+    bad_cur_res = json.loads(await get_impact_evidence(evidence_ref=ev1, cursor=tampered_cur, page_size=1, workspace=str(ws1)))
     assert bad_cur_res["data"]["error_code"] == "INVALID_OR_TAMPERED_CURSOR"
 
     # 2. Malformed cursor string
-    malformed = json.loads(await get_impact_evidence(evidence_ref=ev1, cursor="not-a-cursor"))
+    malformed = json.loads(await get_impact_evidence(evidence_ref=ev1, cursor="not-a-cursor", workspace=str(ws1)))
     assert malformed["data"]["error_code"] == "INVALID_OR_TAMPERED_CURSOR"
 
     # 3. Cross-evidence cursor replay
-    cross_cur = json.loads(await get_impact_evidence(evidence_ref=ev2, cursor=cur1, page_size=1))
+    cross_cur = json.loads(await get_impact_evidence(evidence_ref=ev2, cursor=cur1, page_size=1, workspace=str(ws2)))
     assert cross_cur["data"]["error_code"] == "CURSOR_EVIDENCE_MISMATCH"
 
     # 4. Raw file path / SQL injection as evidence_ref
     raw_path_ev = json.loads(await get_impact_evidence(evidence_ref="../../etc/passwd"))
     assert raw_path_ev["data"]["error_code"] == "INVALID_EVIDENCE_REF"
 
-    # 5. Workspace mismatch / escape
+    # 5. Workspace mismatch / escape (explicit wrong workspace AND omitted workspace!)
     ws_mismatch = json.loads(await get_impact_evidence(evidence_ref=ev1, workspace=str(ws2)))
     assert ws_mismatch["data"]["error_code"] == "WORKSPACE_MISMATCH"
+    omitted_ws = json.loads(await get_impact_evidence(evidence_ref=ev1))
+    assert omitted_ws["data"]["error_code"] == "WORKSPACE_MISMATCH"
 
     # 6. Out-of-bounds page_size
-    bad_ps = json.loads(await get_impact_evidence(evidence_ref=ev1, page_size=0))
+    bad_ps = json.loads(await get_impact_evidence(evidence_ref=ev1, page_size=0, workspace=str(ws1)))
     assert bad_ps["data"]["error_code"] == "INVALID_PAGE_SIZE"
 
     # 7. Filter mismatch with valid cursor
-    flt_mismatch = json.loads(await get_impact_evidence(evidence_ref=ev1, cursor=cur1, relationship="calls", page_size=1))
+    flt_mismatch = json.loads(await get_impact_evidence(evidence_ref=ev1, cursor=cur1, relationship="calls", page_size=1, workspace=str(ws1)))
     assert flt_mismatch["data"]["error_code"] == "CURSOR_FILTER_MISMATCH"
 
     # 8. Live source mutation -> STALE_SOURCE_SNAPSHOT on retrieval, then superseded gen -> RETIRED_GENERATION
@@ -385,7 +389,7 @@ async def test_adversarial_cursor_tampering_staleness_and_workspace_isolation(tm
         "    return target_fn(99)\n",
         encoding="utf-8",
     )
-    stale_res = json.loads(await get_impact_evidence(evidence_ref=ev1, page_size=1))
+    stale_res = json.loads(await get_impact_evidence(evidence_ref=ev1, page_size=1, workspace=str(ws1)))
     assert stale_res["data"]["error_code"] == "STALE_SOURCE_SNAPSHOT"
 
     # Even before explicit access, creating a newer generation retires prior snapshot
@@ -401,7 +405,7 @@ async def test_adversarial_cursor_tampering_staleness_and_workspace_isolation(tm
         )
     )
     assert s1_new["data"]["provenance"]["generation_id"] != s1["data"]["provenance"]["generation_id"]
-    retired_res = json.loads(await get_impact_evidence(evidence_ref=ev1, page_size=1))
+    retired_res = json.loads(await get_impact_evidence(evidence_ref=ev1, page_size=1, workspace=str(ws1)))
     assert retired_res["data"]["error_code"] == "RETIRED_GENERATION"
 
 
