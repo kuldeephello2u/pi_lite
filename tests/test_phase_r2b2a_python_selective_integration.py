@@ -295,6 +295,22 @@ def test_r2b2a_same_count_content_digest_and_corruption_matrix(tmp_path: Path) -
     r7 = WholeGraphQueryEngine(WholeGraphIndexStore(p7)).query(ws, ["pkg/core.py"], ["step"], query_mode="selective_projected_with_fallback")
     assert r7.status == ReconstructionStatus.REJECTED_CORRUPT_INDEX.value
 
+    # 6. Warm same-store verified-stamp cache MUST invalidate immediately on external DB write
+    p8 = _clone_db("warm_then_tamper")
+    same_store = WholeGraphIndexStore(p8)
+    same_eng = WholeGraphQueryEngine(same_store)
+    ok1 = same_eng.query(ws, ["pkg/core.py"], ["step"], query_mode="selective_projected")
+    ok2 = same_eng.query(ws, ["pkg/core.py"], ["step"], query_mode="selective_projected")
+    assert ok1.status == ReconstructionStatus.RECONSTRUCTED.value
+    assert ok2.status == ReconstructionStatus.RECONSTRUCTED.value
+    with sqlite3.connect(str(p8)) as c:
+        row = c.execute("SELECT gen_seq, file_id FROM wg_py_prefilter_tokens WHERE token='step' LIMIT 1").fetchone()
+        c.execute("UPDATE wg_py_prefilter_tokens SET token='__evil_warm__' WHERE gen_seq=? AND token='step' AND file_id=?", row)
+        c.commit()
+    after_tamper = same_eng.query(ws, ["pkg/core.py"], ["step"], query_mode="selective_projected")
+    assert after_tamper.status == ReconstructionStatus.REJECTED_CORRUPT_INDEX.value
+    assert "R2B_PROJECTION_DIGEST_MISMATCH:wg_py_prefilter_tokens" in after_tamper.reason
+
 
 def test_r2b2a_v1_v2_compatibility_rollback_and_feature_disablement(tmp_path: Path) -> None:
     ws = tmp_path / "compat_ws"

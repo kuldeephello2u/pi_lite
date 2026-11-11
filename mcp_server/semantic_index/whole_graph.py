@@ -26,6 +26,7 @@ import posixpath
 import re
 import resource
 import sqlite3
+import threading
 import time
 from typing import Any, Iterator, Mapping, Optional, Sequence
 
@@ -435,6 +436,28 @@ def _edge_id(source_uid: str, target_uid: str, rel: str, line_no: Optional[int],
 # ---------------------------------------------------------------------------
 
 
+def _read_db_mutation_stamp(db_path: Path) -> Optional[tuple[Any, ...]]:
+    """Return a cheap (<0.05ms) stat + SQLite header + WAL stamp detecting any DB/WAL write."""
+    try:
+        st = db_path.stat()
+        with open(db_path, "rb") as fh:
+            fh.seek(24)
+            hdr = fh.read(20)
+        wal_p = Path(f"{db_path}-wal")
+        wal_sig: Optional[tuple[Any, ...]] = None
+        if wal_p.exists():
+            try:
+                wst = wal_p.stat()
+                with open(wal_p, "rb") as wfh:
+                    whdr = wfh.read(32)
+                wal_sig = (wst.st_size, wst.st_mtime_ns, whdr)
+            except OSError:
+                return None
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, hdr, wal_sig)
+    except OSError:
+        return None
+
+
 class WholeGraphIndexStore:
     """Isolated generation-safe relational SQLite store for Phase 12B.4b/R2B.2A whole-graph storage."""
 
@@ -448,6 +471,8 @@ class WholeGraphIndexStore:
         self.db_path = Path(db_path).resolve()
         self.enable_python_projections = bool(enable_python_projections)
         self.strict_schema_version = bool(strict_schema_version)
+        self._proj_verify_lock = threading.Lock()
+        self._verified_proj_stamps: dict[tuple[str, int], tuple[Any, ...]] = {}
 
     @property
     def effective_schema_version(self) -> str:
@@ -3878,36 +3903,46 @@ _PROJ_DIGEST_TABLES: tuple[str, ...] = (
 )
 
 
-def _sql_text_sig(col: str) -> str:
-    """Compact overflow-safe SQLite integer signature over live text columns (no UDF needed)."""
-    return (
-        f"(COALESCE(length({col}), -1) * 1009"
-        f" + COALESCE(unicode({col}), 0) * 31"
-        f" + COALESCE(unicode(substr({col}, 2, 1)), 0) * 37"
-        f" + COALESCE(unicode(substr({col}, max(1, (length({col}) + 2) / 3), 1)), 0) * 41"
-        f" + COALESCE(unicode(substr({col}, max(1, (2 * length({col}) + 2) / 3), 1)), 0) * 43"
-        f" + COALESCE(unicode(substr({col}, max(1, length({col})), 1)), 0) * 47)"
-    )
+def _sql_text_sig(col: str, *, mode: str = "fast") -> str:
+    """Fast overflow-safe SQLite integer signature over live text columns (no UDF needed)."""
+    if mode == "full":
+        return (
+            f"(COALESCE(length({col}), -1) * 1009"
+            f" + COALESCE(unicode({col}), 0) * 31"
+            f" + COALESCE(unicode(substr({col}, 2, 1)), 0) * 37"
+            f" + COALESCE(unicode(substr({col}, max(1, (length({col}) + 2) / 3), 1)), 0) * 41"
+            f" + COALESCE(unicode(substr({col}, max(1, (2 * length({col}) + 2) / 3), 1)), 0) * 43"
+            f" + COALESCE(unicode(substr({col}, -1, 1)), 0) * 47)"
+        )
+    base = f"(COALESCE(length({col}), -1) * 131 + COALESCE(unicode({col}), 0) * 31"
+    if mode == "tail":
+        base += f" + COALESCE(unicode(substr({col}, -1, 1)), 0) * 47"
+    elif mode == "mid_tail":
+        base += (
+            f" + COALESCE(unicode(substr({col}, max(1, (length({col}) + 1) / 2), 1)), 0) * 41"
+            f" + COALESCE(unicode(substr({col}, -1, 1)), 0) * 47"
+        )
+    return base + ")"
 
 
 _PROJ_LIVE_SQL: dict[str, str] = {
     "wg_py_file_map": (
-        f"COALESCE(SUM(file_id * 131 + ((file_id % 997) + 1) * {_sql_text_sig('rel_path')}), 0)"
+        f"COALESCE(SUM(file_id * 131 + ((file_id % 997) + 1) * {_sql_text_sig('rel_path', mode='full')}), 0)"
     ),
     "wg_py_prefilter_tokens": (
-        f"COALESCE(SUM(file_id * 131 + is_import_stem * 17 + ((file_id % 997) + 1) * (is_import_stem + 1) * {_sql_text_sig('token')}), 0)"
+        f"COALESCE(SUM(file_id * 131 + is_import_stem * 17 + ((file_id % 997) + 1) * (is_import_stem + 1) * {_sql_text_sig('token', mode='tail')}), 0)"
     ),
     "wg_py_attr_refs": (
-        f"COALESCE(SUM(file_id * 131 + seq_idx * 17 + is_self * 7 + line_number * 29 + ((file_id % 997) + 1) * ((seq_idx % 97) + 1) * ({_sql_text_sig('attr')} + {_sql_text_sig('caller')} + {_sql_text_sig('caller_cls')} + {_sql_text_sig('receiver_lower')})), 0)"
+        f"COALESCE(SUM(file_id * 131 + seq_idx * 17 + is_self * 7 + line_number * 29 + ((file_id % 997) + 1) * ((seq_idx % 97) + 1) * ({_sql_text_sig('attr', mode='fast')} + {_sql_text_sig('caller', mode='fast')} * 3 + {_sql_text_sig('caller_cls', mode='fast')} * 5 + {_sql_text_sig('receiver_lower', mode='fast')} * 7)), 0)"
     ),
     "wg_py_imports": (
-        f"COALESCE(SUM(file_id * 131 + seq_idx * 17 + is_init * 7 + COALESCE(line_number, -1) * 29 + ((file_id % 997) + 1) * ((seq_idx % 97) + 1) * ({_sql_text_sig('module')} + {_sql_text_sig('imp_name')} + {_sql_text_sig('asname')} + {_sql_text_sig('scope')})), 0)"
+        f"COALESCE(SUM(file_id * 131 + seq_idx * 17 + is_init * 7 + COALESCE(line_number, -1) * 29 + ((file_id % 997) + 1) * ((seq_idx % 97) + 1) * ({_sql_text_sig('module', mode='mid_tail')} + {_sql_text_sig('imp_name', mode='mid_tail')} * 3 + {_sql_text_sig('asname', mode='fast')} * 5 + {_sql_text_sig('scope', mode='fast')} * 7)), 0)"
     ),
     "wg_py_types": (
-        f"COALESCE(SUM(file_id * 131 + ((file_id % 997) + 1) * ({_sql_text_sig('class_name')} + {_sql_text_sig('methods_json')})), 0)"
+        f"COALESCE(SUM(file_id * 131 + ((file_id % 997) + 1) * ({_sql_text_sig('class_name', mode='full')} + {_sql_text_sig('methods_json', mode='full')} * 3)), 0)"
     ),
     "wg_py_file_ctx": (
-        f"COALESCE(SUM(file_id * 131 + ((file_id % 997) + 1) * {_sql_text_sig('ctx_json')}), 0)"
+        f"COALESCE(SUM(file_id * 131 + ((file_id % 997) + 1) * {_sql_text_sig('ctx_json', mode='fast')}), 0)"
     ),
 }
 
@@ -5155,13 +5190,14 @@ class WholeGraphQueryEngine:
         except (json.JSONDecodeError, sqlite3.Error, KeyError, TypeError, ValueError) as exc:
             return self._rej(ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, f"CorruptWholeGraphState:{exc}", t0)
 
-    @staticmethod
     def _validate_r2b_projection(
+        self,
         conn: sqlite3.Connection,
         gen_id: str,
         gen_source_hash: str,
         expected_file_count: int,
     ) -> tuple[Optional[str], Optional[str], Optional[int]]:
+        stamp = _read_db_mutation_stamp(self.store.db_path)
         required = {
             "wg_py_proj_generations",
             "wg_py_file_map",
@@ -5242,6 +5278,13 @@ class WholeGraphQueryEngine:
         if p_files != expected_file_count:
             return ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, f"R2B_PROJECTION_FILE_COUNT_MISMATCH:{p_files}!={expected_file_count}", None
 
+        digest_tuple = (p_fm_d, p_tk_d, p_at_d, p_im_d, p_ty_d, p_cx_d)
+        cache_key = (gen_id, gen_seq)
+        if stamp is not None:
+            with self.store._proj_verify_lock:
+                if self.store._verified_proj_stamps.get(cache_key) == (stamp, digest_tuple):
+                    return None, None, gen_seq
+
         checks = [
             ("wg_py_file_map", p_fm_c, p_fm_d),
             ("wg_py_prefilter_tokens", p_tk_c, p_tk_d),
@@ -5264,6 +5307,11 @@ class WholeGraphQueryEngine:
                     f"R2B_PROJECTION_DIGEST_MISMATCH:{tbl}:{act_d}!={exp_d}",
                     None,
                 )
+        if stamp is not None and _read_db_mutation_stamp(self.store.db_path) == stamp:
+            with self.store._proj_verify_lock:
+                if len(self.store._verified_proj_stamps) >= 16:
+                    self.store._verified_proj_stamps.clear()
+                self.store._verified_proj_stamps[cache_key] = (stamp, digest_tuple)
         return None, None, gen_seq
 
     def _query_python(
