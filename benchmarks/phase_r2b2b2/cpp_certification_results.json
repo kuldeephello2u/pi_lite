@@ -1,0 +1,296 @@
+{
+  "external_eval_cpp_inventory": [
+    {
+      "name": "fmt_repo",
+      "cpp_files": 67,
+      "bytes": 2437958
+    },
+    {
+      "name": "rxdart_repo",
+      "cpp_files": 2,
+      "bytes": 141
+    }
+  ],
+  "scaling_corpus_limitation": "external_eval/fmt_repo (67 C++ files, 2,437,958 B) is the largest C++ repository available in the approved workspace; no multi-hundred-file C++ corpus is present.",
+  "build_and_storage": {
+    "fmt_files": 67,
+    "v1_full_build_ms": 2673.208,
+    "v2_full_build_ms": 2594.47,
+    "build_overhead_pct": -2.95,
+    "v2_inc_noop_ms": 53.121,
+    "v2_inc_1file_edit": {
+      "dirty_files": 22,
+      "reused_files": 45,
+      "total_build_ms": 924.464,
+      "parse_ms": 471.313,
+      "persist_ms": 367.119
+    },
+    "v1_db_bytes": 13950976,
+    "v2_db_bytes": 14528512,
+    "db_growth_bytes": 577536,
+    "db_growth_pct": 4.14,
+    "validation_overhead": {
+      "runs": 20,
+      "p50_ms": 9.35,
+      "p95_ms": 22.859,
+      "mean_ms": 10.756
+    }
+  },
+  "fmt_targets": {
+    "fmt_vformat": {
+      "parity": {
+        "exact_parity_all_modes": true
+      },
+      "legacy_orig_fp": {
+        "runs": 20,
+        "p50": 181.22,
+        "p95": 226.64,
+        "p99": 233.41,
+        "min": 142.54,
+        "max": 235.11,
+        "stdev": 29.38,
+        "first_total_ms": 205.377,
+        "first_cpu_ms": 199.516,
+        "first_status": "RECONSTRUCTED",
+        "warm_mean_cpu_ms": 182.581,
+        "fp_p50_ms": 25.4,
+        "tr_p50_ms": 154.61
+      },
+      "legacy_fast_fp": {
+        "runs": 20,
+        "p50": 146.98,
+        "p95": 193.64,
+        "p99": 193.79,
+        "min": 128.49,
+        "max": 193.83,
+        "stdev": 21.77,
+        "first_total_ms": 161.733,
+        "first_cpu_ms": 161.853,
+        "first_status": "RECONSTRUCTED",
+        "warm_mean_cpu_ms": 153.25,
+        "fp_p50_ms": 8.2,
+        "tr_p50_ms": 138.01
+      },
+      "selective_orig_fp": {
+        "runs": 20,
+        "p50": 41.89,
+        "p95": 45.54,
+        "p99": 47.63,
+        "min": 41.57,
+        "max": 48.15,
+        "stdev": 1.6,
+        "first_total_ms": 42.385,
+        "first_cpu_ms": 42.67,
+        "first_status": "RECONSTRUCTED",
+        "warm_mean_cpu_ms": 42.692,
+        "fp_p50_ms": 22.04,
+        "tr_p50_ms": 18.99
+      },
+      "selective_fast_fp": {
+        "runs": 20,
+        "p50": 33.1,
+        "p95": 35.13,
+        "p99": 35.36,
+        "min": 27.7,
+        "max": 35.41,
+        "stdev": 2.93,
+        "first_total_ms": 28.342,
+        "first_cpu_ms": 28.605,
+        "first_status": "RECONSTRUCTED",
+        "warm_mean_cpu_ms": 31.915,
+        "fp_p50_ms": 8.75,
+        "tr_p50_ms": 22.75
+      },
+      "selective_with_fallback_fast_fp": {
+        "runs": 20,
+        "p50": 33.09,
+        "p95": 34.67,
+        "p99": 34.73,
+        "min": 32.67,
+        "max": 34.75,
+        "stdev": 0.64,
+        "first_total_ms": 33.373,
+        "first_cpu_ms": 34.294,
+        "first_status": "RECONSTRUCTED",
+        "warm_mean_cpu_ms": 33.762,
+        "fp_p50_ms": 9.43,
+        "tr_p50_ms": 22.82
+      },
+      "equal_freshness_speedup_orig_fp_p95x": 4.98,
+      "equal_freshness_speedup_fast_fp_p95x": 5.51,
+      "headline_speedup_legacy_orig_vs_sel_fast_p95x": 6.45
+    },
+    "fmt_format_to_n": {
+      "parity": {
+        "exact_parity_all_modes": true
+      },
+      "legacy_orig_fp": {
+        "runs": 20,
+        "p50": 162.99,
+        "p95": 209.71,
+        "p99": 214.63,
+        "min": 143.22,
+        "max": 215.86,
+        "stdev": 22.54,
+        "first_total_ms": 159.605,
+        "first_cpu_ms": 160.014,
+        "first_status": "RECONSTRUCTED",
+        "warm_mean_cpu_ms": 168.132,
+        "fp_p50_ms": 22.7,
+        "tr_p50_ms": 139.86
+      },
+      "legacy_fast_fp": {
+        "runs": 20,
+        "p50": 150.46,
+        "p95": 193.22,
+        "p99": 196.54,
+        "min": 129.85,
+        "max": 197.37,
+        "stdev": 21.67,
+        "first_total_ms": 129.424,
+        "first_cpu_ms": 129.781,
+        "first_status": "RECONSTRUCTED",
+        "warm_mean_cpu_ms": 154.218,
+        "fp_p50_ms": 8.34,
+        "tr_p50_ms": 141.04
+      },
+      "selective_orig_fp": {
+        "runs": 20,
+        "p50": 49.13,
+        "p95": 49.77,
+        "p99": 49.98,
+        "min": 41.68,
+        "max": 50.03,
+        "stdev": 2.9,
+        "first_total_ms": 45.25,
+        "first_cpu_ms": 45.533,
+        "first_status": "RECONSTRUCTED",
+        "warm_mean_cpu_ms": 48.216,
+        "fp_p50_ms": 25.08,
+        "tr_p50_ms": 22.49
+      },
+      "selective_fast_fp": {
+        "runs": 20,
+        "p50": 32.86,
+        "p95": 35.39,
+        "p99": 35.8,
+        "min": 27.54,
+        "max": 35.9,
+        "stdev": 2.19,
+        "first_total_ms": 33.218,
+        "first_cpu_ms": 33.506,
+        "first_status": "RECONSTRUCTED",
+        "warm_mean_cpu_ms": 32.926,
+        "fp_p50_ms": 9.15,
+        "tr_p50_ms": 22.79
+      },
+      "selective_with_fallback_fast_fp": {
+        "runs": 20,
+        "p50": 27.73,
+        "p95": 28.7,
+        "p99": 28.8,
+        "min": 27.32,
+        "max": 28.82,
+        "stdev": 0.39,
+        "first_total_ms": 27.956,
+        "first_cpu_ms": 28.204,
+        "first_status": "RECONSTRUCTED",
+        "warm_mean_cpu_ms": 28.063,
+        "fp_p50_ms": 8.09,
+        "tr_p50_ms": 18.82
+      },
+      "equal_freshness_speedup_orig_fp_p95x": 4.21,
+      "equal_freshness_speedup_fast_fp_p95x": 5.46,
+      "headline_speedup_legacy_orig_vs_sel_fast_p95x": 5.93
+    }
+  },
+  "cold_subprocess": {
+    "legacy_v1_orig_fp": {
+      "status": "RECONSTRUCTED",
+      "vmhwm_before_mb": 29.82,
+      "vmhwm_after_mb": 78.5,
+      "vmhwm_delta_mb": 48.68,
+      "tracemalloc_peak_mb": 20.76,
+      "total_ms": 1095.46,
+      "fp_ms": 65.804,
+      "tr_ms": 1028.096
+    },
+    "legacy_v1_fast_fp": {
+      "status": "RECONSTRUCTED",
+      "vmhwm_before_mb": 29.82,
+      "vmhwm_after_mb": 78.38,
+      "vmhwm_delta_mb": 48.56,
+      "tracemalloc_peak_mb": 20.74,
+      "total_ms": 1003.32,
+      "fp_ms": 16.124,
+      "tr_ms": 985.094
+    },
+    "selective_v2_orig_fp": {
+      "status": "RECONSTRUCTED",
+      "vmhwm_before_mb": 29.94,
+      "vmhwm_after_mb": 33.43,
+      "vmhwm_delta_mb": 3.49,
+      "tracemalloc_peak_mb": 1.08,
+      "total_ms": 222.716,
+      "fp_ms": 65.037,
+      "tr_ms": 156.131
+    },
+    "selective_v2_fast_fp": {
+      "status": "RECONSTRUCTED",
+      "vmhwm_before_mb": 29.84,
+      "vmhwm_after_mb": 33.51,
+      "vmhwm_delta_mb": 3.67,
+      "tracemalloc_peak_mb": 1.06,
+      "total_ms": 171.874,
+      "fp_ms": 14.146,
+      "tr_ms": 156.062
+    }
+  },
+  "broader_cpp_repos": [
+    {
+      "repo": "phase11_cpp",
+      "files": 8,
+      "status": "RECONSTRUCTED",
+      "legacy_ms": 9.406,
+      "selective_ms": 6.443,
+      "edges": 4,
+      "exact_parity": true
+    },
+    {
+      "repo": "phase11_transfer_cpp",
+      "files": 7,
+      "status": "RECONSTRUCTED",
+      "legacy_ms": 3.557,
+      "selective_ms": 2.799,
+      "edges": 4,
+      "exact_parity": true
+    },
+    {
+      "repo": "phase11_holdout_cpp",
+      "files": 8,
+      "status": "RECONSTRUCTED",
+      "legacy_ms": 3.828,
+      "selective_ms": 2.891,
+      "edges": 4,
+      "exact_parity": true
+    },
+    {
+      "repo": "phase11_blind_cpp",
+      "files": 8,
+      "status": "RECONSTRUCTED",
+      "legacy_ms": 5.955,
+      "selective_ms": 3.996,
+      "edges": 4,
+      "exact_parity": true
+    },
+    {
+      "repo": "phase_r2b2b2_accuracy_corpus",
+      "files": 16,
+      "status": "RECONSTRUCTED",
+      "legacy_ms": 7.223,
+      "selective_ms": 4.886,
+      "edges": 6,
+      "exact_parity": true
+    }
+  ]
+}

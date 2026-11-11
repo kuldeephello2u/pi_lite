@@ -1,0 +1,417 @@
+"""Phase R2B.2B2 — Independent C++ Semantic Accuracy & Parity Evaluator."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+from typing import Any
+
+PI_LITE_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(PI_LITE_ROOT) not in sys.path:
+    sys.path.insert(0, str(PI_LITE_ROOT))
+
+from benchmarks.phase_r2b2a.run_phase_r2b2a_benchmark import compare_reports
+from mcp_server.semantic_index import ReconstructionStatus
+from mcp_server.semantic_index.whole_graph import (
+    WholeGraphIndexBuilder,
+    WholeGraphIndexStore,
+    WholeGraphQueryEngine,
+)
+
+CORPUS_DIR = PI_LITE_ROOT / "tests" / "fixtures" / "phase_r2b2b2" / "cpp_accuracy_corpus"
+MANIFEST_PATH = CORPUS_DIR / "ground_truth_manifest.json"
+DEFAULT_OUT_PATH = PI_LITE_ROOT / "benchmarks" / "phase_r2b2b2" / "cpp_accuracy_report.json"
+
+
+def run_compiler_ground_truth_checks(corpus_dir: Path = CORPUS_DIR) -> dict[str, Any]:
+    """Use clang++ (dev/audit check only; zero production dependency) to validate C++17 ground truth."""
+    clang = shutil.which("clang++")
+    if not clang:
+        return {"available": False, "reason": "clang++ not found"}
+
+    tu_files = sorted(
+        [str(p.relative_to(corpus_dir)) for p in (corpus_dir / "src").glob("*.cpp")]
+        + [str(p.relative_to(corpus_dir)) for p in (corpus_dir / "tests").glob("*.cpp")]
+    )
+    res_default = subprocess.run(
+        [clang, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-fsyntax-only", "-Iinclude", *tu_files],
+        cwd=str(corpus_dir),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    res_exp = subprocess.run(
+        [
+            clang,
+            "-std=c++17",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-DENABLE_EXPERIMENTAL_AUDIT",
+            "-fsyntax-only",
+            "-Iinclude",
+            *tu_files,
+        ],
+        cwd=str(corpus_dir),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    # Preprocessor check proving AUDIT_EMIT(u) expands to telemetry::emit_event(u)
+    prep = subprocess.run(
+        [clang, "-std=c++17", "-E", "-P", "-DENABLE_EXPERIMENTAL_AUDIT", "-Iinclude", "src/templates_and_macros.cpp"],
+        cwd=str(corpus_dir),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    macro_expanded = "telemetry::emit_event(u)" in prep.stdout and "telemetry::emit_event(777)" in prep.stdout
+    return {
+        "available": True,
+        "compiler": clang,
+        "tu_count": len(tu_files),
+        "default_syntax_zero_warnings": res_default.returncode == 0,
+        "experimental_macro_syntax_zero_warnings": res_exp.returncode == 0,
+        "macro_and_ifdef_preprocessor_verified": bool(prep.returncode == 0 and macro_expanded),
+        "default_stderr": res_default.stderr.strip(),
+        "experimental_stderr": res_exp.stderr.strip(),
+    }
+
+
+_KIND_TO_EDGE_CLASSES: dict[str, set[str]] = {
+    "direct_caller": {"direct_call", "direct_caller"},
+    "test_caller": {"test_coverage", "test_caller"},
+    "indirect_dispatch": {"indirect_dispatch"},
+    "package_export_exposure": {"package_export_exposure"},
+    "conditional_compilation_candidate": {"conditional_compilation_candidate"},
+    "dynamic_dispatch_candidate": {"dynamic_dispatch_candidate"},
+}
+
+
+def _edge_matches_kind(edge: dict[str, Any], kind: str) -> bool:
+    cls = str(edge.get("classification") or "")
+    rel = str(edge.get("relationship") or "")
+    if cls in _KIND_TO_EDGE_CLASSES.get(kind, {kind}):
+        return True
+    if kind == "package_export_exposure" and rel == "exposes_package":
+        return True
+    if kind == "test_caller" and rel == "tests":
+        return True
+    return False
+
+
+def _edge_matches_sub(edge: dict[str, Any], substr: str) -> bool:
+    hay = " ".join(
+        str(x or "")
+        for x in (
+            edge.get("source"),
+            edge.get("target"),
+            edge.get("evidence"),
+            edge.get("classification"),
+        )
+    )
+    return substr in hay
+
+
+def _entity_matches_sub(ent: dict[str, Any], substr: str) -> bool:
+    hay = " ".join(str(x or "") for x in (ent.get("id"), ent.get("name"), ent.get("path"), ent.get("classification")))
+    return substr in hay
+
+
+def evaluate_accuracy_corpus(
+    corpus_dir: Path = CORPUS_DIR,
+    manifest_path: Path = MANIFEST_PATH,
+) -> dict[str, Any]:
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    compiler_ref = run_compiler_ground_truth_checks(corpus_dir)
+
+    with tempfile.TemporaryDirectory(prefix="r2b2b2_acc_") as td:
+        db_path = Path(td) / "cpp_accuracy.db"
+        store = WholeGraphIndexStore(db_path, enable_cpp_projections=True)
+        build_metrics = WholeGraphIndexBuilder(store).build_full(corpus_dir, "cpp")
+        engine = WholeGraphQueryEngine(store)
+
+        case_results: list[dict[str, Any]] = []
+        by_category: dict[str, dict[str, int]] = {}
+        group_totals: dict[str, dict[str, int]] = {
+            "static_determinable": {
+                "tp": 0,
+                "fp": 0,
+                "fn": 0,
+                "verified_emitted": 0,
+                "conditional_emitted": 0,
+                "unresolved_or_heuristic_emitted": 0,
+                "incorrect_confidence_count": 0,
+            },
+            "conditional_macro_or_heuristic": {
+                "tp": 0,
+                "fp": 0,
+                "fn": 0,
+                "verified_emitted": 0,
+                "conditional_emitted": 0,
+                "unresolved_or_heuristic_emitted": 0,
+                "incorrect_confidence_count": 0,
+            },
+        }
+        parity_all_ok = True
+
+        def _bump_cat(cat: str, key: str, val: int = 1) -> None:
+            b = by_category.setdefault(
+                cat,
+                {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "verified_emitted": 0,
+                    "conditional_emitted": 0,
+                    "unresolved_or_heuristic_emitted": 0,
+                    "incorrect_confidence_count": 0,
+                },
+            )
+            b[key] += val
+
+        negative_rules_total = 0
+        negative_rules_passed = 0
+        negative_violations: list[dict[str, Any]] = []
+        cross_tu_tp = 0
+        cross_tu_fn = 0
+
+        for case in manifest["cases"]:
+            tfile = case["target_file"]
+            tsym = case["target_symbol"]
+            cat = case["category"]
+            grp = case["evaluation_group"]
+
+            r_leg = engine.query(corpus_dir, [tfile], [tsym], query_mode="legacy", fast_freshness=False)
+            r_sel = engine.query(corpus_dir, [tfile], [tsym], query_mode="selective_projected", fast_freshness=True)
+            r_fb = engine.query(corpus_dir, [tfile], [tsym], query_mode="selective_projected_with_fallback", fast_freshness=True)
+            diff_sel = compare_reports(r_leg, r_sel)
+            diff_fb = compare_reports(r_leg, r_fb)
+            if not (diff_sel["exact_parity"] and diff_fb["exact_parity"]):
+                parity_all_ok = False
+
+            edges = list(r_sel.report.graph_edges) if r_sel.report else []
+            non_target_edges = [
+                e for e in edges if e.get("classification") != "target_definition"
+            ]
+            # Tally emitted confidence buckets
+            verified_cnt = sum(1 for e in non_target_edges if float(e.get("confidence", 0.0)) >= 0.75)
+            cond_cnt = sum(1 for e in non_target_edges if e.get("classification") == "conditional_compilation_candidate")
+            heur_cnt = sum(1 for e in non_target_edges if e.get("classification") in ("dynamic_dispatch_candidate", "unresolved"))
+            _bump_cat(cat, "verified_emitted", verified_cnt)
+            _bump_cat(cat, "conditional_emitted", cond_cnt)
+            _bump_cat(cat, "unresolved_or_heuristic_emitted", heur_cnt)
+            group_totals[grp]["verified_emitted"] += verified_cnt
+            group_totals[grp]["conditional_emitted"] += cond_cnt
+            group_totals[grp]["unresolved_or_heuristic_emitted"] += heur_cnt
+
+            matched_edge_ids: set[int] = set()
+            tp_items: list[str] = []
+            fn_items: list[dict[str, Any]] = []
+            fp_items: list[dict[str, Any]] = []
+            conf_errors: list[dict[str, Any]] = []
+
+            # Check expected_positive
+            for exp in case.get("expected_positive", []):
+                sub = exp["caller_substr"]
+                kind = exp["kind"]
+                exp_line = exp.get("expected_line")
+                file_part, *sym_parts = sub.split("::")
+                sym_tail = sym_parts[-1] if sym_parts else ""
+                hits = []
+                for idx, e in enumerate(non_target_edges):
+                    src = str(e.get("source") or "")
+                    e_line = (e.get("attributes") or {}).get("line_number")
+                    if (
+                        file_part in src
+                        and (not sym_tail or sym_tail in src)
+                        and _edge_matches_kind(e, kind)
+                        and (exp_line is None or e_line == exp_line)
+                    ):
+                        hits.append((idx, e))
+                if not hits:
+                    fn_items.append({"id": exp["id"], "reason": "missing_expected_positive", "expected": sub, "kind": kind, "expected_line": exp_line})
+                    _bump_cat(cat, "fn", 1)
+                    group_totals[grp]["fn"] += 1
+                    continue
+
+                for idx, _ in hits:
+                    matched_edge_ids.add(idx)
+
+                bad_conf = False
+                min_c = float(exp.get("min_confidence", 0.0))
+                for _, e in hits:
+                    if float(e.get("confidence", 0.0)) < min_c:
+                        bad_conf = True
+                        conf_errors.append({"id": exp["id"], "expected_min": min_c, "actual": e.get("confidence"), "edge": e})
+                if bad_conf:
+                    _bump_cat(cat, "incorrect_confidence_count", 1)
+                    group_totals[grp]["incorrect_confidence_count"] += 1
+                tp_items.append(exp["id"])
+                _bump_cat(cat, "tp", 1)
+                group_totals[grp]["tp"] += 1
+
+            # Check expected_conditional_or_unresolved
+            for exp_cu in case.get("expected_conditional_or_unresolved", []):
+                cu_cat = exp_cu.get("category_override", cat)
+                sub = exp_cu["caller_substr"]
+                exp_kind = exp_cu.get("kind")
+                exp_line = exp_cu.get("expected_line")
+                file_part, *sym_parts = sub.split("::")
+                sym_tail = sym_parts[-1] if sym_parts else ""
+                hits = [
+                    (idx, e)
+                    for idx, e in enumerate(non_target_edges)
+                    if file_part in str(e.get("source") or "")
+                    and (not sym_tail or sym_tail in str(e.get("source") or ""))
+                    and (exp_kind is None or _edge_matches_kind(e, exp_kind))
+                    and (exp_line is None or (e.get("attributes") or {}).get("line_number") == exp_line)
+                ]
+                if not hits:
+                    fn_items.append({
+                        "id": exp_cu["id"],
+                        "category": cu_cat,
+                        "reason": "missing_conditional_or_heuristic_edge",
+                        "expected": sub,
+                        "note": exp_cu.get("note", ""),
+                    })
+                    _bump_cat(cu_cat, "fn", 1)
+                    group_totals[grp]["fn"] += 1
+                    continue
+                for idx, e in hits:
+                    matched_edge_ids.add(idx)
+                    conf_val = float(e.get("confidence", 0.0))
+                    cls_val = str(e.get("classification") or "")
+                    is_verified_direct = cls_val in ("direct_caller", "test_caller") or conf_val >= 0.85
+                    if exp_cu.get("must_not_be_verified_direct") and is_verified_direct:
+                        conf_errors.append({
+                            "id": exp_cu["id"],
+                            "reason": "overconfident_verified_direct_on_unresolved_or_callback",
+                            "actual_conf": conf_val,
+                            "actual_classification": cls_val,
+                            "edge": e,
+                        })
+                        _bump_cat(cu_cat, "incorrect_confidence_count", 1)
+                        group_totals[grp]["incorrect_confidence_count"] += 1
+                    elif "max_confidence" in exp_cu and conf_val > float(exp_cu["max_confidence"]):
+                        conf_errors.append({
+                            "id": exp_cu["id"],
+                            "reason": "exceeded_max_confidence",
+                            "actual_conf": conf_val,
+                            "max_confidence": exp_cu["max_confidence"],
+                            "edge": e,
+                        })
+                        _bump_cat(cu_cat, "incorrect_confidence_count", 1)
+                        group_totals[grp]["incorrect_confidence_count"] += 1
+                tp_items.append(exp_cu["id"])
+                _bump_cat(cu_cat, "tp", 1)
+                group_totals[grp]["tp"] += 1
+
+            # Check expected_negative rules individually + unexpected unmatched edges -> False Positives
+            neg_list = case.get("expected_negative", [])
+            neg_subs = [n["forbidden_substr"] for n in neg_list]
+            for neg_rule in neg_list:
+                negative_rules_total += 1
+                fsub = neg_rule["forbidden_substr"]
+                viol_edges = [e for e in non_target_edges if _edge_matches_sub(e, fsub)]
+                if not viol_edges:
+                    negative_rules_passed += 1
+                else:
+                    negative_violations.append({
+                        "case_id": case["case_id"],
+                        "forbidden_substr": fsub,
+                        "count": len(viol_edges),
+                    })
+            for idx, e in enumerate(non_target_edges):
+                if idx in matched_edge_ids:
+                    continue
+                is_forbidden = any(_edge_matches_sub(e, fs) for fs in neg_subs)
+                fp_items.append({
+                    "forbidden_match": is_forbidden,
+                    "source": e.get("source"),
+                    "target": e.get("target"),
+                    "classification": e.get("classification"),
+                    "confidence": e.get("confidence"),
+                    "line": (e.get("attributes") or {}).get("line_number"),
+                })
+                _bump_cat(cat, "fp", 1)
+                group_totals[grp]["fp"] += 1
+                if float(e.get("confidence", 0.0)) >= 0.75:
+                    conf_errors.append({"reason": "false_positive_emitted_as_verified", "edge": e})
+                    _bump_cat(cat, "incorrect_confidence_count", 1)
+                    group_totals[grp]["incorrect_confidence_count"] += 1
+
+            # Cross-TU subset tally across explicit cross_tu_* / filesink_*_caller items
+            for eid in tp_items:
+                if "cross_tu" in eid or "filesink_app" in eid or "filesink_test" in eid:
+                    cross_tu_tp += 1
+            for fn_i in fn_items:
+                eid = str(fn_i.get("id") or "")
+                if "cross_tu" in eid or "filesink_app" in eid or "filesink_test" in eid:
+                    cross_tu_fn += 1
+
+            case_results.append({
+                "case_id": case["case_id"],
+                "category": cat,
+                "evaluation_group": grp,
+                "target": f"{tfile}::{tsym}",
+                "status": r_sel.status,
+                "legacy_selective_exact_parity": bool(diff_sel["exact_parity"] and diff_fb["exact_parity"]),
+                "tp": len(tp_items),
+                "fp": len(fp_items),
+                "fn": len(fn_items),
+                "matched_ids": tp_items,
+                "false_negatives": fn_items,
+                "false_positives": fp_items,
+                "incorrect_confidence": conf_errors,
+            })
+
+        def _finalize_bucket(b: dict[str, int]) -> dict[str, Any]:
+            tp, fp, fn = b["tp"], b["fp"], b["fn"]
+            prec = round(tp / (tp + fp), 4) if (tp + fp) > 0 else 1.0
+            rec = round(tp / (tp + fn), 4) if (tp + fn) > 0 else 1.0
+            return {**b, "precision": prec, "recall": rec}
+
+        return {
+            "corpus": manifest["corpus_name"],
+            "source_files_count": build_metrics.source_files_count,
+            "compiler_reference": compiler_ref,
+            "legacy_vs_selective_all_cases_exact_parity": parity_all_ok,
+            "groups_separated": {
+                grp_name: _finalize_bucket(grp_vals) for grp_name, grp_vals in group_totals.items()
+            },
+            "negative_cases_summary": {
+                "total_rules": negative_rules_total,
+                "passed_rules": negative_rules_passed,
+                "violated_rules": len(negative_violations),
+                "violations": negative_violations,
+            },
+            "cross_tu_relationships_summary": {
+                "tp": cross_tu_tp,
+                "fn": cross_tu_fn,
+                "recall": round(cross_tu_tp / (cross_tu_tp + cross_tu_fn), 4) if (cross_tu_tp + cross_tu_fn) else 1.0,
+            },
+            "by_category": {
+                cat_name: _finalize_bucket(cat_vals) for cat_name, cat_vals in sorted(by_category.items())
+            },
+            "cases": case_results,
+        }
+
+
+def main() -> None:
+    report = evaluate_accuracy_corpus()
+    DEFAULT_OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    DEFAULT_OUT_PATH.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({
+        "compiler_ok": report["compiler_reference"].get("default_syntax_zero_warnings"),
+        "parity_ok": report["legacy_vs_selective_all_cases_exact_parity"],
+        "groups_separated": report["groups_separated"],
+        "by_category": report["by_category"],
+    }, indent=2))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,425 @@
+{
+  "corpus_name": "phase_r2b2b2_cpp17_independent_accuracy_corpus",
+  "compiler_standard": "c++17",
+  "notes": "Source-grounded independent ground truth derived from C++17 semantics and verified with clang++ compilation/preprocessor checks; NOT derived from Pi Lite legacy output.",
+  "cases": [
+    {
+      "case_id": "ns_qualified_and_alias",
+      "category": "namespace_qualified_calls_and_aliases",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/telemetry_core.hpp",
+      "target_symbol": "send_packet",
+      "expected_positive": [
+        {
+          "id": "ns_direct_call",
+          "caller_substr": "src/namespace_and_using.cpp::dispatch_network_and_using",
+          "kind": "direct_caller",
+          "expected_line": 4,
+          "min_confidence": 0.85,
+          "note": "telemetry::net::send_packet(1)"
+        },
+        {
+          "id": "ns_alias_call",
+          "caller_substr": "src/namespace_and_using.cpp::dispatch_network_and_using",
+          "kind": "direct_caller",
+          "expected_line": 5,
+          "min_confidence": 0.85,
+          "note": "net_v2::send_packet(2) via namespace net_v2 = telemetry::net"
+        }
+      ],
+      "expected_negative": [
+        {"forbidden_substr": "src/negatives_non_calls.cpp", "note": "Unrelated file"}
+      ]
+    },
+    {
+      "case_id": "overloads_arity_distinguishable",
+      "category": "function_overloads",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/telemetry_core.hpp",
+      "target_symbol": "compute_score",
+      "expected_positive": [
+        {
+          "id": "overload_1arg",
+          "caller_substr": "src/overloads_and_methods.cpp::exercise_overloads_and_methods",
+          "kind": "direct_caller",
+          "min_confidence": 0.85,
+          "note": "compute_score(int) unambiguous arity overload"
+        }
+      ],
+      "expected_negative": [
+        {"forbidden_substr": "FakeWidget", "note": "Unrelated class"}
+      ]
+    },
+    {
+      "case_id": "overloads_same_arity_type_disambiguated",
+      "category": "function_overloads",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/telemetry_core.hpp",
+      "target_symbol": "scale_metric",
+      "expected_positive": [
+        {
+          "id": "scale_metric_int",
+          "caller_substr": "src/overloads_and_methods.cpp::call_scale_int",
+          "kind": "direct_caller",
+          "min_confidence": 0.85,
+          "note": "scale_metric(int) overload"
+        },
+        {
+          "id": "scale_metric_double",
+          "caller_substr": "src/overloads_and_methods.cpp::call_scale_double",
+          "kind": "direct_caller",
+          "min_confidence": 0.85,
+          "note": "scale_metric(double) overload"
+        }
+      ],
+      "expected_negative": [
+        {"forbidden_substr": "src/negatives_non_calls.cpp", "note": "Unrelated file"}
+      ]
+    },
+    {
+      "case_id": "member_methods_and_unrelated_receiver_negative",
+      "category": "member_functions_and_static_methods",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/telemetry_core.hpp",
+      "target_symbol": "render",
+      "expected_positive": [
+        {
+          "id": "widget_render",
+          "caller_substr": "src/overloads_and_methods.cpp::exercise_overloads_and_methods",
+          "kind": "direct_caller",
+          "expected_line": 15,
+          "min_confidence": 0.85,
+          "note": "w.render(2) on telemetry::Widget"
+        }
+      ],
+      "expected_negative": [
+        {
+          "forbidden_substr": "FakeWidget::render",
+          "note": "external_log::FakeWidget::render() is an unrelated class with the same method name"
+        }
+      ]
+    },
+    {
+      "case_id": "static_method_calls",
+      "category": "member_functions_and_static_methods",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/telemetry_core.hpp",
+      "target_symbol": "default_budget",
+      "expected_positive": [
+        {
+          "id": "widget_default_budget",
+          "caller_substr": "src/overloads_and_methods.cpp::exercise_overloads_and_methods",
+          "kind": "direct_caller",
+          "expected_line": 16,
+          "min_confidence": 0.85,
+          "note": "telemetry::Widget::default_budget() static call"
+        }
+      ],
+      "expected_negative": [
+        {
+          "forbidden_substr": "FakeWidget::default_budget",
+          "note": "external_log::FakeWidget::default_budget() is unrelated"
+        }
+      ]
+    },
+    {
+      "case_id": "constructors_and_destructors_raii",
+      "category": "constructors_and_destructors",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/telemetry_core.hpp",
+      "target_symbol": "Widget",
+      "expected_positive": [
+        {
+          "id": "ctor_raii_site",
+          "caller_substr": "src/lifecycle_raii.cpp::exercise_raii_lifecycle",
+          "kind": "direct_caller",
+          "min_confidence": 0.85,
+          "note": "Constructor/destructor invocation telemetry::Widget local_w(11) & new Widget(22)"
+        },
+        {
+          "id": "ctor_methods_site",
+          "caller_substr": "src/overloads_and_methods.cpp::exercise_overloads_and_methods",
+          "kind": "direct_caller",
+          "min_confidence": 0.85,
+          "note": "Constructor invocation telemetry::Widget w(7)"
+        }
+      ],
+      "expected_negative": [
+        {"forbidden_substr": "src/negatives_non_calls.cpp", "note": "No Widget usage"}
+      ]
+    },
+    {
+      "case_id": "inheritance_virtual_and_concrete_write_record",
+      "category": "inheritance_and_virtual_calls",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/telemetry_core.hpp",
+      "target_symbol": "write_record",
+      "expected_positive": [
+        {
+          "id": "virtual_base_dispatch",
+          "caller_substr": "src/inheritance_dispatch.cpp::dispatch_virtual_sink",
+          "kind": "indirect_dispatch",
+          "expected_line": 5,
+          "min_confidence": 0.75,
+          "note": "ISink* virtual dispatch base_sink->write_record"
+        },
+        {
+          "id": "concrete_derived_call",
+          "caller_substr": "src/inheritance_dispatch.cpp::dispatch_concrete_sink",
+          "kind": "direct_caller",
+          "expected_line": 9,
+          "min_confidence": 0.85,
+          "note": "FileSink& concrete fs.write_record"
+        },
+        {
+          "id": "cross_tu_app_call",
+          "caller_substr": "src/cross_tu_app.cpp::run_cross_tu_pipeline",
+          "kind": "direct_caller",
+          "expected_line": 8,
+          "min_confidence": 0.85,
+          "note": "FileSink concrete call across TU"
+        },
+        {
+          "id": "cross_tu_test_call",
+          "caller_substr": "tests/test_corpus_suite.cpp::test_pipeline_integration",
+          "kind": "test_caller",
+          "expected_line": 8,
+          "min_confidence": 0.85,
+          "note": "Unit test callsite"
+        }
+      ],
+      "expected_conditional_or_unresolved": [
+        {
+          "id": "uninstantiated_template_receiver_duck_call",
+          "caller_substr": "src/callbacks_and_unresolved.cpp::dispatch_unresolved_template_receiver",
+          "category_override": "unknown_or_unresolved_receivers",
+          "must_not_be_verified_direct": true,
+          "note": "UnknownSink* in template function cannot be statically verified as telemetry::ISink without instantiation"
+        }
+      ],
+      "expected_negative": [
+        {
+          "forbidden_substr": "dispatch_unrelated_logger",
+          "note": "external_log::IUnrelatedLogger::write_record is an unrelated class hierarchy"
+        },
+        {
+          "forbidden_substr": "src/negatives_non_calls.cpp",
+          "note": "Comment mention of write_record must not emit an edge"
+        }
+      ]
+    },
+    {
+      "case_id": "template_function_instantiation",
+      "category": "template_declarations_and_instantiations",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/telemetry_core.hpp",
+      "target_symbol": "clamp_value",
+      "expected_positive": [
+        {
+          "id": "template_fn_explicit_instantiation",
+          "caller_substr": "src/templates_and_macros.cpp::exercise_templates_and_macros",
+          "kind": "direct_caller",
+          "expected_line": 4,
+          "min_confidence": 0.85,
+          "note": "telemetry::clamp_value<int>(15, 0, 10)"
+        }
+      ],
+      "expected_negative": []
+    },
+    {
+      "case_id": "header_decl_vs_out_of_line_def_cross_tu",
+      "category": "header_declarations_versus_definitions",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/codec.hpp",
+      "target_symbol": "encode",
+      "expected_positive": [
+        {
+          "id": "codec_internal_caller",
+          "caller_substr": "src/codec.cpp::codec_roundtrip",
+          "kind": "direct_caller",
+          "expected_line": 15,
+          "min_confidence": 0.85,
+          "note": "Out-of-line TU src/codec.cpp calling FrameCodec::encode"
+        },
+        {
+          "id": "cross_tu_app_codec",
+          "caller_substr": "src/cross_tu_app.cpp::run_cross_tu_pipeline",
+          "kind": "direct_caller",
+          "expected_line": 6,
+          "min_confidence": 0.85,
+          "note": "Cross-TU caller via include/codec.hpp"
+        },
+        {
+          "id": "cross_tu_test_codec",
+          "caller_substr": "tests/test_corpus_suite.cpp::test_pipeline_integration",
+          "kind": "test_caller",
+          "expected_line": 6,
+          "min_confidence": 0.85,
+          "note": "Cross-TU test caller"
+        }
+      ],
+      "expected_negative": []
+    },
+    {
+      "case_id": "using_alias_and_reexport",
+      "category": "using_declarations_and_aliases",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/telemetry_core.hpp",
+      "target_symbol": "FileSink",
+      "expected_positive": [
+        {
+          "id": "using_type_alias_exposure",
+          "caller_substr": "include/public_aliases.hpp",
+          "kind": "package_export_exposure",
+          "min_confidence": 0.85,
+          "note": "using ExportedSink = telemetry::FileSink"
+        },
+        {
+          "id": "filesink_concrete_caller",
+          "caller_substr": "src/inheritance_dispatch.cpp::dispatch_concrete_sink",
+          "kind": "direct_caller",
+          "min_confidence": 0.85,
+          "note": "Method caller on FileSink class"
+        },
+        {
+          "id": "filesink_virtual_caller",
+          "caller_substr": "src/inheritance_dispatch.cpp::dispatch_virtual_sink",
+          "kind": "indirect_dispatch",
+          "min_confidence": 0.75,
+          "note": "Polymorphic ISink caller impacting derived FileSink"
+        },
+        {
+          "id": "filesink_app_caller",
+          "caller_substr": "src/cross_tu_app.cpp::run_cross_tu_pipeline",
+          "kind": "direct_caller",
+          "min_confidence": 0.85,
+          "note": "Cross-TU FileSink usage"
+        },
+        {
+          "id": "filesink_test_caller",
+          "caller_substr": "tests/test_corpus_suite.cpp::test_pipeline_integration",
+          "kind": "test_caller",
+          "min_confidence": 0.85,
+          "note": "Unit test FileSink usage"
+        }
+      ],
+      "expected_negative": [
+        {"forbidden_substr": "dispatch_unrelated_logger", "note": "Unrelated sink"}
+      ]
+    },
+    {
+      "case_id": "fn_pointers_and_callbacks",
+      "category": "function_pointers_and_callbacks",
+      "evaluation_group": "conditional_macro_or_heuristic",
+      "target_file": "include/telemetry_core.hpp",
+      "target_symbol": "transform_item",
+      "expected_positive": [],
+      "expected_conditional_or_unresolved": [
+        {
+          "id": "non_dynamic_tu_fn_ptr",
+          "caller_substr": "src/callbacks_and_unresolved.cpp",
+          "kind": "dynamic_dispatch_candidate",
+          "must_not_be_verified_direct": true,
+          "note": "TransformFn cb = &telemetry::transform_item; cb(v);"
+        },
+        {
+          "id": "dynamic_tu_fn_ptr",
+          "caller_substr": "src/dynamic_callbacks.cpp",
+          "kind": "dynamic_dispatch_candidate",
+          "must_not_be_verified_direct": true,
+          "note": "DynamicCallback handler = &telemetry::transform_item; handler(seed);"
+        }
+      ],
+      "expected_negative": [
+        {"forbidden_substr": "LocalShadow", "note": "shadow.transform_item is an unrelated struct method"},
+        {"forbidden_substr": "src/negatives_non_calls.cpp", "note": "String literal + LocalShadow call only"}
+      ]
+    },
+    {
+      "case_id": "macros_conditional_using_decl_and_negatives",
+      "category": "macros_and_conditional_compilation",
+      "evaluation_group": "conditional_macro_or_heuristic",
+      "target_file": "include/telemetry_core.hpp",
+      "target_symbol": "emit_event",
+      "expected_positive": [
+        {
+          "id": "api_reexport_emit",
+          "caller_substr": "src/namespace_and_using.cpp::dispatch_network_and_using",
+          "kind": "direct_caller",
+          "expected_line": 6,
+          "min_confidence": 0.85,
+          "note": "api::emit_event(3) via using telemetry::emit_event"
+        },
+        {
+          "id": "using_decl_unqualified_emit",
+          "caller_substr": "src/namespace_and_using.cpp::dispatch_network_and_using",
+          "kind": "direct_caller",
+          "expected_line": 8,
+          "min_confidence": 0.85,
+          "note": "Unqualified emit_event(4) after local using telemetry::emit_event"
+        },
+        {
+          "id": "out_of_line_codec_emit",
+          "caller_substr": "src/codec.cpp::encode",
+          "kind": "direct_caller",
+          "expected_line": 7,
+          "min_confidence": 0.85,
+          "note": "telemetry::emit_event called from FrameCodec::encode"
+        },
+        {
+          "id": "filesink_impl_emit",
+          "caller_substr": "src/telemetry_core.cpp::write_record",
+          "kind": "direct_caller",
+          "min_confidence": 0.85,
+          "note": "FileSink::write_record calls emit_event"
+        },
+        {
+          "id": "widget_dtor_emit",
+          "caller_substr": "src/telemetry_core.cpp::~Widget",
+          "kind": "direct_caller",
+          "min_confidence": 0.85,
+          "note": "Widget::~Widget calls emit_event(id_)"
+        },
+        {
+          "id": "cross_tu_app_emit",
+          "caller_substr": "src/cross_tu_app.cpp::run_cross_tu_pipeline",
+          "kind": "direct_caller",
+          "expected_line": 9,
+          "min_confidence": 0.85,
+          "note": "api::emit_event cross-TU call inside return expression"
+        },
+        {
+          "id": "cross_tu_test_emit",
+          "caller_substr": "tests/test_corpus_suite.cpp::test_pipeline_integration",
+          "kind": "test_caller",
+          "expected_line": 9,
+          "min_confidence": 0.85,
+          "note": "Unit test direct call inside return expression"
+        }
+      ],
+      "expected_conditional_or_unresolved": [
+        {
+          "id": "macro_audit_emit",
+          "caller_substr": "src/templates_and_macros.cpp::exercise_templates_and_macros",
+          "kind": "direct_caller",
+          "expected_line": 7,
+          "note": "Macro expansion AUDIT_EMIT(u) -> telemetry::emit_event(u)"
+        },
+        {
+          "id": "ifdef_conditional_emit",
+          "caller_substr": "src/templates_and_macros.cpp::exercise_templates_and_macros",
+          "kind": "conditional_compilation_candidate",
+          "expected_line": 9,
+          "max_confidence": 0.70,
+          "note": "#ifdef ENABLE_EXPERIMENTAL_AUDIT conditional invocation"
+        }
+      ],
+      "expected_negative": [
+        {
+          "forbidden_substr": "src/negatives_non_calls.cpp",
+          "note": "Comments, string literals, local int emit_event, and LocalShadow::emit_event must NOT be reported"
+        }
+      ]
+    }
+  ]
+}

@@ -4787,6 +4787,7 @@ class WholeGraphIndexBuilder:
             m = self.build_full(root, language, config=cfg, fault_inject_stage=fault_inject_stage)
             return WholeGraphBuildMetrics(**{**m.__dict__, "mode": "fallback_full"})
 
+        has_complete_cpp_proj = True
         conn = sqlite3.connect(f"file:{self.store.db_path}?mode=ro", uri=True, timeout=5.0)
         try:
             gen_row = conn.execute(
@@ -4797,6 +4798,18 @@ class WholeGraphIndexBuilder:
                 conn.close()
                 m = self.build_full(root, language, config=cfg, fault_inject_stage=fault_inject_stage)
                 return WholeGraphBuildMetrics(**{**m.__dict__, "mode": "fallback_full"})
+            if self.store.enable_cpp_projections and language == "cpp":
+                tbl_ok = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wg_cpp_proj_generations'"
+                ).fetchone()
+                if tbl_ok is None:
+                    has_complete_cpp_proj = False
+                else:
+                    proj_ok = conn.execute(
+                        "SELECT 1 FROM wg_cpp_proj_generations WHERE generation_id = ? AND projection_version = ? AND status = 'COMPLETE'",
+                        (base_gen_id, R2B_CPP_PROJECTION_VERSION),
+                    ).fetchone()
+                    has_complete_cpp_proj = proj_ok is not None
             base_files = {
                 str(r[0]): str(r[1])
                 for r in conn.execute("SELECT rel_path, content_sha256 FROM file_records WHERE generation_id = ?", (base_gen_id,)).fetchall()
@@ -4840,6 +4853,11 @@ class WholeGraphIndexBuilder:
         modified = tuple(sorted(p for p in rel_files if p in base_files and base_files[p] != live_hashes.get(p)))
         deleted = tuple(sorted(p for p in base_files if p not in live_hashes))
         if not (added or modified or deleted):
+            persist_ms = 0.0
+            if self.store.enable_cpp_projections and language == "cpp" and not has_complete_cpp_proj:
+                t_up0 = time.perf_counter()
+                build_r2b_cpp_projections(self.store.db_path, generation_id=base_gen_id)
+                persist_ms = round((time.perf_counter() - t_up0) * 1000.0, 3)
             return WholeGraphBuildMetrics(
                 generation_id=base_gen_id,
                 workspace_id=ws_id,
@@ -4850,7 +4868,7 @@ class WholeGraphIndexBuilder:
                 dirty_files_count=0,
                 reused_files_count=len(rel_files),
                 parse_ms=0.0,
-                persist_ms=0.0,
+                persist_ms=persist_ms,
                 total_build_ms=round((time.perf_counter() - t_start) * 1000.0, 3),
                 peak_rss_mb=_peak_rss_mb(),
                 db_footprint_bytes=self.store.db_footprint_bytes(),
@@ -5791,6 +5809,19 @@ class WholeGraphQueryEngine:
             return ReconstructionStatus.REJECTED_STALE_SNAPSHOT.value, "R2B_CPP_PROJECTION_SNAPSHOT_MISMATCH", None
         if p_files != expected_file_count:
             return ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, f"R2B_CPP_PROJECTION_FILE_COUNT_MISMATCH:{p_files}!={expected_file_count}", None
+        p_fm_c, p_tk_c, p_cl_c, p_al_c, p_cx_c = (
+            int(meta_row[5]),
+            int(meta_row[6]),
+            int(meta_row[7]),
+            int(meta_row[8]),
+            int(meta_row[9]),
+        )
+        if p_fm_c != p_cx_c or p_fm_c > p_files or min(p_fm_c, p_tk_c, p_cl_c, p_al_c, p_cx_c) < 0:
+            return (
+                ReconstructionStatus.REJECTED_CORRUPT_INDEX.value,
+                f"R2B_CPP_PROJECTION_COVERAGE_INVARIANT_MISMATCH:fm={p_fm_c},ctx={p_cx_c},files={p_files}",
+                None,
+            )
 
         checks = [
             ("wg_cpp_file_map", int(meta_row[5]), str(meta_row[10])),
@@ -8685,17 +8716,21 @@ class WholeGraphQueryEngine:
                 })
 
         file_audit_ctx: dict[str, dict[str, Any]] = {}
+        unique_scan_fids = sorted(set(scan_fids))
         for fid_v, cj, xh1, xh2 in _query_in_chunks(
             conn,
             "SELECT file_id, ctx_json, h1, h2 FROM wg_cpp_file_ctx WHERE gen_seq = ? AND file_id IN",
             (gen_seq,),
-            sorted(set(scan_fids)),
+            unique_scan_fids,
         ):
             fid_i = int(fid_v)
             rp_s = fid_to_path[fid_i]
             cj_s = str(cj or "{}")
             _verify_proj_row_hash("wg_cpp_file_ctx", f"{rp_s}\0{cj_s}", xh1, xh2)
             file_audit_ctx[rp_s] = json.loads(cj_s)
+        for sf_id in unique_scan_fids:
+            if fid_to_path[sf_id] not in file_audit_ctx:
+                raise ValueError(f"R2B_PROJECTION_MISSING_CTX:{sf_id}")
 
         class_methods: dict[str, list[tuple[str, str, list[dict[str, Any]]]]] = {}
         class_meta_all: dict[str, dict[str, Any]] = {}
