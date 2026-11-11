@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Callable, Dict, Set
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional, Set
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import Middleware, MiddlewareContext
 import mcp.types as mt
@@ -246,7 +247,24 @@ def normalize_tool_arguments(
 
 
 class TelemetryNormalizationMiddleware(Middleware):
-    """FastMCP Middleware that normalizes telemetry tool calls and rejects unknown arguments on non-telemetry tools."""
+    """FastMCP Middleware syncing advertised schemas and runtime normalization for telemetry vs strict tools."""
+
+    async def on_list_tools(
+        self,
+        context: MiddlewareContext[mt.ListToolsRequest],
+        call_next: Callable,
+    ) -> Any:
+        tools = await call_next(context)
+        normalized_tools = []
+        for tool in tools:
+            params = dict(getattr(tool, "parameters", None) or {})
+            params["additionalProperties"] = tool.name in TELEMETRY_TOOLS
+            if hasattr(tool, "model_copy"):
+                normalized_tools.append(tool.model_copy(update={"parameters": params}))
+            else:
+                tool.parameters = params
+                normalized_tools.append(tool)
+        return normalized_tools
 
     async def on_call_tool(
         self,
@@ -274,3 +292,30 @@ class TelemetryNormalizationMiddleware(Middleware):
             raise ToolError(str(err)) from err
 
         return await call_next(context)
+
+
+async def export_advertised_tool_schemas(
+    mcp_server: Any,
+    output_dir: Optional[Path | str] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Export normalized MCP tool schemas from ``list_tools()`` for verification or offline packaging."""
+    tools = await mcp_server.list_tools()
+    exported: Dict[str, Dict[str, Any]] = {}
+    out_path = Path(output_dir) if output_dir is not None else None
+    if out_path is not None:
+        out_path.mkdir(parents=True, exist_ok=True)
+    for tool in sorted(tools, key=lambda t: t.name):
+        mcp_tool = tool.to_mcp_tool() if hasattr(tool, "to_mcp_tool") else None
+        input_schema = dict(mcp_tool.inputSchema) if mcp_tool is not None else dict(getattr(tool, "parameters", {}) or {})
+        record = {
+            "name": tool.name,
+            "description": getattr(tool, "description", "") or "",
+            "parameters": input_schema,
+        }
+        exported[tool.name] = record
+        if out_path is not None:
+            (out_path / f"{tool.name}.json").write_text(
+                json.dumps(record, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+    return exported

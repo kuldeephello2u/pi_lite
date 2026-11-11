@@ -136,25 +136,74 @@ async def test_tests_run_aliases_and_unpacking():
     assert data["extra_info"] == "ci_build_88"
 
 
-def test_schema_properties_telemetry_vs_non_telemetry():
-    """Verify on-disk schema definitions: telemetry tools allow extra properties, non-telemetry reject them."""
-    import glob
-    import os
-    from mcp_server.telemetry_normalizer import TELEMETRY_TOOLS
+@pytest.mark.asyncio
+async def test_schema_properties_telemetry_vs_non_telemetry(tmp_path):
+    """Verify repository MCP advertised/exported schemas: telemetry allows extra properties, non-telemetry forbids them."""
+    from mcp_server.telemetry_normalizer import (
+        TELEMETRY_TOOLS,
+        export_advertised_tool_schemas,
+    )
 
-    schema_dir = os.path.expanduser("~/.gemini/antigravity/mcp/pi_lite")
-    schema_files = glob.glob(os.path.join(schema_dir, "*.json"))
+    schema_dir = tmp_path / "exported_schemas"
+    exported_first = await export_advertised_tool_schemas(mcp, schema_dir)
+    schema_files = sorted(schema_dir.glob("*.json"))
     assert len(schema_files) >= 20
 
+    # Verify list_tools() and to_mcp_tool().inputSchema match runtime normalization policy
+    listed_tools = await mcp.list_tools()
+    listed_by_name = {t.name: t for t in listed_tools}
+    assert TELEMETRY_TOOLS.issubset(set(listed_by_name.keys()))
+
     for s_file in schema_files:
-        tool_name = os.path.splitext(os.path.basename(s_file))[0]
-        with open(s_file, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        tool_name = s_file.stem
+        data = json.loads(s_file.read_text(encoding="utf-8"))
         params = data.get("parameters", {})
+        mcp_tool_schema = listed_by_name[tool_name].to_mcp_tool().inputSchema
+        assert params == mcp_tool_schema
         if tool_name in TELEMETRY_TOOLS:
             assert params.get("additionalProperties") is True, f"Telemetry tool '{tool_name}' must have additionalProperties: True"
+            assert "extra_telemetry" in params.get("properties", {}), f"Telemetry tool '{tool_name}' must declare extra_telemetry"
         else:
             assert params.get("additionalProperties") is False, f"Non-telemetry tool '{tool_name}' must have additionalProperties: False"
+
+    # Restart / re-instantiation determinism check: second export is byte-for-byte identical
+    schema_dir_2 = tmp_path / "exported_schemas_restart"
+    exported_second = await export_advertised_tool_schemas(mcp, schema_dir_2)
+    assert exported_first == exported_second
+
+
+@pytest.mark.asyncio
+async def test_batch_telemetry_tools_preserve_extra_kwargs(tmp_path):
+    """Verify preflight_batch and postflight_batch advertise and preserve extra telemetry kwargs."""
+    from unittest.mock import AsyncMock, patch
+
+    with (
+        patch("mcp_server.server._record_helper", new_callable=AsyncMock) as mock_rec,
+        patch("mcp_server.server.cbm.reindex_incremental", new_callable=AsyncMock) as mock_reindex,
+    ):
+        mock_rec.return_value = "{}"
+        mock_reindex.return_value = {}
+        await mcp.call_tool("postflight_batch", {
+            "files_changed": 2,
+            "tests_passed": True,
+            "workspace": str(tmp_path),
+            "intent": "verify batch extra",
+            "custom_tag": "batch_v2",
+        })
+        assert mock_rec.call_count == 4
+        for call in mock_rec.call_args_list:
+            assert call.kwargs.get("extra_telemetry") == {"custom_tag": "batch_v2"}
+
+        mock_rec.reset_mock()
+        await mcp.call_tool("preflight_batch", {
+            "objective": "check preflight extra",
+            "targets": [],
+            "workspace": str(tmp_path),
+            "custom_preflight_meta": 42,
+        })
+        mock_rec.assert_called_once()
+        assert mock_rec.call_args.kwargs.get("extra_telemetry") == {"custom_preflight_meta": 42}
+        mock_reindex.assert_awaited_once()
 
 
 def test_pi_lite_runner_cli_integration(tmp_path):

@@ -1774,15 +1774,16 @@ async def postflight_batch(
     task_id: str | None = None,
     session_id: str | None = None,
     workspace: str | None = None,
-    intent: str | None = None
+    intent: str | None = None,
+    extra_telemetry: dict[str, Any] | None = None,
 ) -> str:
     """Record a batch of standard outcome events (edit, tests, commit, task finish) in a single call."""
     start = perf_counter()
     root = target_root(workspace)
-    res_edit = await _record_helper("edit_completed", True, agent, task_id, session_id, workspace, intent, files_changed=files_changed)
-    res_test = await _record_helper("tests_run", tests_passed, agent, task_id, session_id, workspace, intent)
-    res_commit = await _record_helper("commit_created", True, agent, task_id, session_id, workspace, intent)
-    res_finish = await _record_helper("task_completed", True, agent, task_id, session_id, workspace, intent)
+    res_edit = await _record_helper("edit_completed", True, agent, task_id, session_id, workspace, intent, files_changed=files_changed, extra_telemetry=extra_telemetry)
+    res_test = await _record_helper("tests_run", tests_passed, agent, task_id, session_id, workspace, intent, extra_telemetry=extra_telemetry)
+    res_commit = await _record_helper("commit_created", True, agent, task_id, session_id, workspace, intent, extra_telemetry=extra_telemetry)
+    res_finish = await _record_helper("task_completed", True, agent, task_id, session_id, workspace, intent, extra_telemetry=extra_telemetry)
     
     doc_data = None
     doc_actions: list[str] = []
@@ -1934,7 +1935,8 @@ async def preflight_batch(
     agent: str = "antigravity",
     task_id: str | None = None,
     session_id: str | None = None,
-    intent: str | None = None
+    intent: str | None = None,
+    extra_telemetry: dict[str, Any] | None = None,
 ) -> str:
     """Execute a combined preflight workflow in one call: estimates impact, traces dependencies, and generates a verification plan."""
     start = perf_counter()
@@ -1944,7 +1946,7 @@ async def preflight_batch(
     # Auto-record task_started telemetry if task initiation metadata is present
     if objective:
         try:
-            await _record_helper("task_started", True, agent, task_id, session_id, workspace, intent)
+            await _record_helper("task_started", True, agent, task_id, session_id, workspace, intent, extra_telemetry=extra_telemetry)
         except Exception:
             pass
 

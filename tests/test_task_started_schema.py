@@ -92,17 +92,22 @@ async def test_task_started_invalid_mode_rejected():
 
 
 @pytest.mark.asyncio
-async def test_task_started_schema_file_invariants():
-    import os
-    schema_path = os.path.expanduser("~/.gemini/antigravity/mcp/pi_lite/task_started.json")
-    assert os.path.exists(schema_path)
-    with open(schema_path, "r", encoding="utf-8") as f:
-        schema = json.load(f)
-    
-    params = schema["parameters"]
-    # Schema elasticity enables additionalProperties to absorb arbitrary caller kwargs
+async def test_task_started_schema_file_invariants(tmp_path):
+    """Verify advertised & exported task_started schema from repository MCP server without live host state."""
+    from mcp_server.server import mcp
+    from mcp_server.telemetry_normalizer import export_advertised_tool_schemas
+
+    exported = await export_advertised_tool_schemas(mcp, tmp_path / "schemas")
+    schema_path = tmp_path / "schemas" / "task_started.json"
+    assert schema_path.exists()
+    data = json.loads(schema_path.read_text(encoding="utf-8"))
+    assert data == exported["task_started"]
+
+    params = data["parameters"]
+    # Schema elasticity enables additionalProperties matching runtime TelemetryNormalizationMiddleware
     assert params["additionalProperties"] is True
     assert "mode" in params["properties"]
     assert "category" in params["properties"]
     assert "intent" in params["properties"]
     assert "agent" in params["properties"]
+    assert "extra_telemetry" in params["properties"]
