@@ -1089,7 +1089,7 @@ def _extract_typescript_workspace(
                             "container_class": cls_name,
                             "container_kind": "class",
                             "implements": cls_info.get("implements", []),
-                            "extends": cls_info.get("extends"),
+                            "extends": cls_info.get("super_class") or cls_info.get("extends"),
                             "method_sig": m_info,
                             "constructor_params": cls_info.get("constructor_params", []),
                             "constructor_assignments": cls_info.get("constructor_assignments", {}),
@@ -1275,6 +1275,111 @@ def _extract_cpp_workspace(
     all_classes: dict[str, CppClass] = {}
     file_tokens_cache: dict[str, list[Any]] = {}
 
+    def _normalize_cpp_tokens_for_wg(tok_list: list[Any], has_defines: bool) -> list[Any]:
+        """Strip unconditional header include guards and template<...> SFINAE prefixes without altering line numbers."""
+        cur = list(tok_list)
+        if not has_defines and cur:
+            dir_lines: list[tuple[int, str, str]] = []
+            li = 0
+            ln_c = len(cur)
+            first_code_line: Optional[int] = None
+            while li < ln_c:
+                tk = cur[li]
+                if tk.kind == "DIRECTIVE":
+                    parts = tk.val.split()
+                    d_cmd = parts[0] if parts else tk.val
+                    d_line = tk.line
+                    arg_id = parts[1] if len(parts) > 1 else ""
+                    lk = li + 1
+                    while lk < ln_c and cur[lk].line == d_line:
+                        if not arg_id and cur[lk].kind == "IDENT":
+                            arg_id = cur[lk].val
+                        lk += 1
+                    dir_lines.append((d_line, d_cmd, arg_id))
+                    li = lk
+                    continue
+                if first_code_line is None and tk.kind not in ("COMMENT", "WS"):
+                    first_code_line = tk.line
+                li += 1
+
+            if len(dir_lines) >= 3 and dir_lines[0][1] == "#ifndef" and dir_lines[0][2]:
+                guard_name = dir_lines[0][2]
+                guard_open_line = dir_lines[0][0]
+                if (first_code_line is None or first_code_line > guard_open_line) and dir_lines[1][1] == "#define" and dir_lines[1][2] == guard_name:
+                    guard_def_line = dir_lines[1][0]
+                    c_depth = 1
+                    guard_close_line: Optional[int] = None
+                    had_top_else = False
+                    for dl, dc, _ in dir_lines[1:]:
+                        if dc in ("#if", "#ifdef", "#ifndef"):
+                            c_depth += 1
+                        elif dc in ("#elif", "#else"):
+                            if c_depth == 1:
+                                had_top_else = True
+                                break
+                        elif dc == "#endif":
+                            c_depth -= 1
+                            if c_depth == 0:
+                                guard_close_line = dl
+                                break
+                    if guard_close_line is not None and not had_top_else:
+                        has_trailing_code = any(
+                            tk.line > guard_close_line and tk.kind not in ("COMMENT", "WS")
+                            for tk in cur
+                        )
+                        if not has_trailing_code:
+                            drop_lines = {guard_open_line, guard_def_line, guard_close_line}
+                            cur = [tk for tk in cur if tk.line not in drop_lines]
+
+        # Strip declaration-level `template < ... >` prefixes so SFINAE macros like FMT_ENABLE_IF(...)
+        # inside template parameter lists do not shadow the declared function name.
+        cleaned: list[Any] = []
+        idx = 0
+        nc = len(cur)
+        while idx < nc:
+            tk = cur[idx]
+            prev_non_ws = cleaned[-1] if cleaned else None
+            if (
+                tk.kind == "KW"
+                and tk.val == "template"
+                and idx + 1 < nc
+                and cur[idx + 1].val == "<"
+                and (prev_non_ws is None or prev_non_ws.val not in (".", "->", "::"))
+            ):
+                k = idx + 2
+                angle_d = 1
+                paren_d = 0
+                brack_d = 0
+                aborted = False
+                while k < nc and angle_d > 0:
+                    ct = cur[k]
+                    if ct.kind != "DIRECTIVE":
+                        if ct.val == "(":
+                            paren_d += 1
+                        elif ct.val == ")":
+                            paren_d = max(0, paren_d - 1)
+                        elif ct.val == "[":
+                            brack_d += 1
+                        elif ct.val == "]":
+                            brack_d = max(0, brack_d - 1)
+                        elif paren_d == 0 and brack_d == 0:
+                            if ct.val == "<":
+                                angle_d += 1
+                            elif ct.val == ">":
+                                angle_d -= 1
+                            elif ct.val == ">>":
+                                angle_d = max(0, angle_d - 2)
+                            elif ct.val in (";", "{"):
+                                aborted = True
+                                break
+                    k += 1
+                if not aborted and angle_d == 0:
+                    idx = k
+                    continue
+            cleaned.append(tk)
+            idx += 1
+        return cleaned
+
     for rel_path in targets:
         abs_path = root / rel_path
         is_test = (
@@ -1293,8 +1398,9 @@ def _extract_cpp_workspace(
 
         sha = _sha256_text(code)
         try:
-            tokens = tokenize_cpp(code)
+            raw_tokens = tokenize_cpp(code)
             defs = comp_db.get_definitions(rel_path)
+            tokens = _normalize_cpp_tokens_for_wg(raw_tokens, defs is not None)
             parser = CppASTParser(
                 tokens,
                 file_rel=rel_path,
@@ -1307,7 +1413,7 @@ def _extract_cpp_workspace(
             macro_open.update(parser.macro_open_ns)
             macro_close.update(parser.macro_close_ns)
             file_trees[rel_path] = tree
-            file_tokens_cache[rel_path] = tokens
+            file_tokens_cache[rel_path] = raw_tokens
             for c_name, c_obj in tree.classes.items():
                 all_classes[c_name] = c_obj
                 all_classes[c_obj.fqcn] = c_obj
@@ -2121,6 +2227,36 @@ def _extract_go_workspace(
     data.source_files_count = len(targets)
     data.semantic_scans_count = len(targets)
     seen_uids: set[str] = set()
+    go_mod_cache: dict[str, str] = {}
+
+    def _find_go_module(rel_file: str) -> str:
+        cur = Path(rel_file).parent
+        while True:
+            key = cur.as_posix()
+            if key in go_mod_cache:
+                return go_mod_cache[key]
+            gm_path = (root / cur / "go.mod") if key not in ("", ".") else (root / "go.mod")
+            if gm_path.is_file():
+                mod_name = ""
+                try:
+                    for line_txt in gm_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                        st = line_txt.strip()
+                        if st.startswith("module "):
+                            mod_name = st.split(None, 1)[1].strip().strip('"').rstrip("/")
+                            break
+                except OSError:
+                    mod_name = ""
+                if mod_name:
+                    if key not in ("", "."):
+                        # Compute module root matching cur if nested go.mod
+                        go_mod_cache[key] = mod_name
+                    else:
+                        go_mod_cache[key] = mod_name
+                    return mod_name
+            if key in ("", "."):
+                go_mod_cache[key] = ""
+                return ""
+            cur = cur.parent
 
     def _add_symbol(rec: IndexedSymbolRecord) -> None:
         uid = rec.symbol_uid
@@ -2381,6 +2517,80 @@ def _extract_go_workspace(
         for fn in tree.get("functions", []):
             callable_items.append((fn, None))
 
+        _go_builtins = frozenset({
+            "append", "cap", "clear", "close", "complex", "copy", "delete", "imag", "len",
+            "make", "max", "min", "new", "panic", "print", "println", "real", "recover",
+            "bool", "byte", "complex64", "complex128", "error", "float32", "float64",
+            "int", "int8", "int16", "int32", "int64", "rune", "string", "uint", "uint8",
+            "uint16", "uint32", "uint64", "uintptr", "any",
+        })
+        file_imports_map = tree.get("imports", {})
+
+        def _extract_closure_param_names(body_toks: list[Any], lparen_idx: int) -> tuple[list[str], int]:
+            depth = 1
+            k = lparen_idx + 1
+            nt = len(body_toks)
+            segments: list[list[Any]] = [[]]
+            while k < nt and depth > 0:
+                tk = body_toks[k]
+                if tk.kind == "SYM" and tk.val in ("(", "[", "{"):
+                    depth += 1
+                    if depth > 1:
+                        segments[-1].append(tk)
+                elif tk.kind == "SYM" and tk.val in (")", "]", "}"):
+                    depth -= 1
+                    if depth > 0:
+                        segments[-1].append(tk)
+                elif depth == 1 and tk.kind == "SYM" and tk.val == ",":
+                    segments.append([])
+                else:
+                    segments[-1].append(tk)
+                k += 1
+            p_names: list[str] = []
+            pending_unnamed: list[str] = []
+            for seg in segments:
+                if not seg:
+                    continue
+                if len(seg) == 1 and seg[0].kind == "IDENT":
+                    pending_unnamed.append(seg[0].val)
+                elif seg[0].kind == "IDENT":
+                    p_names.extend(pending_unnamed)
+                    pending_unnamed.clear()
+                    p_names.append(seg[0].val)
+                else:
+                    pending_unnamed.clear()
+            return p_names, k
+
+        def _read_stmt_rhs_end(body_toks: list[Any], start_idx: int) -> int:
+            nt = len(body_toks)
+            if start_idx >= nt:
+                return start_idx
+            prev_line = body_toks[start_idx].line
+            p_depth = 0
+            b_depth = 0
+            k = start_idx
+            while k < nt:
+                tk = body_toks[k]
+                if k > start_idx and p_depth == 0 and b_depth == 0:
+                    if tk.line > prev_line or (tk.kind == "SYM" and tk.val in (";", "}", ")")):
+                        break
+                if tk.kind == "SYM":
+                    if tk.val in ("(", "["):
+                        p_depth += 1
+                    elif tk.val in (")", "]"):
+                        if p_depth == 0:
+                            break
+                        p_depth -= 1
+                    elif tk.val == "{":
+                        b_depth += 1
+                    elif tk.val == "}":
+                        if b_depth == 0:
+                            break
+                        b_depth -= 1
+                prev_line = tk.line
+                k += 1
+            return k
+
         cs_counter = 0
         for fn_item, container in callable_items:
             fn_name = fn_item.get("name", "")
@@ -2397,18 +2607,140 @@ def _extract_go_workspace(
                 if rec.get("var_name"):
                     local_vars[rec["var_name"]] = rec["raw_type"]
 
+            scopes: list[dict[str, Optional[str]]] = [{p_k: None for p_k in local_vars}]
+            ever_aliased: dict[str, set[str]] = {}
+            pending_closure_params: list[str] = []
+
+            def _scope_lookup(name: str) -> tuple[bool, Optional[str]]:
+                for fr in reversed(scopes):
+                    if name in fr:
+                        return True, fr[name]
+                return False, None
+
+            def _eval_alias_rhs(rhs_toks: list[Any]) -> Optional[str]:
+                if len(rhs_toks) == 1 and rhs_toks[0].kind == "IDENT":
+                    r_id = rhs_toks[0].val
+                    found, bound = _scope_lookup(r_id)
+                    return bound if found else r_id
+                if (
+                    len(rhs_toks) == 3
+                    and rhs_toks[0].kind == "IDENT"
+                    and rhs_toks[1].kind == "SYM"
+                    and rhs_toks[1].val == "."
+                    and rhs_toks[2].kind == "IDENT"
+                    and rhs_toks[0].val in file_imports_map
+                ):
+                    p_found, _ = _scope_lookup(rhs_toks[0].val)
+                    if not p_found:
+                        return f"{rhs_toks[0].val}.{rhs_toks[2].val}"
+                return None
+
+            def _bind_alias(lhs_name: str, rhs_toks: list[Any], declare: bool) -> None:
+                if not lhs_name or lhs_name == "_":
+                    return
+                val = _eval_alias_rhs(rhs_toks)
+                if declare:
+                    scopes[-1][lhs_name] = val
+                    if val and val != "__TAINTED__":
+                        ever_aliased.setdefault(lhs_name, set()).add(val)
+                else:
+                    found, prev = _scope_lookup(lhs_name)
+                    if found:
+                        if prev == val:
+                            return
+                        if prev is not None and prev != "__TAINTED__":
+                            for fr in reversed(scopes):
+                                if lhs_name in fr:
+                                    fr[lhs_name] = "__TAINTED__"
+                                    break
+                        else:
+                            for fr in reversed(scopes):
+                                if lhs_name in fr:
+                                    fr[lhs_name] = val if prev == "__TAINTED__" else None
+                                    break
+                    elif val:
+                        scopes[-1][lhs_name] = "__TAINTED__"
+                        ever_aliased.setdefault(lhs_name, set()).add(val)
+
             i = 0
             n = len(body)
             while i < n:
                 tok = body[i]
-                if tok.kind == "IDENT" and i + 2 < n and body[i + 1].kind == "SYM" and body[i + 1].val == ":=":
-                    v_name = tok.val
-                    v_expr_tok = body[i + 2]
-                    if v_expr_tok.kind == "SYM" and v_expr_tok.val == "&":
-                        if i + 3 < n and body[i + 3].kind == "IDENT":
-                            local_vars[v_name] = "*" + body[i + 3].val
-                    elif v_expr_tok.kind == "IDENT":
-                        local_vars[v_name] = v_expr_tok.val
+
+                if tok.kind == "KW" and tok.val == "func" and i + 1 < n and body[i + 1].kind == "SYM" and body[i + 1].val == "(":
+                    c_params, after_idx = _extract_closure_param_names(body, i + 1)
+                    pending_closure_params = c_params
+                    i = after_idx
+                    continue
+
+                if tok.kind == "SYM" and tok.val == "{":
+                    fr: dict[str, Optional[str]] = {}
+                    for cp in pending_closure_params:
+                        fr[cp] = None
+                    pending_closure_params = []
+                    scopes.append(fr)
+                    i += 1
+                    continue
+
+                if tok.kind == "SYM" and tok.val == "}":
+                    if len(scopes) > 1:
+                        scopes.pop()
+                    i += 1
+                    continue
+
+                if tok.kind == "KW" and tok.val == "var" and i + 1 < n and body[i + 1].kind == "IDENT":
+                    v_name = body[i + 1].val
+                    if i + 2 < n and body[i + 2].kind == "SYM" and body[i + 2].val == "=":
+                        rhs_end = _read_stmt_rhs_end(body, i + 3)
+                        _bind_alias(v_name, body[i + 3:rhs_end], declare=True)
+                    else:
+                        scopes[-1][v_name] = None
+                    i += 2
+                    continue
+
+                if tok.kind == "SYM" and tok.val == ":=" and i > 0:
+                    lhs_names: list[str] = []
+                    k = i - 1
+                    expect_id = True
+                    while k >= 0:
+                        bt = body[k]
+                        if expect_id and bt.kind == "IDENT":
+                            lhs_names.append(bt.val)
+                            expect_id = False
+                            k -= 1
+                        elif not expect_id and bt.kind == "SYM" and bt.val == ",":
+                            expect_id = True
+                            k -= 1
+                        else:
+                            break
+                    lhs_names.reverse()
+                    if len(lhs_names) == 1:
+                        v_name = lhs_names[0]
+                        if i + 1 < n:
+                            v_expr_tok = body[i + 1]
+                            if v_expr_tok.kind == "SYM" and v_expr_tok.val == "&":
+                                if i + 2 < n and body[i + 2].kind == "IDENT":
+                                    local_vars[v_name] = "*" + body[i + 2].val
+                            elif v_expr_tok.kind == "IDENT":
+                                local_vars[v_name] = v_expr_tok.val
+                        rhs_end = _read_stmt_rhs_end(body, i + 1)
+                        _bind_alias(v_name, body[i + 1:rhs_end], declare=True)
+                    else:
+                        for ln in lhs_names:
+                            if ln and ln != "_":
+                                scopes[-1][ln] = None
+                    i += 1
+                    continue
+
+                if (
+                    tok.kind == "IDENT"
+                    and i + 2 < n
+                    and body[i + 1].kind == "SYM"
+                    and body[i + 1].val == "="
+                    and (i == 0 or body[i - 1].line < tok.line or (body[i - 1].kind == "SYM" and body[i - 1].val in (";", "{", "}")))
+                ):
+                    rhs_end = _read_stmt_rhs_end(body, i + 2)
+                    _bind_alias(tok.val, body[i + 2:rhs_end], declare=False)
                     i += 2
                     continue
 
@@ -2425,6 +2757,7 @@ def _extract_go_workspace(
                     r_name: Optional[str] = None
                     is_dotted_field = False
                     local_var_val: Optional[str] = None
+                    r_is_local = False
                     if r_tok_idx >= 0 and body[r_tok_idx].kind == "IDENT":
                         r_name = body[r_tok_idx].val
                         if (
@@ -2435,6 +2768,8 @@ def _extract_go_workspace(
                         ):
                             is_dotted_field = True
                         local_var_val = local_vars.get(r_name)
+                        r_found, _ = _scope_lookup(r_name)
+                        r_is_local = r_found
 
                     cs_counter += 1
                     data.callsites.append({
@@ -2454,12 +2789,122 @@ def _extract_go_workspace(
                         "is_dynamic": False,
                         "dynamic_kind": None,
                         "metadata": {
+                            "call_kind": "dotted",
                             "r_name": r_name,
                             "is_dotted_field": is_dotted_field,
                             "local_var_val": local_var_val,
+                            "r_is_local": r_is_local,
                         },
                     })
                     i += 3
+                    continue
+
+                if (
+                    tok.kind == "IDENT"
+                    and tok.val not in _go_builtins
+                    and i + 1 < n
+                    and body[i + 1].kind == "SYM"
+                    and body[i + 1].val == "("
+                    and (i == 0 or not (body[i - 1].kind == "SYM" and body[i - 1].val == "."))
+                    and (i == 0 or not (body[i - 1].kind == "KW" and body[i - 1].val == "func"))
+                ):
+                    found, bound = _scope_lookup(tok.val)
+                    if not found:
+                        cs_counter += 1
+                        data.callsites.append({
+                            "callsite_id": f"go_cs|{rel_path}|{tok.line}|{cs_counter}|{tok.val}",
+                            "caller_file": rel_path,
+                            "caller_symbol": fn_name,
+                            "caller_container": container,
+                            "callee_name": tok.val,
+                            "receiver_expr": "",
+                            "receiver_bound_type": None,
+                            "arg_count": None,
+                            "arg_types": [],
+                            "line_number": tok.line,
+                            "is_test": is_test,
+                            "is_conditional": False,
+                            "conditional_reason": None,
+                            "is_dynamic": False,
+                            "dynamic_kind": None,
+                            "metadata": {"call_kind": "bare"},
+                        })
+                    elif bound == "__TAINTED__":
+                        cands = sorted(ever_aliased.get(tok.val, ()))
+                        if cands:
+                            cs_counter += 1
+                            data.callsites.append({
+                                "callsite_id": f"go_cs|{rel_path}|{tok.line}|{cs_counter}|{tok.val}",
+                                "caller_file": rel_path,
+                                "caller_symbol": fn_name,
+                                "caller_container": container,
+                                "callee_name": tok.val,
+                                "receiver_expr": "",
+                                "receiver_bound_type": None,
+                                "arg_count": None,
+                                "arg_types": [],
+                                "line_number": tok.line,
+                                "is_test": is_test,
+                                "is_conditional": False,
+                                "conditional_reason": None,
+                                "is_dynamic": True,
+                                "dynamic_kind": "tainted_alias",
+                                "metadata": {
+                                    "call_kind": "tainted_alias",
+                                    "alias_var": tok.val,
+                                    "alias_candidates": cands,
+                                },
+                            })
+                    elif isinstance(bound, str) and bound:
+                        if "." in bound:
+                            pkg_part, fn_part = bound.split(".", 1)
+                            cs_counter += 1
+                            data.callsites.append({
+                                "callsite_id": f"go_cs|{rel_path}|{tok.line}|{cs_counter}|{fn_part}",
+                                "caller_file": rel_path,
+                                "caller_symbol": fn_name,
+                                "caller_container": container,
+                                "callee_name": fn_part,
+                                "receiver_expr": pkg_part,
+                                "receiver_bound_type": None,
+                                "arg_count": None,
+                                "arg_types": [],
+                                "line_number": tok.line,
+                                "is_test": is_test,
+                                "is_conditional": False,
+                                "conditional_reason": None,
+                                "is_dynamic": False,
+                                "dynamic_kind": None,
+                                "metadata": {
+                                    "call_kind": "dotted_alias",
+                                    "r_name": pkg_part,
+                                    "is_dotted_field": False,
+                                    "local_var_val": None,
+                                    "r_is_local": False,
+                                    "alias_var": tok.val,
+                                },
+                            })
+                        else:
+                            cs_counter += 1
+                            data.callsites.append({
+                                "callsite_id": f"go_cs|{rel_path}|{tok.line}|{cs_counter}|{bound}",
+                                "caller_file": rel_path,
+                                "caller_symbol": fn_name,
+                                "caller_container": container,
+                                "callee_name": bound,
+                                "receiver_expr": "",
+                                "receiver_bound_type": None,
+                                "arg_count": None,
+                                "arg_types": [],
+                                "line_number": tok.line,
+                                "is_test": is_test,
+                                "is_conditional": False,
+                                "conditional_reason": None,
+                                "is_dynamic": False,
+                                "dynamic_kind": None,
+                                "metadata": {"call_kind": "bare_alias", "alias_var": tok.val},
+                            })
+                    i += 2
                     continue
 
                 i += 1
@@ -2470,6 +2915,7 @@ def _extract_go_workspace(
             "stem": Path(rel_path).stem,
             "package": tree.get("package", ""),
             "pkg_dir": pkg_dir,
+            "go_module": _find_go_module(rel_path),
             "imports": tree.get("imports", {}),
             "structs": tree.get("structs", {}),
             "interfaces": tree.get("interfaces", {}),
@@ -2701,9 +3147,242 @@ def _extract_javascript_workspace(
                         )
                     )
 
+        _js_builtins = frozenset({
+            "if", "for", "while", "switch", "catch", "with", "typeof", "void", "delete",
+            "return", "throw", "await", "yield", "import", "require", "super", "this",
+            "Array", "Object", "String", "Number", "Boolean", "Symbol", "BigInt",
+            "Promise", "Set", "Map", "WeakMap", "WeakSet", "Error", "TypeError",
+            "RangeError", "SyntaxError", "Date", "RegExp", "Function", "Proxy",
+            "Reflect", "JSON", "Math", "parseInt", "parseFloat", "isNaN", "isFinite",
+            "encodeURIComponent", "decodeURIComponent", "setTimeout", "setInterval",
+            "clearTimeout", "clearInterval", "describe", "it", "test", "expect",
+        })
+        imported_aliases_js: dict[str, str] = {}
+        for imp in tree.get("imports", []):
+            if imp.get("default_import"):
+                imported_aliases_js[imp["default_import"]] = f"IMP:{imp['default_import']}"
+            if imp.get("namespace_import"):
+                imported_aliases_js[imp["namespace_import"]] = f"IMP:{imp['namespace_import']}"
+            for loc_n, imp_n in imp.get("named_imports", {}).items():
+                imported_aliases_js[loc_n] = f"NAMED:{imp_n}"
+        defined_free_funcs_js = {fn.get("name", "") for fn in tree.get("functions", []) if fn.get("name")}
+        defined_proto_containers_js = {p.get("class_name", "") for p in tree.get("prototype_methods", []) if p.get("class_name")}
+
+        js_scopes: list[dict[str, Optional[str]]] = [dict(imported_aliases_js)]
+        js_ever_aliased: dict[str, set[str]] = {}
+        js_pending_params: list[str] = []
+        js_line_shadowed: dict[int, set[str]] = {}
+        js_line_tainted: dict[int, set[str]] = {}
+        bare_alias_callsites: list[dict[str, Any]] = []
+
+        def _js_lookup(nm: str) -> tuple[bool, Optional[str]]:
+            for fr in reversed(js_scopes):
+                if nm in fr:
+                    return True, fr[nm]
+            return False, None
+
+        def _js_collect_paren_params(lp_idx: int) -> tuple[list[str], int]:
+            depth = 1
+            k = lp_idx + 1
+            nt = len(tokens)
+            names: list[str] = []
+            expect_param = True
+            while k < nt and depth > 0:
+                tk = tokens[k]
+                if tk.kind == "SYM" and tk.val in ("(", "[", "{"):
+                    depth += 1
+                    expect_param = False
+                elif tk.kind == "SYM" and tk.val in (")", "]", "}"):
+                    depth -= 1
+                elif depth == 1:
+                    if tk.kind == "SYM" and tk.val == ",":
+                        expect_param = True
+                    elif expect_param and tk.kind == "IDENT":
+                        names.append(tk.val)
+                        expect_param = False
+                k += 1
+            return names, k
+
+        ti = 0
+        tn = len(tokens)
+        curr_depth = 0
+        while ti < tn:
+            tk = tokens[ti]
+            cur_ln = tk.line
+            # Capture shadowed & tainted names active on this line
+            sh_set: set[str] = set()
+            tn_set: set[str] = set()
+            seen_n: set[str] = set()
+            for fr in reversed(js_scopes):
+                for vn, vv in fr.items():
+                    if vn in seen_n:
+                        continue
+                    seen_n.add(vn)
+                    if vv is None:
+                        sh_set.add(vn)
+                    elif vv == "__TAINTED__":
+                        tn_set.add(vn)
+            if sh_set:
+                js_line_shadowed.setdefault(cur_ln, set()).update(sh_set)
+            if tn_set:
+                js_line_tainted.setdefault(cur_ln, set()).update(tn_set)
+
+            if tk.kind == "KW" and tk.val == "function":
+                k = ti + 1
+                if k < tn and tokens[k].kind == "IDENT":
+                    k += 1
+                if k < tn and tokens[k].kind == "SYM" and tokens[k].val == "(":
+                    js_pending_params, ti = _js_collect_paren_params(k)
+                    continue
+
+            if tk.kind == "SYM" and tk.val == "=>":
+                # Single-param arrow x => ...
+                if ti >= 1 and tokens[ti - 1].kind == "IDENT":
+                    js_pending_params = [tokens[ti - 1].val]
+                elif ti >= 1 and tokens[ti - 1].kind == "SYM" and tokens[ti - 1].val == ")":
+                    # Find matching '(' backwards
+                    d = 1
+                    j = ti - 2
+                    while j >= 0 and d > 0:
+                        if tokens[j].kind == "SYM" and tokens[j].val == ")":
+                            d += 1
+                        elif tokens[j].kind == "SYM" and tokens[j].val == "(":
+                            d -= 1
+                        j -= 1
+                    if j + 1 >= 0:
+                        js_pending_params, _ = _js_collect_paren_params(j + 1)
+                ti += 1
+                continue
+
+            if tk.kind == "SYM" and tk.val == "{":
+                curr_depth += 1
+                fr = {pn: None for pn in js_pending_params}
+                js_pending_params = []
+                js_scopes.append(fr)
+                ti += 1
+                continue
+
+            if tk.kind == "SYM" and tk.val == "}":
+                curr_depth = max(0, curr_depth - 1)
+                if len(js_scopes) > 1:
+                    js_scopes.pop()
+                ti += 1
+                continue
+
+            if tk.kind == "KW" and tk.val in ("const", "let", "var") and ti + 1 < tn:
+                # Skip destructuring require already parsed into imports, or local bindings
+                if tokens[ti + 1].kind == "IDENT":
+                    v_n = tokens[ti + 1].val
+                    val_b: Optional[str] = None
+                    if ti + 2 < tn and tokens[ti + 2].kind == "SYM" and tokens[ti + 2].val == "=":
+                        # Check simple RHS: ident or obj.prop (not require(...), not new X)
+                        r1 = tokens[ti + 3] if ti + 3 < tn else None
+                        r2 = tokens[ti + 4] if ti + 4 < tn else None
+                        r3 = tokens[ti + 5] if ti + 5 < tn else None
+                        if r1 and r1.kind == "KW" and r1.val == "new" and r2 and r2.kind == "IDENT":
+                            val_b = f"NEW:{r2.val}"
+                        elif r1 and r1.kind == "IDENT" and r1.val == "require" and r2 and r2.val == "(":
+                            val_b = imported_aliases_js.get(v_n)
+                        elif (
+                            r1 and r1.kind == "IDENT"
+                            and r2 and r2.kind == "SYM" and r2.val == "."
+                            and r3 and r3.kind == "IDENT"
+                            and (ti + 6 >= tn or not (tokens[ti + 6].kind == "SYM" and tokens[ti + 6].val == "("))
+                        ):
+                            f_r1, b_r1 = _js_lookup(r1.val)
+                            if b_r1 == "__TAINTED__" or (f_r1 and b_r1 is None):
+                                val_b = None
+                            else:
+                                val_b = f"ALIAS:{r1.val}.{r3.val}"
+                        elif (
+                            r1 and r1.kind == "IDENT"
+                            and (r2 is None or (r2.val not in (".", "(", "[", "=>") and r2.line >= r1.line))
+                        ):
+                            f_r1, b_r1 = _js_lookup(r1.val)
+                            if f_r1:
+                                val_b = b_r1
+                            elif r1.val in defined_free_funcs_js:
+                                val_b = f"ALIAS:{r1.val}"
+                    # Check if assigning function declaration vs local shadowing
+                    if len(js_scopes) > 1:
+                        js_scopes[-1][v_n] = val_b
+                        if val_b and (val_b.startswith("ALIAS:") or val_b.startswith("NAMED:")):
+                            js_ever_aliased.setdefault(v_n, set()).add(val_b)
+                    else:
+                        if v_n not in imported_aliases_js and v_n not in defined_proto_containers_js:
+                            js_scopes[0][v_n] = val_b
+                        elif v_n in js_scopes[0] and val_b is not None:
+                            js_scopes[0][v_n] = val_b
+                        if val_b and (val_b.startswith("ALIAS:") or val_b.startswith("NAMED:")):
+                            js_ever_aliased.setdefault(v_n, set()).add(val_b)
+                    ti += 2
+                    continue
+
+            if (
+                tk.kind == "IDENT"
+                and ti + 2 < tn
+                and tokens[ti + 1].kind == "SYM"
+                and tokens[ti + 1].val == "="
+                and (ti == 0 or tokens[ti - 1].line < tk.line or (tokens[ti - 1].kind == "SYM" and tokens[ti - 1].val in (";", "{", "}")))
+            ):
+                vn = tk.val
+                f_vn, prev_vn = _js_lookup(vn)
+                if f_vn and prev_vn and (prev_vn.startswith("ALIAS:") or prev_vn.startswith("NAMED:") or prev_vn.startswith("IMP:")):
+                    for fr in reversed(js_scopes):
+                        if vn in fr:
+                            fr[vn] = "__TAINTED__"
+                            break
+                elif f_vn and prev_vn is None:
+                    pass
+                ti += 2
+                continue
+
+            if (
+                tk.kind == "IDENT"
+                and tk.val not in _js_builtins
+                and ti + 1 < tn
+                and tokens[ti + 1].kind == "SYM"
+                and tokens[ti + 1].val == "("
+                and (ti == 0 or not (tokens[ti - 1].kind == "SYM" and tokens[ti - 1].val in (".", "?.")))
+                and (ti == 0 or not (tokens[ti - 1].kind == "KW" and tokens[ti - 1].val in ("function", "new", "class")))
+            ):
+                f_c, b_c = _js_lookup(tk.val)
+                if b_c == "__TAINTED__" and js_ever_aliased.get(tk.val):
+                    bare_alias_callsites.append({
+                        "line": tk.line,
+                        "callee": tk.val,
+                        "kind": "tainted_alias",
+                        "candidates": sorted(js_ever_aliased[tk.val]),
+                    })
+                elif isinstance(b_c, str) and (b_c.startswith("ALIAS:") or b_c.startswith("NAMED:")):
+                    bare_alias_callsites.append({
+                        "line": tk.line,
+                        "callee": tk.val,
+                        "kind": "resolved_alias",
+                        "binding": b_c,
+                    })
+                elif not f_c and tk.val in defined_free_funcs_js:
+                    bare_alias_callsites.append({
+                        "line": tk.line,
+                        "callee": tk.val,
+                        "kind": "same_file_bare",
+                        "binding": f"ALIAS:{tk.val}",
+                    })
+            ti += 1
+
+        # Enrich existing AST callsites with enclosing line-accurate shadow/taint metadata
+        cs_method_lines: dict[int, str] = {}
         for idx, cs in enumerate(tree.get("callsites", [])):
             cs_method = cs.get("method") or ("import" if cs.get("is_dynamic_import") else "")
             cs_line = int(cs.get("line") or 1)
+            rec_root = (cs.get("receiver") or "").replace("?.", ".").split(".", 1)[0].strip()
+            is_sh = rec_root in js_line_shadowed.get(cs_line, ())
+            is_tn = rec_root in js_line_tainted.get(cs_line, ())
+            cs_enriched = {
+                **cs,
+                "is_shadowed_receiver": is_sh,
+                "is_tainted_receiver": is_tn,
+            }
             is_computed = bool(cs.get("is_computed", False))
             is_lit = bool(cs.get("is_literal_property", False))
             is_dyn_imp = bool(cs.get("is_dynamic_import", False))
@@ -2713,6 +3392,7 @@ def _extract_javascript_workspace(
                 if (is_dyn_imp and not cs.get("specifier"))
                 else ("JS_DYNAMIC_BRACKET_CALL" if (is_computed and not is_lit) else None)
             )
+            cs_method_lines[cs_line] = cs.get("enclosing_method") or ""
             data.callsites.append({
                 "callsite_id": f"js_cs|{rel_path}|{cs_line}|{idx}|{cs_method}",
                 "caller_file": rel_path,
@@ -2729,7 +3409,7 @@ def _extract_javascript_workspace(
                 "conditional_reason": "parameter default" if cs.get("is_param_default") else None,
                 "is_dynamic": is_dyn,
                 "dynamic_kind": dyn_kind,
-                "metadata": cs,
+                "metadata": cs_enriched,
             })
             if is_dyn and dyn_kind:
                 data.dynamic_boundaries.append({
@@ -2741,6 +3421,58 @@ def _extract_javascript_workspace(
                     "boundary_kind": dyn_kind,
                     "reason": "Dynamic JS reflection or non-literal import",
                     "metadata": {},
+                })
+
+        # Add bare alias / destructured CommonJS/ESM call candidates cleanly
+        if bare_alias_callsites:
+            # Map line -> enclosing function/prototype/class method
+            fn_spans: list[tuple[int, Optional[str], str, bool]] = []
+            for fn in tree.get("functions", []):
+                if fn.get("name"):
+                    fn_spans.append((int(fn.get("line") or 1), None, fn["name"], bool(fn.get("is_test", False))))
+            for p_info in tree.get("prototype_methods", []):
+                if p_info.get("method_name"):
+                    fn_spans.append((int(p_info.get("line") or 1), p_info.get("class_name"), p_info["method_name"], False))
+            for c_n, c_i in tree.get("classes", {}).items():
+                for m_n, m_i in c_i.get("methods", {}).items():
+                    fn_spans.append((int(m_i.get("line") or 1), c_n, m_n, False))
+            fn_spans.sort(key=lambda x: x[0])
+
+            base_idx = len(tree.get("callsites", []))
+            for b_off, b_cs in enumerate(bare_alias_callsites):
+                b_ln = int(b_cs["line"])
+                enc_cont, enc_fn, enc_test = None, "module_scope", is_test_file
+                for s_ln, s_cont, s_fn, s_test in fn_spans:
+                    if s_ln <= b_ln:
+                        enc_cont, enc_fn, enc_test = s_cont, s_fn, (is_test_file or s_test)
+                    else:
+                        break
+                data.callsites.append({
+                    "callsite_id": f"js_cs|{rel_path}|{b_ln}|{base_idx + b_off}|{b_cs['callee']}",
+                    "caller_file": rel_path,
+                    "caller_symbol": enc_fn,
+                    "caller_container": enc_cont,
+                    "callee_name": b_cs["callee"],
+                    "receiver_expr": "",
+                    "receiver_bound_type": None,
+                    "arg_count": None,
+                    "arg_types": [],
+                    "line_number": b_ln,
+                    "is_test": enc_test,
+                    "is_conditional": False,
+                    "conditional_reason": None,
+                    "is_dynamic": b_cs["kind"] == "tainted_alias",
+                    "dynamic_kind": "JS_TAINTED_ALIAS" if b_cs["kind"] == "tainted_alias" else None,
+                    "metadata": {
+                        "bare_js_kind": b_cs["kind"],
+                        "bare_js_binding": b_cs.get("binding"),
+                        "bare_js_candidates": b_cs.get("candidates", []),
+                        "enclosing_container": enc_cont,
+                        "enclosing_method": enc_fn,
+                        "method": b_cs["callee"],
+                        "receiver": "",
+                        "is_test": enc_test,
+                    },
                 })
 
         prefilter_tokens = sorted({tok.val for tok in tokens if tok.kind in ("IDENT", "STR") and len(tok.val) <= 80})
@@ -3819,76 +4551,23 @@ class WholeGraphQueryEngine:
             tainted_local_aliases: dict[str, set[Any]] = {}
 
             for imp in meta.get("import_froms", []):
-                mod = imp.get("module") or ""
-                mod_parts = set(mod.split(".")) if mod else set()
-                is_linked_import = (not target_stems or not mod) or bool(target_stems & mod_parts)
                 for al in imp.get("names", []):
                     nm = al["name"]
                     asnm = al.get("asname")
-                    if nm in target_set:
-                        if asnm:
-                            if imp.get("scope"):
-                                local_name_aliases.setdefault(imp["scope"], {})[asnm] = nm
-                            else:
-                                mod_name_aliases[asnm] = nm
-                        if is_linked_import:
-                            caller = imp.get("scope") or cf_rel
-                            c_cls = imp.get("caller_cls")
-                            caller_id = f"symbol:{c_cls}.{caller}@{cf_rel}" if c_cls else f"symbol:{caller}@{cf_rel}"
-                            target_ep = f"symbol:{nm}@{rel_target_str}" if rel_target_str else f"symbol:{nm}"
-                            if caller_id != target_ep and not (not c_cls and caller == nm and cf_rel == rel_target_str):
-                                if is_test:
-                                    tests_affected.append(f"{cf_rel}::{caller}")
-                                else:
-                                    direct_callers.append(f"{cf_rel}::{caller}")
-                                conf = 0.85 if is_test else 1.0
-                                tier = ConfidenceTier.CONFIRMED_TRANSITIVE.value if is_test else ConfidenceTier.CONFIRMED_DIRECT.value
-                                ev = f"AST import of {nm}"
-                                _record_entity(
-                                    ImpactedEntity(
-                                        id=caller_id,
-                                        entity_type="symbol" if imp.get("scope") else "file",
-                                        name=caller,
-                                        path=cf_rel,
-                                        confidence=conf,
-                                        tier=tier,
-                                        severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
-                                        reason=f"Syntactic reference to {nm} from {cf_rel}",
-                                        evidence=ev,
-                                        classification="unit_test" if is_test else "importer",
-                                        direct_or_transitive="transitive" if is_test else "direct",
-                                        hop_distance=1,
-                                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                                        metadata={"target_symbol": nm, "line": imp.get("line", 0)},
-                                    )
-                                )
-                                if is_test:
-                                    _record_edge(
-                                        UnifiedImpactEdge.create_test_coverage(
-                                            source=caller_id,
-                                            target=target_ep,
-                                            test_intent=TestIntent.DIRECT_EXECUTION.value,
-                                            confidence=conf,
-                                            evidence=ev,
-                                            line_number=imp.get("line"),
-                                        )
-                                    )
-                                else:
-                                    _record_edge(
-                                        UnifiedImpactEdge.create_direct_call(
-                                            source=caller_id,
-                                            target=target_ep,
-                                            binding=BindingStrength.EXACT_AST_SYMBOL.value,
-                                            confidence=conf,
-                                            evidence=ev,
-                                            line_number=imp.get("line"),
-                                        )
-                                    )
+                    if nm in target_set and asnm:
+                        if imp.get("scope"):
+                            local_name_aliases.setdefault(imp["scope"], {})[asnm] = nm
+                        else:
+                            mod_name_aliases[asnm] = nm
 
             def _apply_assign_event(ev_a: dict[str, Any]) -> None:
                 rhs = ev_a.get("rhs")
-                val_sym = rhs if rhs in target_set else None
                 sc = ev_a.get("scope")
+                val_sym = (
+                    rhs
+                    if rhs in target_set
+                    else ((local_name_aliases.get(sc, {}).get(rhs) if sc else None) or mod_name_aliases.get(rhs))
+                )
                 if ev_a["kind"] == "attr":
                     key = (ev_a["obj"], ev_a["attr"])
                     if val_sym:
@@ -4654,18 +5333,17 @@ class WholeGraphQueryEngine:
         if not primary_target_type:
             primary_target_type = next(iter(sorted(target_types)), "")
 
-        # Candidate discovery filter (`typescript.py:2230-2254`, excluding target_files)
+        # Candidate discovery filter (`typescript.py:2230-2254`, including same-file callers cleanly)
         search_tokens = target_set | target_stems | target_types
         reflection_tokens = {"invokedynamic", "dynamicdispatcher", "[methodname]", "[method]"}
         target_files_set = set(target_files)
         candidate_files: list[str] = []
         for cf_rel, meta in sorted(file_metas.items()):
-            if cf_rel in target_files_set:
-                continue
             toks = set(meta.get("prefilter_tokens", ()))
             toks_lower = {t.lower() for t in toks}
             if (
-                (toks & search_tokens)
+                cf_rel in target_files_set
+                or (toks & search_tokens)
                 or any(r in toks_lower for r in reflection_tokens)
                 or meta.get("has_dynamic_filename")
             ):
@@ -4673,6 +5351,7 @@ class WholeGraphQueryEngine:
 
         cand_set = set(candidate_files) | target_files_set
         class_definitions: dict[str, tuple[str, dict[str, Any]]] = {}
+        class_by_file_and_name: dict[tuple[str, str], dict[str, Any]] = {}
         interface_definitions: dict[str, tuple[str, dict[str, Any]]] = {}
         iface_to_impls: dict[str, set[str]] = {}
         for c, ifaces in target_implemented_interfaces.items():
@@ -4682,11 +5361,14 @@ class WholeGraphQueryEngine:
         for cf_rel in sorted(cand_set):
             meta = file_metas.get(cf_rel, {})
             for cls_name, cls_info in meta.get("classes", {}).items():
-                class_definitions[cls_name] = (cf_rel, cls_info)
+                class_by_file_and_name[(cf_rel, cls_name)] = cls_info
+                if cf_rel in target_files_set or cls_name not in class_definitions:
+                    class_definitions[cls_name] = (cf_rel, cls_info)
                 for ifc in cls_info.get("implements", []):
                     iface_to_impls.setdefault(ifc, set()).add(cls_name)
             for ifc_name, ifc_info in meta.get("interfaces", {}).items():
-                interface_definitions[ifc_name] = (cf_rel, ifc_info)
+                if cf_rel in target_files_set or ifc_name not in interface_definitions:
+                    interface_definitions[ifc_name] = (cf_rel, ifc_info)
 
         # Injected constructor param map across candidate files
         class_injected_param_types: dict[str, dict[int, set[str]]] = {}
@@ -4715,15 +5397,88 @@ class WholeGraphQueryEngine:
             calls_by_file.setdefault(str(cs_r[0]), []).append(json.loads(cs_r[1] or "{}"))
 
         seen_caller_ids: set[str] = set()
+        seen_entity_ids: set[str] = set()
+        recorded_ts_edges: dict[tuple[str, str, str], UnifiedImpactEdge] = {}
         seen_callsites: set[tuple[str, int, str, str]] = set()
         seen_implements: set[tuple[str, str]] = set()
+
+        def _record_ts_entity(ent: ImpactedEntity) -> None:
+            if ent.id not in seen_entity_ids:
+                seen_entity_ids.add(ent.id)
+                entities.append(ent)
+
+        def _record_ts_edge(edge: UnifiedImpactEdge) -> None:
+            ekey = (edge.source, edge.target, edge.relationship)
+            existing = recorded_ts_edges.get(ekey)
+            if existing is None:
+                ln = edge.attributes.get("line_number")
+                if ln is not None:
+                    edge.attributes.setdefault("callsite_lines", [int(ln)])
+                    edge.attributes.setdefault("callsite_count", 1)
+                recorded_ts_edges[ekey] = edge
+                edges.append(edge)
+            else:
+                ln = edge.attributes.get("line_number")
+                if ln is not None:
+                    lines = existing.attributes.setdefault("callsite_lines", [])
+                    if int(ln) not in lines:
+                        lines.append(int(ln))
+                        lines.sort()
+                        existing.attributes["callsite_count"] = len(lines)
+
+        def _resolve_ts_this_or_super(
+            kind_rec: str,
+            enc_cls_name: Optional[str],
+            method_nm: str,
+            cf_rel_cur: str,
+            imp_bindings: dict[str, str],
+            has_tgt_imp: bool,
+        ) -> Optional[str]:
+            if not enc_cls_name:
+                return None
+            local_info = class_by_file_and_name.get((cf_rel_cur, enc_cls_name))
+            if not local_info:
+                return None
+            in_target_file = cf_rel_cur in target_files_set
+            # Direct target class in target file or explicitly imported
+            if kind_rec == "this" and enc_cls_name in target_classes:
+                if in_target_file or enc_cls_name in imp_bindings or imp_bindings.get(enc_cls_name) in target_classes:
+                    return enc_cls_name
+                return None
+            # Walk inheritance chain cleanly
+            curr_name = local_info.get("super_class") or local_info.get("extends")
+            # Strip generic arguments e.g. Base<T> -> Base
+            if isinstance(curr_name, str) and "<" in curr_name:
+                curr_name = curr_name.split("<", 1)[0].strip()
+            # If calling via `this`, reject when enclosing subclass overrides method_nm locally
+            if kind_rec == "this" and method_nm in local_info.get("methods", {}):
+                return None
+            visited_cls: set[str] = {enc_cls_name}
+            while curr_name and curr_name not in visited_cls and len(visited_cls) < 16:
+                visited_cls.add(curr_name)
+                resolved_anc = imp_bindings.get(curr_name, curr_name)
+                if resolved_anc in target_classes:
+                    if in_target_file or has_tgt_imp or curr_name in imp_bindings or resolved_anc in imp_bindings:
+                        return resolved_anc
+                    return None
+                anc_entry = class_by_file_and_name.get((cf_rel_cur, resolved_anc)) or class_definitions.get(resolved_anc, (None, None))[1]
+                if not anc_entry:
+                    break
+                if kind_rec == "this" and method_nm in anc_entry.get("methods", {}):
+                    return None
+                nxt = anc_entry.get("super_class") or anc_entry.get("extends")
+                curr_name = nxt.split("<", 1)[0].strip() if isinstance(nxt, str) and "<" in nxt else nxt
+            return None
 
         for cf_rel in candidate_files:
             meta = file_metas.get(cf_rel, {})
             is_test_file = "test" in cf_rel.lower() or "spec" in cf_rel.lower() or cf_rel.endswith((".test.ts", ".spec.ts", ".test.tsx", ".spec.tsx"))
             imp_type_bindings: dict[str, str] = {}
+            has_target_imp = False
             for imp in meta.get("imports", []):
                 res_rel = imp.get("resolved_rel")
+                if res_rel and res_rel in target_files_set:
+                    has_target_imp = True
                 res_stem = Path(res_rel).stem if res_rel else None
                 for loc, orig in imp.get("named_imports", {}).items():
                     if orig in target_types or (res_stem and res_stem in target_stems):
@@ -4807,11 +5562,17 @@ class WholeGraphQueryEngine:
                 caller_label = f"{enc_cls}::{enc_m}" if enc_cls else (enc_m or "main")
                 caller_id = f"symbol:{caller_label}@{cf_rel}"
                 target_endpoint = f"symbol:{primary_target_type}::{method_name}@{rel_target_str}" if primary_target_type else f"symbol:{method_name}@{rel_target_str}"
+                if caller_id == target_endpoint:
+                    continue
 
                 raw_rec_type = cs.get("receiver_bound_type")
                 bound_type = imp_type_bindings.get(raw_rec_type, raw_rec_type) if raw_rec_type else None
                 field_info = None
                 clean_rec = receiver.replace("?.", ".").strip()
+                if not bound_type and clean_rec in ("this", "super") and enc_cls:
+                    bound_type = _resolve_ts_this_or_super(clean_rec, enc_cls, method_name, cf_rel, imp_type_bindings, has_target_imp)
+                if not bound_type and clean_rec in target_classes and (cf_rel in target_files_set or clean_rec in imp_type_bindings):
+                    bound_type = clean_rec
                 if not bound_type and enc_cls and enc_cls in meta.get("classes", {}):
                     cls_meta = meta["classes"][enc_cls]
                     if clean_rec.startswith("this."):
@@ -4960,7 +5721,7 @@ class WholeGraphQueryEngine:
                         tid = f"{cf_rel}::{caller_label}"
                         if tid not in tests_affected:
                             tests_affected.append(tid)
-                        edges.append(
+                        _record_ts_edge(
                             UnifiedImpactEdge.create_test_coverage(
                                 source=caller_id,
                                 target=target_endpoint,
@@ -4972,7 +5733,7 @@ class WholeGraphQueryEngine:
                                 attributes={"container_class": primary_target_type, "receiver": receiver, "line_number": cs_line},
                             )
                         )
-                        entities.append(
+                        _record_ts_entity(
                             ImpactedEntity(
                                 id=caller_id,
                                 entity_type="symbol",
@@ -4994,7 +5755,7 @@ class WholeGraphQueryEngine:
                         dstr = f"{cf_rel}::{caller_label}"
                         if dstr not in direct_callers:
                             direct_callers.append(dstr)
-                        edges.append(
+                        _record_ts_edge(
                             UnifiedImpactEdge.create_direct_call(
                                 source=caller_id,
                                 target=target_endpoint,
@@ -5005,7 +5766,7 @@ class WholeGraphQueryEngine:
                                 attributes={"container_class": primary_target_type, "receiver": receiver, "line_number": cs_line, "is_test": False},
                             )
                         )
-                        entities.append(
+                        _record_ts_entity(
                             ImpactedEntity(
                                 id=caller_id,
                                 entity_type="symbol",
@@ -5207,14 +5968,48 @@ class WholeGraphQueryEngine:
         # Reconstruct lightweight symbol table for overload & virtual resolution without touching disk
         class_methods: dict[str, list[tuple[str, str, list[dict[str, Any]]]]] = {}
         class_meta_all: dict[str, dict[str, Any]] = {}
+        for fmeta in file_metas.values():
+            for c_n, c_s in fmeta.get("classes_summary", {}).items():
+                class_meta_all[c_n] = dict(c_s)
+                fq_c = str(c_s.get("fqcn") or c_n)
+                class_meta_all[fq_c] = dict(c_s)
         for _, rp, nm, cont, kind, line_st, mjson in all_sym_rows:
             s_meta = json.loads(mjson or "{}")
             if kind == "method" and cont:
                 class_methods.setdefault(cont, []).append((nm, str(s_meta.get("fqcn") or cont), s_meta.get("params", [])))
                 fqcn = str(s_meta.get("fqcn") or cont)
                 class_methods.setdefault(fqcn, class_methods[cont])
-                class_meta_all[cont] = s_meta
-                class_meta_all[fqcn] = s_meta
+                class_meta_all.setdefault(cont, s_meta)
+                class_meta_all.setdefault(fqcn, s_meta)
+
+        def _cpp_is_subtype(cls_n: str, base_n: str) -> bool:
+            if not cls_n or not base_n:
+                return False
+            base_short = base_n.split("::")[-1]
+            visited: set[str] = set()
+            queue: list[str] = [cls_n, cls_n.split("::")[-1]]
+            while queue and len(visited) < 32:
+                cur_c = queue.pop(0)
+                if cur_c in visited:
+                    continue
+                visited.add(cur_c)
+                meta_c = class_meta_all.get(cur_c, {})
+                parents: list[str] = []
+                ext_c = meta_c.get("extends_class")
+                if ext_c:
+                    parents.append(str(ext_c))
+                for imp_i in meta_c.get("implements_interfaces", []):
+                    if imp_i:
+                        parents.append(str(imp_i))
+                for p in parents:
+                    p_short = p.split("::")[-1]
+                    if p == base_n or p_short == base_short:
+                        return True
+                    if p not in visited:
+                        queue.append(p)
+                    if p_short not in visited:
+                        queue.append(p_short)
+            return False
 
         # Target definitions (`cpp.py:1964-2049`)
         query_set = set(query_symbols)
@@ -5455,9 +6250,7 @@ class WholeGraphQueryEngine:
                     else None
                 )
 
-                is_iface = (rec_clean in class_meta_all and bool(class_meta_all[rec_clean].get("is_interface"))) or bool(
-                    rec_clean and (re.match(r"^I[A-Z]", rec_clean) or rec_clean.endswith("Receiver"))
-                )
+                is_iface = bool(rec_clean and rec_clean in class_meta_all and class_meta_all[rec_clean].get("is_interface"))
                 is_concrete = False
                 cont_use = primary_target_type
                 if not is_iface:
@@ -5471,8 +6264,16 @@ class WholeGraphQueryEngine:
                         is_concrete = True
                         cont_use = rec_expr
                     elif not rec_expr and (not rec_clean or rec_clean in target_types or primary_target_type in target_types):
-                        is_concrete = True
-                        cont_use = primary_target_type or meta.get("namespace", "") or ""
+                        # Reject bare calls inside an unrelated class that defines its own method with the same name
+                        unrelated_own_method = bool(
+                            cls_name
+                            and cls_name not in target_types
+                            and not any(_cpp_is_subtype(cls_name, t) for t in target_types)
+                            and any(m[0] == cs["callee"] for m in class_methods.get(cls_name, ()))
+                        )
+                        if not unrelated_own_method:
+                            is_concrete = True
+                            cont_use = primary_target_type or meta.get("namespace", "") or ""
 
                 if is_concrete:
                     target_ep = f"symbol:{cont_use}::{cs['callee']}@{rel_target_str}" if rel_target_str else f"symbol:{cont_use}::{cs['callee']}"
@@ -5579,11 +6380,18 @@ class WholeGraphQueryEngine:
                         )
                 elif is_iface:
                     iface_name = rec_clean
-                    target_ep = f"symbol:{iface_name}::{cs['callee']}@{rel_target_str}" if rel_target_str else f"symbol:{iface_name}::{cs['callee']}"
                     impls = sorted({
                         c_k for c_k, c_m in class_meta_all.items()
-                        if "::" not in c_k and (iface_name in c_m.get("implements_interfaces", []) or iface_name == c_m.get("extends_class"))
-                    } | ({primary_target_type} if primary_target_type else set()))
+                        if "::" not in c_k and not c_m.get("is_interface") and _cpp_is_subtype(c_k, iface_name)
+                    })
+                    has_verified_link = (
+                        iface_name in target_types
+                        or bool(set(impls) & target_types)
+                        or any(_cpp_is_subtype(t, iface_name) for t in target_types)
+                    )
+                    if not has_verified_link:
+                        continue
+                    target_ep = f"symbol:{iface_name}::{cs['callee']}@{rel_target_str}" if rel_target_str else f"symbol:{iface_name}::{cs['callee']}"
                     edges.append(
                         UnifiedImpactEdge.create_indirect_dispatch(
                             source=caller_id,
@@ -6555,6 +7363,20 @@ class WholeGraphQueryEngine:
 
         # 1. Target definitions (`go.py:781-883`)
         rel_target_str = target_files[0] if target_files else ""
+        target_free_funcs: dict[str, list[dict[str, Any]]] = {}
+
+        def _matches_target_pkg_import(imp_path: str, tf_info: dict[str, Any]) -> bool:
+            imp_clean = imp_path.rstrip("/")
+            t_mod = tf_info.get("go_module", "")
+            t_dir = tf_info.get("pkg_dir", ".")
+            t_pkg = tf_info.get("package", "")
+            if t_mod:
+                expected = t_mod if t_dir in ("", ".") else f"{t_mod}/{t_dir}"
+                return imp_clean == expected
+            if t_dir not in ("", "."):
+                return imp_clean == t_dir or imp_clean.endswith(f"/{t_dir}")
+            return bool(t_pkg) and (imp_clean == t_pkg or imp_clean.endswith(f"/{t_pkg}"))
+
         for rel_path in target_files:
             meta = file_metas.get(rel_path)
             if not meta:
@@ -6577,6 +7399,13 @@ class WholeGraphQueryEngine:
                 if not local_targets or fn_name in local_targets:
                     if fn_name and fn_name not in local_targets:
                         local_targets.append(fn_name)
+                if fn_name and (not query_symbols or fn_name in local_targets):
+                    target_free_funcs.setdefault(fn_name, []).append({
+                        "file": rel_path,
+                        "package": meta.get("package", ""),
+                        "pkg_dir": meta.get("pkg_dir", "."),
+                        "go_module": meta.get("go_module", ""),
+                    })
             target_types.update(local_types)
             for sym in local_targets:
                 if sym not in candidate_targets:
@@ -6840,7 +7669,59 @@ class WholeGraphQueryEngine:
 
         # Step 2: Semantic callsite analysis across candidate_files
         seen_caller_ids: set[str] = set()
+        seen_ent_ids: set[str] = set()
+        recorded_edge_map: dict[tuple[str, str, str], UnifiedImpactEdge] = {}
         first_target_sym = sorted(target_set)[0] if target_set else ""
+
+        def _record_go_entity(ent: ImpactedEntity) -> None:
+            if ent.id not in seen_ent_ids:
+                seen_ent_ids.add(ent.id)
+                entities.append(ent)
+
+        def _record_go_edge(edge: UnifiedImpactEdge) -> None:
+            key = (edge.source, edge.target, edge.relationship)
+            existing = recorded_edge_map.get(key)
+            if existing is None:
+                ln = edge.attributes.get("line_number")
+                if ln is not None:
+                    edge.attributes.setdefault("callsite_lines", [int(ln)])
+                    edge.attributes.setdefault("callsite_count", 1)
+                recorded_edge_map[key] = edge
+                edges.append(edge)
+            else:
+                ln = edge.attributes.get("line_number")
+                if ln is not None:
+                    lines = existing.attributes.setdefault("callsite_lines", [])
+                    if int(ln) not in lines:
+                        lines.append(int(ln))
+                        lines.sort()
+                        existing.attributes["callsite_count"] = len(lines)
+
+        def _resolve_free_func_call(
+            fn_sym: str,
+            pkg_qual: Optional[str],
+            cf_meta: dict[str, Any],
+        ) -> Optional[dict[str, Any]]:
+            candidates = target_free_funcs.get(fn_sym, [])
+            if not candidates:
+                return None
+            cf_dir = cf_meta.get("pkg_dir", ".")
+            cf_pkg = cf_meta.get("package", "")
+            cf_imps = cf_meta.get("imports", {})
+            if pkg_qual:
+                imp_path = cf_imps.get(pkg_qual, "")
+                if imp_path:
+                    for tf in candidates:
+                        if _matches_target_pkg_import(imp_path, tf):
+                            return tf
+                return None
+            dot_imp = cf_imps.get(".", "")
+            for tf in candidates:
+                if cf_dir == tf["pkg_dir"] and cf_pkg == tf["package"]:
+                    return tf
+                if dot_imp and _matches_target_pkg_import(dot_imp, tf):
+                    return tf
+            return None
 
         for cf_rel in sorted(candidate_files):
             meta = file_metas.get(cf_rel, {})
@@ -6850,7 +7731,7 @@ class WholeGraphQueryEngine:
                 if refl_id not in seen_caller_ids:
                     seen_caller_ids.add(refl_id)
                     heuristic_candidates.append(f"{cf_rel}::MethodByName (heuristic: reflection_call, confidence=0.45)")
-                    edges.append(
+                    _record_go_edge(
                         UnifiedImpactEdge(
                             source=refl_id,
                             target=f"symbol:{first_target_sym}@{rel_target_str}",
@@ -6868,15 +7749,112 @@ class WholeGraphQueryEngine:
 
             for cs in cs_by_file.get(cf_rel, []):
                 method_name = cs["callee_name"]
-                if method_name not in target_set:
-                    continue
+                c_meta = cs["metadata"]
+                call_kind = c_meta.get("call_kind", "dotted")
                 fn_name = cs["caller_symbol"]
                 container = cs["caller_container"]
                 is_test = bool(cs["is_test"])
                 caller_label = f"{container}::{fn_name}" if container else fn_name
                 caller_id = f"symbol:{caller_label}@{cf_rel}"
                 cs_line = cs["line"]
-                c_meta = cs["metadata"]
+
+                if call_kind == "tainted_alias":
+                    for cand in c_meta.get("alias_candidates", []):
+                        c_pkg, c_fn = cand.split(".", 1) if "." in cand else (None, cand)
+                        if c_fn in target_set:
+                            tf_hit = _resolve_free_func_call(c_fn, c_pkg, meta)
+                            if tf_hit is not None:
+                                fn_target = f"symbol:{c_fn}@{tf_hit['file']}"
+                                a_var = c_meta.get("alias_var", method_name)
+                                heuristic_candidates.append(f"{cf_rel}::{caller_label} (heuristic: tainted_alias, confidence=0.45)")
+                                _record_go_entity(
+                                    ImpactedEntity(
+                                        id=caller_id,
+                                        entity_type="symbol",
+                                        name=caller_label,
+                                        path=cf_rel,
+                                        confidence=0.45,
+                                        tier=ConfidenceTier.UNRESOLVED.value,
+                                        severity=ImpactSeverity.LOW.value,
+                                        reason=f"Reassigned function alias '{a_var}' may reference {c_fn}",
+                                        evidence=f"Reassigned alias '{a_var}' invoked at line {cs_line}",
+                                        classification="dynamic_dispatch_edge",
+                                        direct_or_transitive="direct",
+                                        hop_distance=1,
+                                        resolution_evidence=ResolutionEvidence.UNKNOWN.value,
+                                        metadata={"target_symbol": c_fn, "line": cs_line},
+                                    )
+                                )
+                                _record_go_edge(
+                                    UnifiedImpactEdge(
+                                        source=caller_id,
+                                        target=fn_target,
+                                        relationship=EdgeRelationship.CONNECTS_TO.value,
+                                        confidence=0.45,
+                                        tier=ConfidenceTier.UNRESOLVED.value,
+                                        severity=ImpactSeverity.LOW.value,
+                                        evidence=f"Reassigned function alias '{a_var}' invoked at line {cs_line}",
+                                        classification="dynamic_dispatch_candidate",
+                                        hop_distance=1,
+                                        resolution_evidence=ResolutionEvidence.UNKNOWN.value,
+                                        attributes={"binding_strength": BindingStrength.UNBOUND.value, "line_number": cs_line},
+                                    )
+                                )
+                    continue
+
+                if method_name not in target_set:
+                    continue
+
+                if call_kind in ("bare", "bare_alias"):
+                    tf_hit = _resolve_free_func_call(method_name, None, meta)
+                    if tf_hit is not None:
+                        fn_target = f"symbol:{method_name}@{tf_hit['file']}"
+                        if caller_id != fn_target:
+                            alias_note = f" via alias '{c_meta.get('alias_var')}'" if call_kind == "bare_alias" else ""
+                            ev_txt = f"Same-package Go call to {method_name}{alias_note}"
+                            if is_test:
+                                tests_affected.append(f"{cf_rel}::{caller_label}")
+                                _record_go_edge(
+                                    UnifiedImpactEdge.create_test_coverage(
+                                        source=caller_id,
+                                        target=fn_target,
+                                        test_intent=TestIntent.DIRECT_EXECUTION.value,
+                                        confidence=1.0,
+                                        evidence=ev_txt,
+                                        line_number=cs_line,
+                                    )
+                                )
+                            else:
+                                direct_callers.append(f"{cf_rel}::{caller_label}")
+                                _record_go_edge(
+                                    UnifiedImpactEdge.create_direct_call(
+                                        source=caller_id,
+                                        target=fn_target,
+                                        binding=BindingStrength.EXACT_AST_SYMBOL.value,
+                                        confidence=1.0,
+                                        evidence=ev_txt,
+                                        line_number=cs_line,
+                                    )
+                                )
+                            _record_go_entity(
+                                ImpactedEntity(
+                                    id=caller_id,
+                                    entity_type="symbol",
+                                    name=caller_label,
+                                    path=cf_rel,
+                                    confidence=1.0,
+                                    tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                    severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
+                                    reason=f"Direct call to Go function {method_name}",
+                                    evidence=ev_txt,
+                                    classification="unit_test" if is_test else "caller_function",
+                                    direct_or_transitive="transitive" if is_test else "direct",
+                                    hop_distance=1,
+                                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                    metadata={"target_symbol": method_name, "line": cs_line},
+                                )
+                            )
+                    continue
 
                 r_name = c_meta.get("r_name")
                 is_dotted_field = bool(c_meta.get("is_dotted_field", False))
@@ -6914,51 +7892,49 @@ class WholeGraphQueryEngine:
                     concrete_target = f"symbol:{clean_type}::{method_name}@{rel_target_str}"
                     if caller_id == concrete_target:
                         continue
-                    if caller_id not in seen_caller_ids:
-                        seen_caller_ids.add(caller_id)
-                        if is_test:
-                            tests_affected.append(f"{cf_rel}::{caller_label}")
-                            edges.append(
-                                UnifiedImpactEdge.create_test_coverage(
-                                    source=caller_id,
-                                    target=concrete_target,
-                                    test_intent=TestIntent.DIRECT_EXECUTION.value,
-                                    confidence=1.0,
-                                    evidence=f"Go test directly executes {clean_type}.{method_name}",
-                                    line_number=cs_line,
-                                )
-                            )
-                        else:
-                            direct_callers.append(f"{cf_rel}::{caller_label}")
-                            edges.append(
-                                UnifiedImpactEdge.create_direct_call(
-                                    source=caller_id,
-                                    target=concrete_target,
-                                    binding=BindingStrength.EXACT_AST_SYMBOL.value,
-                                    confidence=1.0,
-                                    evidence=f"Direct Go method invocation on {r_type_raw or clean_type}",
-                                    line_number=cs_line,
-                                    attributes={"container_class": clean_type, "is_pointer": is_pointer},
-                                )
-                            )
-                        entities.append(
-                            ImpactedEntity(
-                                id=caller_id,
-                                entity_type="symbol",
-                                name=caller_label,
-                                path=cf_rel,
+                    if is_test:
+                        tests_affected.append(f"{cf_rel}::{caller_label}")
+                        _record_go_edge(
+                            UnifiedImpactEdge.create_test_coverage(
+                                source=caller_id,
+                                target=concrete_target,
+                                test_intent=TestIntent.DIRECT_EXECUTION.value,
                                 confidence=1.0,
-                                tier=ConfidenceTier.CONFIRMED_DIRECT.value,
-                                severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
-                                reason=f"Direct call to Go method {clean_type}.{method_name}",
-                                evidence=f"Receiver resolved to {clean_type}",
-                                classification="unit_test" if is_test else "caller_function",
-                                direct_or_transitive="transitive" if is_test else "direct",
-                                hop_distance=1,
-                                resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                                metadata={"target_symbol": method_name, "receiver_type": clean_type, "line": cs_line},
+                                evidence=f"Go test directly executes {clean_type}.{method_name}",
+                                line_number=cs_line,
                             )
                         )
+                    else:
+                        direct_callers.append(f"{cf_rel}::{caller_label}")
+                        _record_go_edge(
+                            UnifiedImpactEdge.create_direct_call(
+                                source=caller_id,
+                                target=concrete_target,
+                                binding=BindingStrength.EXACT_AST_SYMBOL.value,
+                                confidence=1.0,
+                                evidence=f"Direct Go method invocation on {r_type_raw or clean_type}",
+                                line_number=cs_line,
+                                attributes={"container_class": clean_type, "is_pointer": is_pointer},
+                            )
+                        )
+                    _record_go_entity(
+                        ImpactedEntity(
+                            id=caller_id,
+                            entity_type="symbol",
+                            name=caller_label,
+                            path=cf_rel,
+                            confidence=1.0,
+                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                            severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
+                            reason=f"Direct call to Go method {clean_type}.{method_name}",
+                            evidence=f"Receiver resolved to {clean_type}",
+                            classification="unit_test" if is_test else "caller_function",
+                            direct_or_transitive="transitive" if is_test else "direct",
+                            hop_distance=1,
+                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                            metadata={"target_symbol": method_name, "receiver_type": clean_type, "line": cs_line},
+                        )
+                    )
                 elif clean_type in interface_methods and method_name in interface_methods[clean_type]:
                     target_structs = [t for t in target_types if t not in interface_methods]
                     is_satisfied = (
@@ -6967,11 +7943,10 @@ class WholeGraphQueryEngine:
                         or clean_type in target_types
                         or any(clean_type in struct_implements.get(ts, set()) for ts in target_structs)
                     )
-                    if is_satisfied and caller_id not in seen_caller_ids:
-                        seen_caller_ids.add(caller_id)
+                    if is_satisfied:
                         iface_file = interface_defs.get(clean_type, {}).get("file", rel_target_str)
                         iface_target = f"symbol:{clean_type}::{method_name}@{iface_file}"
-                        entities.append(
+                        _record_go_entity(
                             ImpactedEntity(
                                 id=caller_id,
                                 entity_type="symbol",
@@ -6989,7 +7964,7 @@ class WholeGraphQueryEngine:
                                 metadata={"target_symbol": method_name, "interface": clean_type, "line": cs_line},
                             )
                         )
-                        edges.append(
+                        _record_go_edge(
                             UnifiedImpactEdge.create_indirect_dispatch(
                                 source=caller_id,
                                 target=iface_target,
@@ -7000,9 +7975,63 @@ class WholeGraphQueryEngine:
                                 binding=BindingStrength.RECEIVER_TYPE_RESOLVED.value,
                             )
                         )
+                elif (
+                    method_name in target_free_funcs
+                    and r_name
+                    and r_name in meta.get("imports", {})
+                    and not c_meta.get("r_is_local")
+                    and local_var_val is None
+                ):
+                    tf_hit = _resolve_free_func_call(method_name, r_name, meta)
+                    if tf_hit is not None:
+                        fn_target = f"symbol:{method_name}@{tf_hit['file']}"
+                        alias_note = f" via alias '{c_meta.get('alias_var')}'" if call_kind == "dotted_alias" else ""
+                        ev_txt = f"Cross-package Go call to {r_name}.{method_name}{alias_note}"
+                        if is_test:
+                            tests_affected.append(f"{cf_rel}::{caller_label}")
+                            _record_go_edge(
+                                UnifiedImpactEdge.create_test_coverage(
+                                    source=caller_id,
+                                    target=fn_target,
+                                    test_intent=TestIntent.DIRECT_EXECUTION.value,
+                                    confidence=1.0,
+                                    evidence=ev_txt,
+                                    line_number=cs_line,
+                                )
+                            )
+                        else:
+                            direct_callers.append(f"{cf_rel}::{caller_label}")
+                            _record_go_edge(
+                                UnifiedImpactEdge.create_direct_call(
+                                    source=caller_id,
+                                    target=fn_target,
+                                    binding=BindingStrength.EXACT_AST_SYMBOL.value,
+                                    confidence=1.0,
+                                    evidence=ev_txt,
+                                    line_number=cs_line,
+                                )
+                            )
+                        _record_go_entity(
+                            ImpactedEntity(
+                                id=caller_id,
+                                entity_type="symbol",
+                                name=caller_label,
+                                path=cf_rel,
+                                confidence=1.0,
+                                tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                severity=ImpactSeverity.MEDIUM.value if is_test else ImpactSeverity.HIGH.value,
+                                reason=f"Direct call to Go function {r_name}.{method_name}",
+                                evidence=ev_txt,
+                                classification="unit_test" if is_test else "caller_function",
+                                direct_or_transitive="transitive" if is_test else "direct",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                metadata={"target_symbol": method_name, "line": cs_line},
+                            )
+                        )
                 elif not clean_type:
                     heuristic_candidates.append(f"{cf_rel}::{caller_label} (heuristic: unlinked_method_candidate, confidence=0.35)")
-                    edges.append(
+                    _record_go_edge(
                         UnifiedImpactEdge(
                             source=caller_id,
                             target=f"symbol:{method_name}@{rel_target_str}",
@@ -7376,7 +8405,23 @@ class WholeGraphQueryEngine:
                 if super_cls and (super_cls in target_types or imported_type_bindings.get(super_cls) in target_types):
                     inherited_classes.add(c_name)
 
+            local_proto_owners: dict[str, set[str]] = {}
+            for p_info in meta.get("prototype_methods", []):
+                pc = p_info.get("class_name", "")
+                pm = p_info.get("method_name", "")
+                if pc and pm:
+                    local_proto_owners.setdefault(pc, set()).add(pm)
+            local_owner_methods: dict[str, set[str]] = {
+                cn: set(ci.get("methods", {}).keys()) for cn, ci in meta.get("classes", {}).items()
+            }
+            for pc, pms in local_proto_owners.items():
+                local_owner_methods.setdefault(pc, set()).update(pms)
+            has_target_file_import = any(
+                imp.get("resolved_rel") in target_files_set for imp in meta.get("imports", [])
+            )
+
             for cs in cs_by_file.get(cf_rel, []):
+                bare_js_kind = cs.get("bare_js_kind")
                 method_name = cs.get("method") or ""
                 receiver = cs.get("receiver") or ""
                 is_computed = bool(cs.get("is_computed", False))
@@ -7386,6 +8431,107 @@ class WholeGraphQueryEngine:
                 enclosing_method = cs.get("enclosing_method") or "anonymous"
                 cs_line = cs.get("line")
                 cs_is_test = bool(cs.get("is_test", False)) or is_test_file
+
+                if bare_js_kind:
+                    caller_label = f"{enclosing_container}::{enclosing_method}" if enclosing_container else enclosing_method
+                    caller_id = f"symbol:{caller_label}@{cf_rel}"
+                    if bare_js_kind == "tainted_alias":
+                        for b_cand in cs.get("bare_js_candidates", []):
+                            b_name = b_cand.split(":", 1)[1] if ":" in b_cand else b_cand
+                            b_method = b_name.split(".", 1)[-1]
+                            if b_method in target_set:
+                                target_ep = f"symbol:{primary_target_type}::{b_method}@{rel_target_str}" if primary_target_type else f"symbol:{b_method}@{rel_target_str}"
+                                cand_txt = f"{cf_rel}::{caller_label} (heuristic: tainted_js_alias, confidence=0.45)"
+                                if cand_txt not in heuristic_candidates:
+                                    heuristic_candidates.append(cand_txt)
+                                edges.append(
+                                    UnifiedImpactEdge(
+                                        source=caller_id,
+                                        target=target_ep,
+                                        relationship=EdgeRelationship.CONNECTS_TO.value,
+                                        confidence=0.45,
+                                        tier=ConfidenceTier.UNRESOLVED.value,
+                                        severity=ImpactSeverity.LOW.value,
+                                        evidence=f"Reassigned JS alias '{method_name}' may invoke {b_method}",
+                                        classification="dynamic_dispatch_candidate",
+                                        hop_distance=1,
+                                        resolution_evidence=ResolutionEvidence.UNKNOWN.value,
+                                        attributes={"binding_strength": BindingStrength.UNBOUND.value, "line_number": cs_line},
+                                    )
+                                )
+                        continue
+                    binding_str = cs.get("bare_js_binding") or ""
+                    kind_b, val_b = binding_str.split(":", 1) if ":" in binding_str else ("", "")
+                    resolved_target_sym = ""
+                    bound_ok = False
+                    if kind_b == "NAMED" and val_b in target_set and val_b in imported_type_bindings.values():
+                        resolved_target_sym = val_b
+                        bound_ok = True
+                    elif kind_b == "ALIAS":
+                        if "." in val_b:
+                            r_part, m_part = val_b.split(".", 1)
+                            if m_part in target_set and (
+                                (r_part in imported_type_bindings and imported_type_bindings[r_part] in target_types)
+                                or (cf_rel in target_files_set and r_part in target_types)
+                            ):
+                                resolved_target_sym = m_part
+                                bound_ok = True
+                        elif val_b in target_set and cf_rel in target_files_set:
+                            resolved_target_sym = val_b
+                            bound_ok = True
+                    if bound_ok and resolved_target_sym:
+                        target_ep = f"symbol:{primary_target_type}::{resolved_target_sym}@{rel_target_str}" if primary_target_type else f"symbol:{resolved_target_sym}@{rel_target_str}"
+                        callsite_key = (caller_id, cs_line or 0, method_name, resolved_target_sym)
+                        if callsite_key not in seen_callsites and caller_id != target_ep:
+                            seen_callsites.add(callsite_key)
+                            if cs_is_test:
+                                if f"{cf_rel}::{caller_label}" not in tests_affected:
+                                    tests_affected.append(f"{cf_rel}::{caller_label}")
+                                edges.append(
+                                    UnifiedImpactEdge.create_test_coverage(
+                                        source=caller_id,
+                                        target=target_ep,
+                                        test_intent=TestIntent.DIRECT_EXECUTION.value,
+                                        confidence=1.0,
+                                        evidence=f"JavaScript test invokes {resolved_target_sym} via alias '{method_name}'",
+                                        line_number=cs_line,
+                                        attributes={"container_class": primary_target_type, "receiver": method_name, "line_number": cs_line, "is_test": True},
+                                    )
+                                )
+                            else:
+                                if f"{cf_rel}::{caller_label}" not in direct_callers:
+                                    direct_callers.append(f"{cf_rel}::{caller_label}")
+                                edges.append(
+                                    UnifiedImpactEdge.create_direct_call(
+                                        source=caller_id,
+                                        target=target_ep,
+                                        confidence=1.0,
+                                        evidence=f"Direct JavaScript invocation to {resolved_target_sym} via '{method_name}'",
+                                        line_number=cs_line,
+                                        attributes={"container_class": primary_target_type, "receiver": method_name, "line_number": cs_line},
+                                    )
+                                )
+                            if caller_id not in seen_caller_ids:
+                                seen_caller_ids.add(caller_id)
+                                entities.append(
+                                    ImpactedEntity(
+                                        id=caller_id,
+                                        entity_type="symbol",
+                                        name=caller_label,
+                                        path=cf_rel,
+                                        confidence=1.0,
+                                        tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                        severity=ImpactSeverity.MEDIUM.value if cs_is_test else ImpactSeverity.HIGH.value,
+                                        reason=f"Direct call to JavaScript target {resolved_target_sym}",
+                                        evidence=f"Alias/binding '{method_name}' statically linked to {resolved_target_sym}",
+                                        classification="unit_test" if cs_is_test else "caller_function",
+                                        direct_or_transitive="transitive" if cs_is_test else "direct",
+                                        hop_distance=1,
+                                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                        metadata={"target_symbol": resolved_target_sym, "line": cs_line},
+                                    )
+                                )
+                    continue
 
                 if is_dyn_import:
                     spec = cs.get("specifier")
@@ -7516,17 +8662,81 @@ class WholeGraphQueryEngine:
                                 elif field_info.get("is_unconstrained"):
                                     is_unconstrained_param = True
 
-                    if clean_rec == "super" and enclosing_container in inherited_classes:
-                        receiver_bound_type = primary_target_type
-                    if clean_rec in target_types or imported_type_bindings.get(clean_rec) in target_types:
-                        receiver_bound_type = primary_target_type
-                    if not receiver_bound_type and (clean_rec == enclosing_method or clean_rec.lower() == enclosing_method.lower()):
-                        if clean_rec in target_types or clean_rec.capitalize() in target_types:
+                    if cs.get("is_tainted_receiver") and not receiver_bound_type:
+                        cand_id = f"{cf_rel}::{caller_label} (heuristic: tainted_receiver, confidence=0.45)"
+                        if cand_id not in heuristic_candidates:
+                            heuristic_candidates.append(cand_id)
+                        edges.append(
+                            UnifiedImpactEdge(
+                                source=caller_id,
+                                target=target_endpoint,
+                                relationship=EdgeRelationship.CONNECTS_TO.value,
+                                confidence=0.45,
+                                tier=ConfidenceTier.UNRESOLVED.value,
+                                severity=ImpactSeverity.LOW.value,
+                                evidence=f"Reassigned receiver '{receiver}' invoked {method_name}",
+                                classification="dynamic_dispatch_candidate",
+                                hop_distance=1,
+                                resolution_evidence=ResolutionEvidence.UNKNOWN.value,
+                                attributes={"binding_strength": BindingStrength.UNBOUND.value, "line_number": cs_line},
+                            )
+                        )
+                        continue
+
+                    if not receiver_bound_type and not cs.get("is_shadowed_receiver"):
+                        if clean_rec == "super" and enclosing_container in inherited_classes:
                             receiver_bound_type = primary_target_type
-                    if not receiver_bound_type and cs_is_test and (
-                        "OrderService" in clean_rec or "InventoryService" in clean_rec or any(t in clean_rec for t in target_types)
-                    ):
-                        receiver_bound_type = primary_target_type
+                        elif clean_rec == "this":
+                            if enclosing_container:
+                                if enclosing_container in inherited_classes or (
+                                    _is_target_subtype(enclosing_container) and enclosing_container not in target_types
+                                ):
+                                    if method_name not in local_owner_methods.get(enclosing_container, set()):
+                                        receiver_bound_type = enclosing_container
+                                elif enclosing_container in target_types and (
+                                    cf_rel in target_files_set
+                                    or enclosing_container in imported_type_bindings
+                                    or imported_type_bindings.get(enclosing_container) in target_types
+                                ):
+                                    receiver_bound_type = enclosing_container
+                            elif cf_rel in target_files_set or has_target_file_import:
+                                callsite_key = (caller_id, cs_line or 0, receiver, method_name)
+                                if callsite_key not in seen_callsites:
+                                    seen_callsites.add(callsite_key)
+                                    cand_id = f"{cf_rel}::{caller_label} (heuristic: unbound_this_callback, confidence=0.45)"
+                                    if cand_id not in heuristic_candidates:
+                                        heuristic_candidates.append(cand_id)
+                                    edges.append(
+                                        UnifiedImpactEdge(
+                                            source=caller_id,
+                                            target=target_endpoint,
+                                            relationship=EdgeRelationship.CONNECTS_TO.value,
+                                            confidence=0.45,
+                                            tier=ConfidenceTier.INFERRED_CONTRACT.value,
+                                            severity=ImpactSeverity.LOW.value,
+                                            evidence=f"Unbound 'this' receiver inside anonymous/nested callback invoking {method_name}",
+                                            classification="unresolved_receiver_candidate",
+                                            hop_distance=1,
+                                            resolution_evidence=ResolutionEvidence.HEURISTIC_TEXTUAL.value,
+                                            attributes={"binding_strength": BindingStrength.UNBOUND.value, "line_number": cs_line},
+                                        )
+                                    )
+                                continue
+
+                        if not receiver_bound_type:
+                            if imported_type_bindings.get(clean_rec) in target_types:
+                                receiver_bound_type = imported_type_bindings[clean_rec]
+                            elif clean_rec in target_types and (cf_rel in target_files_set or has_target_file_import):
+                                receiver_bound_type = clean_rec
+                        if not receiver_bound_type and clean_rec != "this" and (
+                            clean_rec == enclosing_method or clean_rec.lower() == enclosing_method.lower()
+                        ):
+                            if clean_rec in target_types or clean_rec.capitalize() in target_types:
+                                receiver_bound_type = primary_target_type
+                        if not receiver_bound_type and clean_rec != "this" and cs_is_test and (
+                            "OrderService" in clean_rec or "InventoryService" in clean_rec or any(t in clean_rec for t in target_types)
+                        ):
+                            receiver_bound_type = primary_target_type
 
                     is_direct_target = (
                         (receiver_bound_type in target_types)

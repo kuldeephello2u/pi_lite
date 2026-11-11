@@ -1,0 +1,3970 @@
+{
+  "phase": "12C.3",
+  "baseline_main_commit": "1c21b4ad5cac3679214c4814b2e492d1a0e3f253",
+  "research_ground_truth_commit": "40935d1ff3fa2ec90b947de84073b63cc1fdb53d",
+  "evaluated_head_commit": "1c21b4ad5cac3679214c4814b2e492d1a0e3f253",
+  "before_micro_summary": {
+    "all_combined": {
+      "expected": 83,
+      "f1": 0.8914,
+      "fn": 5,
+      "fp": 14,
+      "precision": 0.8478,
+      "predicted": 92,
+      "recall": 0.9398,
+      "tp": 78
+    },
+    "direct_call_from_graph_edges": {
+      "expected": 26,
+      "f1": 0.875,
+      "fn": 5,
+      "fp": 1,
+      "precision": 0.9545,
+      "predicted": 22,
+      "recall": 0.8077,
+      "tp": 21
+    },
+    "direct_call_from_impacted_code_ui": {
+      "expected": 26,
+      "f1": 0.7143,
+      "fn": 11,
+      "fp": 1,
+      "precision": 0.9375,
+      "predicted": 16,
+      "recall": 0.5769,
+      "tp": 15
+    },
+    "dynamic_candidate": {
+      "expected": 7,
+      "f1": 0.4828,
+      "fn": 0,
+      "fp": 15,
+      "precision": 0.3182,
+      "predicted": 22,
+      "recall": 1.0,
+      "tp": 7
+    },
+    "import_export": {
+      "expected": 10,
+      "f1": 0.7273,
+      "fn": 2,
+      "fp": 4,
+      "precision": 0.6667,
+      "predicted": 12,
+      "recall": 0.8,
+      "tp": 8
+    },
+    "indirect_dispatch": {
+      "expected": 6,
+      "f1": 0.9231,
+      "fn": 0,
+      "fp": 1,
+      "precision": 0.8571,
+      "predicted": 7,
+      "recall": 1.0,
+      "tp": 6
+    },
+    "symbol_reference": {
+      "expected": 77,
+      "f1": 0.9271,
+      "fn": 7,
+      "fp": 4,
+      "precision": 0.9459,
+      "predicted": 74,
+      "recall": 0.9091,
+      "tp": 70
+    },
+    "test_call": {
+      "expected": 37,
+      "f1": 0.9589,
+      "fn": 2,
+      "fp": 1,
+      "precision": 0.9722,
+      "predicted": 36,
+      "recall": 0.9459,
+      "tp": 35
+    }
+  },
+  "after_micro_summary": {
+    "direct_call_from_graph_edges": {
+      "tp": 24,
+      "fp": 0,
+      "fn": 2,
+      "expected": 26,
+      "predicted": 24,
+      "precision": 1.0,
+      "recall": 0.9231,
+      "f1": 0.96
+    },
+    "direct_call_from_impacted_code_ui": {
+      "tp": 23,
+      "fp": 0,
+      "fn": 3,
+      "expected": 26,
+      "predicted": 23,
+      "precision": 1.0,
+      "recall": 0.8846,
+      "f1": 0.9388
+    },
+    "test_call": {
+      "tp": 37,
+      "fp": 1,
+      "fn": 0,
+      "expected": 37,
+      "predicted": 38,
+      "precision": 0.9737,
+      "recall": 1.0,
+      "f1": 0.9867
+    },
+    "indirect_dispatch": {
+      "tp": 6,
+      "fp": 0,
+      "fn": 0,
+      "expected": 6,
+      "predicted": 6,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "import_export": {
+      "tp": 8,
+      "fp": 4,
+      "fn": 2,
+      "expected": 10,
+      "predicted": 12,
+      "precision": 0.6667,
+      "recall": 0.8,
+      "f1": 0.7273
+    },
+    "dynamic_candidate": {
+      "tp": 7,
+      "fp": 16,
+      "fn": 0,
+      "expected": 7,
+      "predicted": 23,
+      "precision": 0.3043,
+      "recall": 1.0,
+      "f1": 0.4666
+    },
+    "symbol_reference": {
+      "tp": 75,
+      "fp": 3,
+      "fn": 2,
+      "expected": 77,
+      "predicted": 78,
+      "precision": 0.9615,
+      "recall": 0.974,
+      "f1": 0.9677
+    },
+    "all_combined": {
+      "tp": 83,
+      "fp": 13,
+      "fn": 0,
+      "expected": 83,
+      "predicted": 96,
+      "precision": 0.8646,
+      "recall": 1.0,
+      "f1": 0.9274
+    }
+  },
+  "category_deltas": {
+    "direct_call_from_graph_edges": {
+      "before_precision": 0.9545,
+      "after_precision": 1.0,
+      "precision_delta": 0.0455,
+      "before_recall": 0.8077,
+      "after_recall": 0.9231,
+      "recall_delta": 0.1154,
+      "before_f1": 0.875,
+      "after_f1": 0.96,
+      "f1_delta": 0.085,
+      "before_tp_fp_fn": "21/1/5",
+      "after_tp_fp_fn": "24/0/2"
+    },
+    "direct_call_from_impacted_code_ui": {
+      "before_precision": 0.9375,
+      "after_precision": 1.0,
+      "precision_delta": 0.0625,
+      "before_recall": 0.5769,
+      "after_recall": 0.8846,
+      "recall_delta": 0.3077,
+      "before_f1": 0.7143,
+      "after_f1": 0.9388,
+      "f1_delta": 0.2245,
+      "before_tp_fp_fn": "15/1/11",
+      "after_tp_fp_fn": "23/0/3"
+    },
+    "test_call": {
+      "before_precision": 0.9722,
+      "after_precision": 0.9737,
+      "precision_delta": 0.0015,
+      "before_recall": 0.9459,
+      "after_recall": 1.0,
+      "recall_delta": 0.0541,
+      "before_f1": 0.9589,
+      "after_f1": 0.9867,
+      "f1_delta": 0.0278,
+      "before_tp_fp_fn": "35/1/2",
+      "after_tp_fp_fn": "37/1/0"
+    },
+    "indirect_dispatch": {
+      "before_precision": 0.8571,
+      "after_precision": 1.0,
+      "precision_delta": 0.1429,
+      "before_recall": 1.0,
+      "after_recall": 1.0,
+      "recall_delta": 0.0,
+      "before_f1": 0.9231,
+      "after_f1": 1.0,
+      "f1_delta": 0.0769,
+      "before_tp_fp_fn": "6/1/0",
+      "after_tp_fp_fn": "6/0/0"
+    },
+    "import_export": {
+      "before_precision": 0.6667,
+      "after_precision": 0.6667,
+      "precision_delta": 0.0,
+      "before_recall": 0.8,
+      "after_recall": 0.8,
+      "recall_delta": 0.0,
+      "before_f1": 0.7273,
+      "after_f1": 0.7273,
+      "f1_delta": 0.0,
+      "before_tp_fp_fn": "8/4/2",
+      "after_tp_fp_fn": "8/4/2"
+    },
+    "dynamic_candidate": {
+      "before_precision": 0.3182,
+      "after_precision": 0.3043,
+      "precision_delta": -0.0139,
+      "before_recall": 1.0,
+      "after_recall": 1.0,
+      "recall_delta": 0.0,
+      "before_f1": 0.4828,
+      "after_f1": 0.4666,
+      "f1_delta": -0.0162,
+      "before_tp_fp_fn": "7/15/0",
+      "after_tp_fp_fn": "7/16/0"
+    },
+    "symbol_reference": {
+      "before_precision": 0.9459,
+      "after_precision": 0.9615,
+      "precision_delta": 0.0156,
+      "before_recall": 0.9091,
+      "after_recall": 0.974,
+      "recall_delta": 0.0649,
+      "before_f1": 0.9271,
+      "after_f1": 0.9677,
+      "f1_delta": 0.0406,
+      "before_tp_fp_fn": "70/4/7",
+      "after_tp_fp_fn": "75/3/2"
+    },
+    "all_combined": {
+      "before_precision": 0.8478,
+      "after_precision": 0.8646,
+      "precision_delta": 0.0168,
+      "before_recall": 0.9398,
+      "after_recall": 1.0,
+      "recall_delta": 0.0602,
+      "before_f1": 0.8914,
+      "after_f1": 0.9274,
+      "f1_delta": 0.036,
+      "before_tp_fp_fn": "78/14/5",
+      "after_tp_fp_fn": "83/13/0"
+    }
+  },
+  "per_target": [
+    {
+      "target_id": "rust_holdout_dispatch_event",
+      "language": "rust",
+      "target": "src/sinks/kafka.rs::dispatch_event",
+      "build_ms": 32.15,
+      "query_p50_ms": 5.073,
+      "query_p95_ms": 5.742,
+      "before_12c2_scores": {
+        "all_combined": {
+          "expected": 8,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 8,
+          "recall": 1.0,
+          "tp": [
+            "src/dispatch/batch.rs",
+            "src/dispatch/broadcast.rs",
+            "src/dispatch/order.rs",
+            "src/lib.rs",
+            "src/macros.rs",
+            "src/router.rs",
+            "src/sinks/mod.rs",
+            "tests/test_kafka_pipeline.rs"
+          ],
+          "tp_count": 8
+        },
+        "direct_call_edges": {
+          "expected": 2,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 2,
+          "recall": 1.0,
+          "tp": [
+            "src/dispatch/batch.rs",
+            "src/dispatch/order.rs"
+          ],
+          "tp_count": 2
+        },
+        "direct_call_ui_bucket": {
+          "expected": 2,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 2,
+          "recall": 1.0,
+          "tp": [
+            "src/dispatch/batch.rs",
+            "src/dispatch/order.rs"
+          ],
+          "tp_count": 2
+        },
+        "dynamic_candidate": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "src/macros.rs"
+          ],
+          "tp_count": 1
+        },
+        "import_export": {
+          "expected": 2,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 2,
+          "recall": 1.0,
+          "tp": [
+            "src/lib.rs",
+            "src/sinks/mod.rs"
+          ],
+          "tp_count": 2
+        },
+        "indirect_dispatch": {
+          "expected": 2,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 2,
+          "recall": 1.0,
+          "tp": [
+            "src/dispatch/broadcast.rs",
+            "src/router.rs"
+          ],
+          "tp_count": 2
+        },
+        "symbol_reference": {
+          "expected": 7,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 7,
+          "recall": 1.0,
+          "tp": [
+            "src/dispatch/batch.rs",
+            "src/dispatch/broadcast.rs",
+            "src/dispatch/order.rs",
+            "src/lib.rs",
+            "src/router.rs",
+            "src/sinks/mod.rs",
+            "tests/test_kafka_pipeline.rs"
+          ],
+          "tp_count": 7
+        },
+        "test_call": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "tests/test_kafka_pipeline.rs"
+          ],
+          "tp_count": 1
+        }
+      },
+      "after_12c3_scores": {
+        "direct_call_edges": {
+          "expected": 2,
+          "predicted": 2,
+          "tp_count": 2,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/dispatch/batch.rs",
+            "src/dispatch/order.rs"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "direct_call_ui_bucket": {
+          "expected": 2,
+          "predicted": 2,
+          "tp_count": 2,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/dispatch/batch.rs",
+            "src/dispatch/order.rs"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "test_call": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "tests/test_kafka_pipeline.rs"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "indirect_dispatch": {
+          "expected": 2,
+          "predicted": 2,
+          "tp_count": 2,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/dispatch/broadcast.rs",
+            "src/router.rs"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "import_export": {
+          "expected": 2,
+          "predicted": 2,
+          "tp_count": 2,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/lib.rs",
+            "src/sinks/mod.rs"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "dynamic_candidate": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/macros.rs"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "symbol_reference": {
+          "expected": 7,
+          "predicted": 7,
+          "tp_count": 7,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/dispatch/batch.rs",
+            "src/dispatch/broadcast.rs",
+            "src/dispatch/order.rs",
+            "src/lib.rs",
+            "src/router.rs",
+            "src/sinks/mod.rs",
+            "tests/test_kafka_pipeline.rs"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "all_combined": {
+          "expected": 8,
+          "predicted": 8,
+          "tp_count": 8,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/dispatch/batch.rs",
+            "src/dispatch/broadcast.rs",
+            "src/dispatch/order.rs",
+            "src/lib.rs",
+            "src/macros.rs",
+            "src/router.rs",
+            "src/sinks/mod.rs",
+            "tests/test_kafka_pipeline.rs"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        }
+      }
+    },
+    {
+      "target_id": "rust_anyhow_error_msg",
+      "language": "rust",
+      "target": "src/error.rs::msg",
+      "build_ms": 157.0,
+      "query_p50_ms": 17.904,
+      "query_p95_ms": 27.493,
+      "before_12c2_scores": {
+        "all_combined": {
+          "expected": 4,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 4,
+          "recall": 1.0,
+          "tp": [
+            "src/ensure.rs",
+            "src/lib.rs",
+            "src/macros.rs",
+            "tests/test_ensure.rs"
+          ],
+          "tp_count": 4
+        },
+        "direct_call_edges": {
+          "expected": 2,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 2,
+          "recall": 1.0,
+          "tp": [
+            "src/ensure.rs",
+            "src/lib.rs"
+          ],
+          "tp_count": 2
+        },
+        "direct_call_ui_bucket": {
+          "expected": 2,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 2,
+          "recall": 1.0,
+          "tp": [
+            "src/ensure.rs",
+            "src/lib.rs"
+          ],
+          "tp_count": 2
+        },
+        "dynamic_candidate": {
+          "expected": 2,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 2,
+          "recall": 1.0,
+          "tp": [
+            "src/ensure.rs",
+            "src/macros.rs"
+          ],
+          "tp_count": 2
+        },
+        "import_export": {
+          "expected": 0,
+          "f1": 0.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [
+            "src/lib.rs"
+          ],
+          "fp_count": 1,
+          "precision": 0.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "indirect_dispatch": {
+          "expected": 0,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 0,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "symbol_reference": {
+          "expected": 3,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 3,
+          "recall": 1.0,
+          "tp": [
+            "src/ensure.rs",
+            "src/lib.rs",
+            "tests/test_ensure.rs"
+          ],
+          "tp_count": 3
+        },
+        "test_call": {
+          "expected": 0,
+          "f1": 0.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [
+            "tests/test_ensure.rs"
+          ],
+          "fp_count": 1,
+          "precision": 0.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        }
+      },
+      "after_12c3_scores": {
+        "direct_call_edges": {
+          "expected": 2,
+          "predicted": 2,
+          "tp_count": 2,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/ensure.rs",
+            "src/lib.rs"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "direct_call_ui_bucket": {
+          "expected": 2,
+          "predicted": 2,
+          "tp_count": 2,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/ensure.rs",
+            "src/lib.rs"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "test_call": {
+          "expected": 0,
+          "predicted": 1,
+          "tp_count": 0,
+          "fp_count": 1,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [
+            "tests/test_ensure.rs"
+          ],
+          "fn": [],
+          "precision": 0.0,
+          "recall": 1.0,
+          "f1": 0.0
+        },
+        "indirect_dispatch": {
+          "expected": 0,
+          "predicted": 0,
+          "tp_count": 0,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "import_export": {
+          "expected": 0,
+          "predicted": 1,
+          "tp_count": 0,
+          "fp_count": 1,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [
+            "src/lib.rs"
+          ],
+          "fn": [],
+          "precision": 0.0,
+          "recall": 1.0,
+          "f1": 0.0
+        },
+        "dynamic_candidate": {
+          "expected": 2,
+          "predicted": 2,
+          "tp_count": 2,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/ensure.rs",
+            "src/macros.rs"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "symbol_reference": {
+          "expected": 3,
+          "predicted": 3,
+          "tp_count": 3,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/ensure.rs",
+            "src/lib.rs",
+            "tests/test_ensure.rs"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "all_combined": {
+          "expected": 4,
+          "predicted": 4,
+          "tp_count": 4,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/ensure.rs",
+            "src/lib.rs",
+            "src/macros.rs",
+            "tests/test_ensure.rs"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        }
+      }
+    },
+    {
+      "target_id": "go_holdout_write_block",
+      "language": "go",
+      "target": "pkg/engine/docstore.go::WriteBlock",
+      "build_ms": 30.28,
+      "query_p50_ms": 4.49,
+      "query_p95_ms": 4.904,
+      "before_12c2_scores": {
+        "all_combined": {
+          "expected": 7,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 7,
+          "recall": 1.0,
+          "tp": [
+            "pkg/client/backup_agent.go",
+            "pkg/client/ingest_client.go",
+            "pkg/dynamic/reflector.go",
+            "pkg/engine/docstore_test.go",
+            "pkg/facade/public_api.go",
+            "pkg/replication/coordinator.go",
+            "pkg/replication/syncer.go"
+          ],
+          "tp_count": 7
+        },
+        "direct_call_edges": {
+          "expected": 2,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 2,
+          "recall": 1.0,
+          "tp": [
+            "pkg/client/backup_agent.go",
+            "pkg/client/ingest_client.go"
+          ],
+          "tp_count": 2
+        },
+        "direct_call_ui_bucket": {
+          "expected": 2,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 2,
+          "recall": 1.0,
+          "tp": [
+            "pkg/client/backup_agent.go",
+            "pkg/client/ingest_client.go"
+          ],
+          "tp_count": 2
+        },
+        "dynamic_candidate": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "pkg/dynamic/reflector.go"
+          ],
+          "tp_count": 1
+        },
+        "import_export": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "pkg/facade/public_api.go"
+          ],
+          "tp_count": 1
+        },
+        "indirect_dispatch": {
+          "expected": 2,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 2,
+          "recall": 1.0,
+          "tp": [
+            "pkg/replication/coordinator.go",
+            "pkg/replication/syncer.go"
+          ],
+          "tp_count": 2
+        },
+        "symbol_reference": {
+          "expected": 6,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 6,
+          "recall": 1.0,
+          "tp": [
+            "pkg/client/backup_agent.go",
+            "pkg/client/ingest_client.go",
+            "pkg/engine/docstore_test.go",
+            "pkg/facade/public_api.go",
+            "pkg/replication/coordinator.go",
+            "pkg/replication/syncer.go"
+          ],
+          "tp_count": 6
+        },
+        "test_call": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "pkg/engine/docstore_test.go"
+          ],
+          "tp_count": 1
+        }
+      },
+      "after_12c3_scores": {
+        "direct_call_edges": {
+          "expected": 2,
+          "predicted": 2,
+          "tp_count": 2,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "pkg/client/backup_agent.go",
+            "pkg/client/ingest_client.go"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "direct_call_ui_bucket": {
+          "expected": 2,
+          "predicted": 2,
+          "tp_count": 2,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "pkg/client/backup_agent.go",
+            "pkg/client/ingest_client.go"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "test_call": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "pkg/engine/docstore_test.go"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "indirect_dispatch": {
+          "expected": 2,
+          "predicted": 2,
+          "tp_count": 2,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "pkg/replication/coordinator.go",
+            "pkg/replication/syncer.go"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "import_export": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "pkg/facade/public_api.go"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "dynamic_candidate": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "pkg/dynamic/reflector.go"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "symbol_reference": {
+          "expected": 6,
+          "predicted": 6,
+          "tp_count": 6,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "pkg/client/backup_agent.go",
+            "pkg/client/ingest_client.go",
+            "pkg/engine/docstore_test.go",
+            "pkg/facade/public_api.go",
+            "pkg/replication/coordinator.go",
+            "pkg/replication/syncer.go"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "all_combined": {
+          "expected": 7,
+          "predicted": 7,
+          "tp_count": 7,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "pkg/client/backup_agent.go",
+            "pkg/client/ingest_client.go",
+            "pkg/dynamic/reflector.go",
+            "pkg/engine/docstore_test.go",
+            "pkg/facade/public_api.go",
+            "pkg/replication/coordinator.go",
+            "pkg/replication/syncer.go"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        }
+      }
+    },
+    {
+      "target_id": "go_cobra_exact_args",
+      "language": "go",
+      "target": "args.go::ExactArgs",
+      "build_ms": 290.23,
+      "query_p50_ms": 32.102,
+      "query_p95_ms": 38.329,
+      "before_12c2_scores": {
+        "all_combined": {
+          "expected": 3,
+          "f1": 0.0,
+          "fn": [
+            "args.go",
+            "args_test.go",
+            "command_test.go"
+          ],
+          "fn_count": 3,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 0.0,
+          "predicted": 0,
+          "recall": 0.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "direct_call_edges": {
+          "expected": 1,
+          "f1": 0.0,
+          "fn": [
+            "args.go"
+          ],
+          "fn_count": 1,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 0.0,
+          "predicted": 0,
+          "recall": 0.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "direct_call_ui_bucket": {
+          "expected": 1,
+          "f1": 0.0,
+          "fn": [
+            "args.go"
+          ],
+          "fn_count": 1,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 0.0,
+          "predicted": 0,
+          "recall": 0.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "dynamic_candidate": {
+          "expected": 0,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 0,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "import_export": {
+          "expected": 0,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 0,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "indirect_dispatch": {
+          "expected": 0,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 0,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "symbol_reference": {
+          "expected": 3,
+          "f1": 0.0,
+          "fn": [
+            "args.go",
+            "args_test.go",
+            "command_test.go"
+          ],
+          "fn_count": 3,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 0.0,
+          "predicted": 0,
+          "recall": 0.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "test_call": {
+          "expected": 2,
+          "f1": 0.0,
+          "fn": [
+            "args_test.go",
+            "command_test.go"
+          ],
+          "fn_count": 2,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 0.0,
+          "predicted": 0,
+          "recall": 0.0,
+          "tp": [],
+          "tp_count": 0
+        }
+      },
+      "after_12c3_scores": {
+        "direct_call_edges": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "args.go"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "direct_call_ui_bucket": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "args.go"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "test_call": {
+          "expected": 2,
+          "predicted": 2,
+          "tp_count": 2,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "args_test.go",
+            "command_test.go"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "indirect_dispatch": {
+          "expected": 0,
+          "predicted": 0,
+          "tp_count": 0,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "import_export": {
+          "expected": 0,
+          "predicted": 0,
+          "tp_count": 0,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "dynamic_candidate": {
+          "expected": 0,
+          "predicted": 0,
+          "tp_count": 0,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "symbol_reference": {
+          "expected": 3,
+          "predicted": 3,
+          "tp_count": 3,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "args.go",
+            "args_test.go",
+            "command_test.go"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "all_combined": {
+          "expected": 3,
+          "predicted": 3,
+          "tp_count": 3,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "args.go",
+            "args_test.go",
+            "command_test.go"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        }
+      }
+    },
+    {
+      "target_id": "go_cobra_execute_c",
+      "language": "go",
+      "target": "command.go::ExecuteC",
+      "build_ms": 290.23,
+      "query_p50_ms": 32.482,
+      "query_p95_ms": 42.768,
+      "before_12c2_scores": {
+        "all_combined": {
+          "expected": 2,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 2,
+          "recall": 1.0,
+          "tp": [
+            "command.go",
+            "command_test.go"
+          ],
+          "tp_count": 2
+        },
+        "direct_call_edges": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "command.go"
+          ],
+          "tp_count": 1
+        },
+        "direct_call_ui_bucket": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "command.go"
+          ],
+          "tp_count": 1
+        },
+        "dynamic_candidate": {
+          "expected": 0,
+          "f1": 0.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [
+            "command.go"
+          ],
+          "fp_count": 1,
+          "precision": 0.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "import_export": {
+          "expected": 0,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 0,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "indirect_dispatch": {
+          "expected": 0,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 0,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "symbol_reference": {
+          "expected": 2,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 2,
+          "recall": 1.0,
+          "tp": [
+            "command.go",
+            "command_test.go"
+          ],
+          "tp_count": 2
+        },
+        "test_call": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "command_test.go"
+          ],
+          "tp_count": 1
+        }
+      },
+      "after_12c3_scores": {
+        "direct_call_edges": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "command.go"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "direct_call_ui_bucket": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "command.go"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "test_call": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "command_test.go"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "indirect_dispatch": {
+          "expected": 0,
+          "predicted": 0,
+          "tp_count": 0,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "import_export": {
+          "expected": 0,
+          "predicted": 0,
+          "tp_count": 0,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "dynamic_candidate": {
+          "expected": 0,
+          "predicted": 1,
+          "tp_count": 0,
+          "fp_count": 1,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [
+            "command.go"
+          ],
+          "fn": [],
+          "precision": 0.0,
+          "recall": 1.0,
+          "f1": 0.0
+        },
+        "symbol_reference": {
+          "expected": 2,
+          "predicted": 2,
+          "tp_count": 2,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "command.go",
+            "command_test.go"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "all_combined": {
+          "expected": 2,
+          "predicted": 2,
+          "tp_count": 2,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "command.go",
+            "command_test.go"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        }
+      }
+    },
+    {
+      "target_id": "python_holdout_dispatch_alert",
+      "language": "python",
+      "target": "src/security/alerts/email.py::dispatch_alert",
+      "build_ms": 27.67,
+      "query_p50_ms": 3.558,
+      "query_p95_ms": 3.837,
+      "before_12c2_scores": {
+        "all_combined": {
+          "expected": 3,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 3,
+          "recall": 1.0,
+          "tp": [
+            "src/security/alerts/__init__.py",
+            "src/security/incident_manager.py",
+            "tests/test_email_backend.py"
+          ],
+          "tp_count": 3
+        },
+        "direct_call_edges": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "src/security/incident_manager.py"
+          ],
+          "tp_count": 1
+        },
+        "direct_call_ui_bucket": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "src/security/incident_manager.py"
+          ],
+          "tp_count": 1
+        },
+        "dynamic_candidate": {
+          "expected": 0,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 0,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "import_export": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "src/security/alerts/__init__.py"
+          ],
+          "tp_count": 1
+        },
+        "indirect_dispatch": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "src/security/incident_manager.py"
+          ],
+          "tp_count": 1
+        },
+        "symbol_reference": {
+          "expected": 3,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 3,
+          "recall": 1.0,
+          "tp": [
+            "src/security/alerts/__init__.py",
+            "src/security/incident_manager.py",
+            "tests/test_email_backend.py"
+          ],
+          "tp_count": 3
+        },
+        "test_call": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "tests/test_email_backend.py"
+          ],
+          "tp_count": 1
+        }
+      },
+      "after_12c3_scores": {
+        "direct_call_edges": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/security/incident_manager.py"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "direct_call_ui_bucket": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/security/incident_manager.py"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "test_call": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "tests/test_email_backend.py"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "indirect_dispatch": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/security/incident_manager.py"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "import_export": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/security/alerts/__init__.py"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "dynamic_candidate": {
+          "expected": 0,
+          "predicted": 0,
+          "tp_count": 0,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "symbol_reference": {
+          "expected": 3,
+          "predicted": 3,
+          "tp_count": 3,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/security/alerts/__init__.py",
+            "src/security/incident_manager.py",
+            "tests/test_email_backend.py"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "all_combined": {
+          "expected": 3,
+          "predicted": 3,
+          "tp_count": 3,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/security/alerts/__init__.py",
+            "src/security/incident_manager.py",
+            "tests/test_email_backend.py"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        }
+      }
+    },
+    {
+      "target_id": "python_click_format_filename",
+      "language": "python",
+      "target": "src/click/utils.py::format_filename",
+      "build_ms": 588.91,
+      "query_p50_ms": 69.913,
+      "query_p95_ms": 131.953,
+      "before_12c2_scores": {
+        "all_combined": {
+          "expected": 5,
+          "f1": 0.8333,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [
+            "examples/complex/complex/commands/cmd_init.py",
+            "src/click/testing.py"
+          ],
+          "fp_count": 2,
+          "precision": 0.7143,
+          "predicted": 7,
+          "recall": 1.0,
+          "tp": [
+            "src/click/__init__.py",
+            "src/click/exceptions.py",
+            "src/click/types.py",
+            "src/click/utils.py",
+            "tests/test_utils.py"
+          ],
+          "tp_count": 5
+        },
+        "direct_call_edges": {
+          "expected": 3,
+          "f1": 0.8571,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [
+            "src/click/__init__.py"
+          ],
+          "fp_count": 1,
+          "precision": 0.75,
+          "predicted": 4,
+          "recall": 1.0,
+          "tp": [
+            "src/click/exceptions.py",
+            "src/click/types.py",
+            "src/click/utils.py"
+          ],
+          "tp_count": 3
+        },
+        "direct_call_ui_bucket": {
+          "expected": 3,
+          "f1": 0.8571,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [
+            "src/click/__init__.py"
+          ],
+          "fp_count": 1,
+          "precision": 0.75,
+          "predicted": 4,
+          "recall": 1.0,
+          "tp": [
+            "src/click/exceptions.py",
+            "src/click/types.py",
+            "src/click/utils.py"
+          ],
+          "tp_count": 3
+        },
+        "dynamic_candidate": {
+          "expected": 0,
+          "f1": 0.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [
+            "examples/complex/complex/commands/cmd_init.py",
+            "src/click/testing.py",
+            "src/click/utils.py"
+          ],
+          "fp_count": 3,
+          "precision": 0.0,
+          "predicted": 3,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "import_export": {
+          "expected": 3,
+          "f1": 0.5,
+          "fn": [
+            "src/click/exceptions.py",
+            "src/click/types.py"
+          ],
+          "fn_count": 2,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 0.3333,
+          "tp": [
+            "src/click/__init__.py"
+          ],
+          "tp_count": 1
+        },
+        "indirect_dispatch": {
+          "expected": 0,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 0,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "symbol_reference": {
+          "expected": 5,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 5,
+          "recall": 1.0,
+          "tp": [
+            "src/click/__init__.py",
+            "src/click/exceptions.py",
+            "src/click/types.py",
+            "src/click/utils.py",
+            "tests/test_utils.py"
+          ],
+          "tp_count": 5
+        },
+        "test_call": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "tests/test_utils.py"
+          ],
+          "tp_count": 1
+        }
+      },
+      "after_12c3_scores": {
+        "direct_call_edges": {
+          "expected": 3,
+          "predicted": 3,
+          "tp_count": 3,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/click/exceptions.py",
+            "src/click/types.py",
+            "src/click/utils.py"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "direct_call_ui_bucket": {
+          "expected": 3,
+          "predicted": 3,
+          "tp_count": 3,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/click/exceptions.py",
+            "src/click/types.py",
+            "src/click/utils.py"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "test_call": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "tests/test_utils.py"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "indirect_dispatch": {
+          "expected": 0,
+          "predicted": 0,
+          "tp_count": 0,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "import_export": {
+          "expected": 3,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 2,
+          "tp": [
+            "src/click/__init__.py"
+          ],
+          "fp": [],
+          "fn": [
+            "src/click/exceptions.py",
+            "src/click/types.py"
+          ],
+          "precision": 1.0,
+          "recall": 0.3333,
+          "f1": 0.5
+        },
+        "dynamic_candidate": {
+          "expected": 0,
+          "predicted": 3,
+          "tp_count": 0,
+          "fp_count": 3,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [
+            "examples/complex/complex/commands/cmd_init.py",
+            "src/click/testing.py",
+            "src/click/utils.py"
+          ],
+          "fn": [],
+          "precision": 0.0,
+          "recall": 1.0,
+          "f1": 0.0
+        },
+        "symbol_reference": {
+          "expected": 5,
+          "predicted": 5,
+          "tp_count": 5,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/click/__init__.py",
+            "src/click/exceptions.py",
+            "src/click/types.py",
+            "src/click/utils.py",
+            "tests/test_utils.py"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "all_combined": {
+          "expected": 5,
+          "predicted": 7,
+          "tp_count": 5,
+          "fp_count": 2,
+          "fn_count": 0,
+          "tp": [
+            "src/click/__init__.py",
+            "src/click/exceptions.py",
+            "src/click/types.py",
+            "src/click/utils.py",
+            "tests/test_utils.py"
+          ],
+          "fp": [
+            "examples/complex/complex/commands/cmd_init.py",
+            "src/click/testing.py"
+          ],
+          "fn": [],
+          "precision": 0.7143,
+          "recall": 1.0,
+          "f1": 0.8333
+        }
+      }
+    },
+    {
+      "target_id": "cpp_holdout_process_invoice",
+      "language": "cpp",
+      "target": "include/billing_service.hpp::processInvoice",
+      "build_ms": 33.84,
+      "query_p50_ms": 3.8,
+      "query_p95_ms": 4.257,
+      "before_12c2_scores": {
+        "all_combined": {
+          "expected": 4,
+          "f1": 0.8889,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [
+            "src/insurance_claim_processor.cpp"
+          ],
+          "fp_count": 1,
+          "precision": 0.8,
+          "predicted": 5,
+          "recall": 1.0,
+          "tp": [
+            "include/billing_facade.hpp",
+            "src/dynamic_billing_router.cpp",
+            "src/invoice_controller.cpp",
+            "tests/test_billing_service.cpp"
+          ],
+          "tp_count": 4
+        },
+        "direct_call_edges": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "src/invoice_controller.cpp"
+          ],
+          "tp_count": 1
+        },
+        "direct_call_ui_bucket": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "src/invoice_controller.cpp"
+          ],
+          "tp_count": 1
+        },
+        "dynamic_candidate": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "src/dynamic_billing_router.cpp"
+          ],
+          "tp_count": 1
+        },
+        "import_export": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "include/billing_facade.hpp"
+          ],
+          "tp_count": 1
+        },
+        "indirect_dispatch": {
+          "expected": 0,
+          "f1": 0.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [
+            "src/insurance_claim_processor.cpp"
+          ],
+          "fp_count": 1,
+          "precision": 0.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "symbol_reference": {
+          "expected": 3,
+          "f1": 0.8571,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [
+            "src/insurance_claim_processor.cpp"
+          ],
+          "fp_count": 1,
+          "precision": 0.75,
+          "predicted": 4,
+          "recall": 1.0,
+          "tp": [
+            "include/billing_facade.hpp",
+            "src/invoice_controller.cpp",
+            "tests/test_billing_service.cpp"
+          ],
+          "tp_count": 3
+        },
+        "test_call": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "tests/test_billing_service.cpp"
+          ],
+          "tp_count": 1
+        }
+      },
+      "after_12c3_scores": {
+        "direct_call_edges": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/invoice_controller.cpp"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "direct_call_ui_bucket": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/invoice_controller.cpp"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "test_call": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "tests/test_billing_service.cpp"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "indirect_dispatch": {
+          "expected": 0,
+          "predicted": 0,
+          "tp_count": 0,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "import_export": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "include/billing_facade.hpp"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "dynamic_candidate": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/dynamic_billing_router.cpp"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "symbol_reference": {
+          "expected": 3,
+          "predicted": 3,
+          "tp_count": 3,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "include/billing_facade.hpp",
+            "src/invoice_controller.cpp",
+            "tests/test_billing_service.cpp"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "all_combined": {
+          "expected": 4,
+          "predicted": 4,
+          "tp_count": 4,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "include/billing_facade.hpp",
+            "src/dynamic_billing_router.cpp",
+            "src/invoice_controller.cpp",
+            "tests/test_billing_service.cpp"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        }
+      }
+    },
+    {
+      "target_id": "cpp_fmt_vformat",
+      "language": "cpp",
+      "target": "include/fmt/core.h::vformat",
+      "build_ms": 2571.76,
+      "query_p50_ms": 159.034,
+      "query_p95_ms": 218.129,
+      "before_12c2_scores": {
+        "all_combined": {
+          "expected": 9,
+          "f1": 0.9474,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [
+            "test/os-test.cc"
+          ],
+          "fp_count": 1,
+          "precision": 0.9,
+          "predicted": 10,
+          "recall": 1.0,
+          "tp": [
+            "include/fmt/color.h",
+            "include/fmt/core.h",
+            "include/fmt/format-inl.h",
+            "include/fmt/format.h",
+            "include/fmt/xchar.h",
+            "src/os.cc",
+            "test/args-test.cc",
+            "test/module-test.cc",
+            "test/xchar-test.cc"
+          ],
+          "tp_count": 9
+        },
+        "direct_call_edges": {
+          "expected": 6,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 6,
+          "recall": 1.0,
+          "tp": [
+            "include/fmt/color.h",
+            "include/fmt/core.h",
+            "include/fmt/format-inl.h",
+            "include/fmt/format.h",
+            "include/fmt/xchar.h",
+            "src/os.cc"
+          ],
+          "tp_count": 6
+        },
+        "direct_call_ui_bucket": {
+          "expected": 6,
+          "f1": 0.0,
+          "fn": [
+            "include/fmt/color.h",
+            "include/fmt/core.h",
+            "include/fmt/format-inl.h",
+            "include/fmt/format.h",
+            "include/fmt/xchar.h",
+            "src/os.cc"
+          ],
+          "fn_count": 6,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 0.0,
+          "predicted": 0,
+          "recall": 0.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "dynamic_candidate": {
+          "expected": 0,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 0,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "import_export": {
+          "expected": 0,
+          "f1": 0.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [
+            "test/os-test.cc"
+          ],
+          "fp_count": 1,
+          "precision": 0.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "indirect_dispatch": {
+          "expected": 0,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 0,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "symbol_reference": {
+          "expected": 9,
+          "f1": 0.9474,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [
+            "test/os-test.cc"
+          ],
+          "fp_count": 1,
+          "precision": 0.9,
+          "predicted": 10,
+          "recall": 1.0,
+          "tp": [
+            "include/fmt/color.h",
+            "include/fmt/core.h",
+            "include/fmt/format-inl.h",
+            "include/fmt/format.h",
+            "include/fmt/xchar.h",
+            "src/os.cc",
+            "test/args-test.cc",
+            "test/module-test.cc",
+            "test/xchar-test.cc"
+          ],
+          "tp_count": 9
+        },
+        "test_call": {
+          "expected": 3,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 3,
+          "recall": 1.0,
+          "tp": [
+            "test/args-test.cc",
+            "test/module-test.cc",
+            "test/xchar-test.cc"
+          ],
+          "tp_count": 3
+        }
+      },
+      "after_12c3_scores": {
+        "direct_call_edges": {
+          "expected": 6,
+          "predicted": 6,
+          "tp_count": 6,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "include/fmt/color.h",
+            "include/fmt/core.h",
+            "include/fmt/format-inl.h",
+            "include/fmt/format.h",
+            "include/fmt/xchar.h",
+            "src/os.cc"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "direct_call_ui_bucket": {
+          "expected": 6,
+          "predicted": 5,
+          "tp_count": 5,
+          "fp_count": 0,
+          "fn_count": 1,
+          "tp": [
+            "include/fmt/color.h",
+            "include/fmt/core.h",
+            "include/fmt/format-inl.h",
+            "include/fmt/format.h",
+            "include/fmt/xchar.h"
+          ],
+          "fp": [],
+          "fn": [
+            "src/os.cc"
+          ],
+          "precision": 1.0,
+          "recall": 0.8333,
+          "f1": 0.9091
+        },
+        "test_call": {
+          "expected": 3,
+          "predicted": 3,
+          "tp_count": 3,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "test/args-test.cc",
+            "test/module-test.cc",
+            "test/xchar-test.cc"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "indirect_dispatch": {
+          "expected": 0,
+          "predicted": 0,
+          "tp_count": 0,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "import_export": {
+          "expected": 0,
+          "predicted": 1,
+          "tp_count": 0,
+          "fp_count": 1,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [
+            "test/os-test.cc"
+          ],
+          "fn": [],
+          "precision": 0.0,
+          "recall": 1.0,
+          "f1": 0.0
+        },
+        "dynamic_candidate": {
+          "expected": 0,
+          "predicted": 0,
+          "tp_count": 0,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "symbol_reference": {
+          "expected": 9,
+          "predicted": 10,
+          "tp_count": 9,
+          "fp_count": 1,
+          "fn_count": 0,
+          "tp": [
+            "include/fmt/color.h",
+            "include/fmt/core.h",
+            "include/fmt/format-inl.h",
+            "include/fmt/format.h",
+            "include/fmt/xchar.h",
+            "src/os.cc",
+            "test/args-test.cc",
+            "test/module-test.cc",
+            "test/xchar-test.cc"
+          ],
+          "fp": [
+            "test/os-test.cc"
+          ],
+          "fn": [],
+          "precision": 0.9,
+          "recall": 1.0,
+          "f1": 0.9474
+        },
+        "all_combined": {
+          "expected": 9,
+          "predicted": 10,
+          "tp_count": 9,
+          "fp_count": 1,
+          "fn_count": 0,
+          "tp": [
+            "include/fmt/color.h",
+            "include/fmt/core.h",
+            "include/fmt/format-inl.h",
+            "include/fmt/format.h",
+            "include/fmt/xchar.h",
+            "src/os.cc",
+            "test/args-test.cc",
+            "test/module-test.cc",
+            "test/xchar-test.cc"
+          ],
+          "fp": [
+            "test/os-test.cc"
+          ],
+          "fn": [],
+          "precision": 0.9,
+          "recall": 1.0,
+          "f1": 0.9474
+        }
+      }
+    },
+    {
+      "target_id": "ts_holdout_process_payment",
+      "language": "typescript",
+      "target": "src/services/billingService.ts::processPayment",
+      "build_ms": 37.74,
+      "query_p50_ms": 5.333,
+      "query_p95_ms": 5.632,
+      "before_12c2_scores": {
+        "all_combined": {
+          "expected": 7,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 7,
+          "recall": 1.0,
+          "tp": [
+            "src/controllers/orderController.ts",
+            "src/dispatchers/dynamicDispatcher.ts",
+            "src/dispatchers/paymentDispatcher.ts",
+            "src/gateways/mutableBillingGateway.ts",
+            "src/gateways/subscriptionGateway.ts",
+            "src/index.ts",
+            "test/billingService.test.ts"
+          ],
+          "tp_count": 7
+        },
+        "direct_call_edges": {
+          "expected": 3,
+          "f1": 0.5,
+          "fn": [
+            "src/gateways/mutableBillingGateway.ts",
+            "src/gateways/subscriptionGateway.ts"
+          ],
+          "fn_count": 2,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 0.3333,
+          "tp": [
+            "src/controllers/orderController.ts"
+          ],
+          "tp_count": 1
+        },
+        "direct_call_ui_bucket": {
+          "expected": 3,
+          "f1": 0.5,
+          "fn": [
+            "src/gateways/mutableBillingGateway.ts",
+            "src/gateways/subscriptionGateway.ts"
+          ],
+          "fn_count": 2,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 0.3333,
+          "tp": [
+            "src/controllers/orderController.ts"
+          ],
+          "tp_count": 1
+        },
+        "dynamic_candidate": {
+          "expected": 1,
+          "f1": 0.5,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [
+            "src/gateways/mutableBillingGateway.ts",
+            "src/gateways/subscriptionGateway.ts"
+          ],
+          "fp_count": 2,
+          "precision": 0.3333,
+          "predicted": 3,
+          "recall": 1.0,
+          "tp": [
+            "src/dispatchers/dynamicDispatcher.ts"
+          ],
+          "tp_count": 1
+        },
+        "import_export": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "src/index.ts"
+          ],
+          "tp_count": 1
+        },
+        "indirect_dispatch": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "src/dispatchers/paymentDispatcher.ts"
+          ],
+          "tp_count": 1
+        },
+        "symbol_reference": {
+          "expected": 6,
+          "f1": 0.8,
+          "fn": [
+            "src/gateways/mutableBillingGateway.ts",
+            "src/gateways/subscriptionGateway.ts"
+          ],
+          "fn_count": 2,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 4,
+          "recall": 0.6667,
+          "tp": [
+            "src/controllers/orderController.ts",
+            "src/dispatchers/paymentDispatcher.ts",
+            "src/index.ts",
+            "test/billingService.test.ts"
+          ],
+          "tp_count": 4
+        },
+        "test_call": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "test/billingService.test.ts"
+          ],
+          "tp_count": 1
+        }
+      },
+      "after_12c3_scores": {
+        "direct_call_edges": {
+          "expected": 3,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 2,
+          "tp": [
+            "src/controllers/orderController.ts"
+          ],
+          "fp": [],
+          "fn": [
+            "src/gateways/mutableBillingGateway.ts",
+            "src/gateways/subscriptionGateway.ts"
+          ],
+          "precision": 1.0,
+          "recall": 0.3333,
+          "f1": 0.5
+        },
+        "direct_call_ui_bucket": {
+          "expected": 3,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 2,
+          "tp": [
+            "src/controllers/orderController.ts"
+          ],
+          "fp": [],
+          "fn": [
+            "src/gateways/mutableBillingGateway.ts",
+            "src/gateways/subscriptionGateway.ts"
+          ],
+          "precision": 1.0,
+          "recall": 0.3333,
+          "f1": 0.5
+        },
+        "test_call": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "test/billingService.test.ts"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "indirect_dispatch": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/dispatchers/paymentDispatcher.ts"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "import_export": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/index.ts"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "dynamic_candidate": {
+          "expected": 1,
+          "predicted": 3,
+          "tp_count": 1,
+          "fp_count": 2,
+          "fn_count": 0,
+          "tp": [
+            "src/dispatchers/dynamicDispatcher.ts"
+          ],
+          "fp": [
+            "src/gateways/mutableBillingGateway.ts",
+            "src/gateways/subscriptionGateway.ts"
+          ],
+          "fn": [],
+          "precision": 0.3333,
+          "recall": 1.0,
+          "f1": 0.5
+        },
+        "symbol_reference": {
+          "expected": 6,
+          "predicted": 4,
+          "tp_count": 4,
+          "fp_count": 0,
+          "fn_count": 2,
+          "tp": [
+            "src/controllers/orderController.ts",
+            "src/dispatchers/paymentDispatcher.ts",
+            "src/index.ts",
+            "test/billingService.test.ts"
+          ],
+          "fp": [],
+          "fn": [
+            "src/gateways/mutableBillingGateway.ts",
+            "src/gateways/subscriptionGateway.ts"
+          ],
+          "precision": 1.0,
+          "recall": 0.6667,
+          "f1": 0.8
+        },
+        "all_combined": {
+          "expected": 7,
+          "predicted": 7,
+          "tp_count": 7,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/controllers/orderController.ts",
+            "src/dispatchers/dynamicDispatcher.ts",
+            "src/dispatchers/paymentDispatcher.ts",
+            "src/gateways/mutableBillingGateway.ts",
+            "src/gateways/subscriptionGateway.ts",
+            "src/index.ts",
+            "test/billingService.test.ts"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        }
+      }
+    },
+    {
+      "target_id": "ts_zod_safe_parse",
+      "language": "typescript",
+      "target": "src/types.ts::safeParse",
+      "build_ms": 823.56,
+      "query_p50_ms": 117.195,
+      "query_p95_ms": 180.362,
+      "before_12c2_scores": {
+        "all_combined": {
+          "expected": 25,
+          "f1": 0.9412,
+          "fn": [
+            "src/types.ts"
+          ],
+          "fn_count": 1,
+          "fp": [
+            "index.d.ts",
+            "src/index.ts"
+          ],
+          "fp_count": 2,
+          "precision": 0.9231,
+          "predicted": 26,
+          "recall": 0.96,
+          "tp": [
+            "src/__tests__/all-errors.test.ts",
+            "src/__tests__/array.test.ts",
+            "src/__tests__/async-parsing.test.ts",
+            "src/__tests__/base.test.ts",
+            "src/__tests__/catch.test.ts",
+            "src/__tests__/custom.test.ts",
+            "src/__tests__/enum.test.ts",
+            "src/__tests__/error.test.ts",
+            "src/__tests__/instanceof.test.ts",
+            "src/__tests__/intersection.test.ts",
+            "src/__tests__/literal.test.ts",
+            "src/__tests__/map.test.ts",
+            "src/__tests__/object-in-es5-env.test.ts",
+            "src/__tests__/object.test.ts",
+            "src/__tests__/partials.test.ts",
+            "src/__tests__/pipeline.test.ts",
+            "src/__tests__/record.test.ts",
+            "src/__tests__/refine.test.ts",
+            "src/__tests__/safeparse.test.ts",
+            "src/__tests__/set.test.ts",
+            "src/__tests__/string.test.ts",
+            "src/__tests__/transformer.test.ts",
+            "src/__tests__/tuple.test.ts",
+            "src/__tests__/unions.test.ts"
+          ],
+          "tp_count": 24
+        },
+        "direct_call_edges": {
+          "expected": 1,
+          "f1": 0.0,
+          "fn": [
+            "src/types.ts"
+          ],
+          "fn_count": 1,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 0.0,
+          "predicted": 0,
+          "recall": 0.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "direct_call_ui_bucket": {
+          "expected": 1,
+          "f1": 0.0,
+          "fn": [
+            "src/types.ts"
+          ],
+          "fn_count": 1,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 0.0,
+          "predicted": 0,
+          "recall": 0.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "dynamic_candidate": {
+          "expected": 0,
+          "f1": 0.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [
+            "deno/lib/types.ts"
+          ],
+          "fp_count": 1,
+          "precision": 0.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "import_export": {
+          "expected": 0,
+          "f1": 0.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [
+            "index.d.ts",
+            "src/index.ts"
+          ],
+          "fp_count": 2,
+          "precision": 0.0,
+          "predicted": 2,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "indirect_dispatch": {
+          "expected": 0,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 0,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "symbol_reference": {
+          "expected": 25,
+          "f1": 0.9412,
+          "fn": [
+            "src/types.ts"
+          ],
+          "fn_count": 1,
+          "fp": [
+            "index.d.ts",
+            "src/index.ts"
+          ],
+          "fp_count": 2,
+          "precision": 0.9231,
+          "predicted": 26,
+          "recall": 0.96,
+          "tp": [
+            "src/__tests__/all-errors.test.ts",
+            "src/__tests__/array.test.ts",
+            "src/__tests__/async-parsing.test.ts",
+            "src/__tests__/base.test.ts",
+            "src/__tests__/catch.test.ts",
+            "src/__tests__/custom.test.ts",
+            "src/__tests__/enum.test.ts",
+            "src/__tests__/error.test.ts",
+            "src/__tests__/instanceof.test.ts",
+            "src/__tests__/intersection.test.ts",
+            "src/__tests__/literal.test.ts",
+            "src/__tests__/map.test.ts",
+            "src/__tests__/object-in-es5-env.test.ts",
+            "src/__tests__/object.test.ts",
+            "src/__tests__/partials.test.ts",
+            "src/__tests__/pipeline.test.ts",
+            "src/__tests__/record.test.ts",
+            "src/__tests__/refine.test.ts",
+            "src/__tests__/safeparse.test.ts",
+            "src/__tests__/set.test.ts",
+            "src/__tests__/string.test.ts",
+            "src/__tests__/transformer.test.ts",
+            "src/__tests__/tuple.test.ts",
+            "src/__tests__/unions.test.ts"
+          ],
+          "tp_count": 24
+        },
+        "test_call": {
+          "expected": 24,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 24,
+          "recall": 1.0,
+          "tp": [
+            "src/__tests__/all-errors.test.ts",
+            "src/__tests__/array.test.ts",
+            "src/__tests__/async-parsing.test.ts",
+            "src/__tests__/base.test.ts",
+            "src/__tests__/catch.test.ts",
+            "src/__tests__/custom.test.ts",
+            "src/__tests__/enum.test.ts",
+            "src/__tests__/error.test.ts",
+            "src/__tests__/instanceof.test.ts",
+            "src/__tests__/intersection.test.ts",
+            "src/__tests__/literal.test.ts",
+            "src/__tests__/map.test.ts",
+            "src/__tests__/object-in-es5-env.test.ts",
+            "src/__tests__/object.test.ts",
+            "src/__tests__/partials.test.ts",
+            "src/__tests__/pipeline.test.ts",
+            "src/__tests__/record.test.ts",
+            "src/__tests__/refine.test.ts",
+            "src/__tests__/safeparse.test.ts",
+            "src/__tests__/set.test.ts",
+            "src/__tests__/string.test.ts",
+            "src/__tests__/transformer.test.ts",
+            "src/__tests__/tuple.test.ts",
+            "src/__tests__/unions.test.ts"
+          ],
+          "tp_count": 24
+        }
+      },
+      "after_12c3_scores": {
+        "direct_call_edges": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/types.ts"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "direct_call_ui_bucket": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/types.ts"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "test_call": {
+          "expected": 24,
+          "predicted": 24,
+          "tp_count": 24,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/__tests__/all-errors.test.ts",
+            "src/__tests__/array.test.ts",
+            "src/__tests__/async-parsing.test.ts",
+            "src/__tests__/base.test.ts",
+            "src/__tests__/catch.test.ts",
+            "src/__tests__/custom.test.ts",
+            "src/__tests__/enum.test.ts",
+            "src/__tests__/error.test.ts",
+            "src/__tests__/instanceof.test.ts",
+            "src/__tests__/intersection.test.ts",
+            "src/__tests__/literal.test.ts",
+            "src/__tests__/map.test.ts",
+            "src/__tests__/object-in-es5-env.test.ts",
+            "src/__tests__/object.test.ts",
+            "src/__tests__/partials.test.ts",
+            "src/__tests__/pipeline.test.ts",
+            "src/__tests__/record.test.ts",
+            "src/__tests__/refine.test.ts",
+            "src/__tests__/safeparse.test.ts",
+            "src/__tests__/set.test.ts",
+            "src/__tests__/string.test.ts",
+            "src/__tests__/transformer.test.ts",
+            "src/__tests__/tuple.test.ts",
+            "src/__tests__/unions.test.ts"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "indirect_dispatch": {
+          "expected": 0,
+          "predicted": 0,
+          "tp_count": 0,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "import_export": {
+          "expected": 0,
+          "predicted": 2,
+          "tp_count": 0,
+          "fp_count": 2,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [
+            "index.d.ts",
+            "src/index.ts"
+          ],
+          "fn": [],
+          "precision": 0.0,
+          "recall": 1.0,
+          "f1": 0.0
+        },
+        "dynamic_candidate": {
+          "expected": 0,
+          "predicted": 1,
+          "tp_count": 0,
+          "fp_count": 1,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [
+            "deno/lib/types.ts"
+          ],
+          "fn": [],
+          "precision": 0.0,
+          "recall": 1.0,
+          "f1": 0.0
+        },
+        "symbol_reference": {
+          "expected": 25,
+          "predicted": 27,
+          "tp_count": 25,
+          "fp_count": 2,
+          "fn_count": 0,
+          "tp": [
+            "src/__tests__/all-errors.test.ts",
+            "src/__tests__/array.test.ts",
+            "src/__tests__/async-parsing.test.ts",
+            "src/__tests__/base.test.ts",
+            "src/__tests__/catch.test.ts",
+            "src/__tests__/custom.test.ts",
+            "src/__tests__/enum.test.ts",
+            "src/__tests__/error.test.ts",
+            "src/__tests__/instanceof.test.ts",
+            "src/__tests__/intersection.test.ts",
+            "src/__tests__/literal.test.ts",
+            "src/__tests__/map.test.ts",
+            "src/__tests__/object-in-es5-env.test.ts",
+            "src/__tests__/object.test.ts",
+            "src/__tests__/partials.test.ts",
+            "src/__tests__/pipeline.test.ts",
+            "src/__tests__/record.test.ts",
+            "src/__tests__/refine.test.ts",
+            "src/__tests__/safeparse.test.ts",
+            "src/__tests__/set.test.ts",
+            "src/__tests__/string.test.ts",
+            "src/__tests__/transformer.test.ts",
+            "src/__tests__/tuple.test.ts",
+            "src/__tests__/unions.test.ts",
+            "src/types.ts"
+          ],
+          "fp": [
+            "index.d.ts",
+            "src/index.ts"
+          ],
+          "fn": [],
+          "precision": 0.9259,
+          "recall": 1.0,
+          "f1": 0.9615
+        },
+        "all_combined": {
+          "expected": 25,
+          "predicted": 27,
+          "tp_count": 25,
+          "fp_count": 2,
+          "fn_count": 0,
+          "tp": [
+            "src/__tests__/all-errors.test.ts",
+            "src/__tests__/array.test.ts",
+            "src/__tests__/async-parsing.test.ts",
+            "src/__tests__/base.test.ts",
+            "src/__tests__/catch.test.ts",
+            "src/__tests__/custom.test.ts",
+            "src/__tests__/enum.test.ts",
+            "src/__tests__/error.test.ts",
+            "src/__tests__/instanceof.test.ts",
+            "src/__tests__/intersection.test.ts",
+            "src/__tests__/literal.test.ts",
+            "src/__tests__/map.test.ts",
+            "src/__tests__/object-in-es5-env.test.ts",
+            "src/__tests__/object.test.ts",
+            "src/__tests__/partials.test.ts",
+            "src/__tests__/pipeline.test.ts",
+            "src/__tests__/record.test.ts",
+            "src/__tests__/refine.test.ts",
+            "src/__tests__/safeparse.test.ts",
+            "src/__tests__/set.test.ts",
+            "src/__tests__/string.test.ts",
+            "src/__tests__/transformer.test.ts",
+            "src/__tests__/tuple.test.ts",
+            "src/__tests__/unions.test.ts",
+            "src/types.ts"
+          ],
+          "fp": [
+            "index.d.ts",
+            "src/index.ts"
+          ],
+          "fn": [],
+          "precision": 0.9259,
+          "recall": 1.0,
+          "f1": 0.9615
+        }
+      }
+    },
+    {
+      "target_id": "js_holdout_dispatch_notification",
+      "language": "javascript",
+      "target": "src/transports/emailTransport.js::dispatchNotification",
+      "build_ms": 44.53,
+      "query_p50_ms": 5.584,
+      "query_p95_ms": 7.228,
+      "before_12c2_scores": {
+        "all_combined": {
+          "expected": 5,
+          "f1": 0.8333,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [
+            "src/gateways/notificationGateway.js",
+            "src/gateways/unionFallbackGateway.js"
+          ],
+          "fp_count": 2,
+          "precision": 0.7143,
+          "predicted": 7,
+          "recall": 1.0,
+          "tp": [
+            "src/controllers/alertController.js",
+            "src/dispatchers/dynamicDispatcher.js",
+            "src/index.js",
+            "src/services/delegatingNotifier.js",
+            "test/emailTransport.test.js"
+          ],
+          "tp_count": 5
+        },
+        "direct_call_edges": {
+          "expected": 2,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 2,
+          "recall": 1.0,
+          "tp": [
+            "src/controllers/alertController.js",
+            "src/services/delegatingNotifier.js"
+          ],
+          "tp_count": 2
+        },
+        "direct_call_ui_bucket": {
+          "expected": 2,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 2,
+          "recall": 1.0,
+          "tp": [
+            "src/controllers/alertController.js",
+            "src/services/delegatingNotifier.js"
+          ],
+          "tp_count": 2
+        },
+        "dynamic_candidate": {
+          "expected": 1,
+          "f1": 0.5,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [
+            "src/gateways/notificationGateway.js",
+            "src/gateways/unionFallbackGateway.js"
+          ],
+          "fp_count": 2,
+          "precision": 0.3333,
+          "predicted": 3,
+          "recall": 1.0,
+          "tp": [
+            "src/dispatchers/dynamicDispatcher.js"
+          ],
+          "tp_count": 1
+        },
+        "import_export": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "src/index.js"
+          ],
+          "tp_count": 1
+        },
+        "indirect_dispatch": {
+          "expected": 0,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 0,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "symbol_reference": {
+          "expected": 4,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 4,
+          "recall": 1.0,
+          "tp": [
+            "src/controllers/alertController.js",
+            "src/index.js",
+            "src/services/delegatingNotifier.js",
+            "test/emailTransport.test.js"
+          ],
+          "tp_count": 4
+        },
+        "test_call": {
+          "expected": 1,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 1,
+          "recall": 1.0,
+          "tp": [
+            "test/emailTransport.test.js"
+          ],
+          "tp_count": 1
+        }
+      },
+      "after_12c3_scores": {
+        "direct_call_edges": {
+          "expected": 2,
+          "predicted": 2,
+          "tp_count": 2,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/controllers/alertController.js",
+            "src/services/delegatingNotifier.js"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "direct_call_ui_bucket": {
+          "expected": 2,
+          "predicted": 2,
+          "tp_count": 2,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/controllers/alertController.js",
+            "src/services/delegatingNotifier.js"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "test_call": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "test/emailTransport.test.js"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "indirect_dispatch": {
+          "expected": 0,
+          "predicted": 0,
+          "tp_count": 0,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "import_export": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/index.js"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "dynamic_candidate": {
+          "expected": 1,
+          "predicted": 3,
+          "tp_count": 1,
+          "fp_count": 2,
+          "fn_count": 0,
+          "tp": [
+            "src/dispatchers/dynamicDispatcher.js"
+          ],
+          "fp": [
+            "src/gateways/notificationGateway.js",
+            "src/gateways/unionFallbackGateway.js"
+          ],
+          "fn": [],
+          "precision": 0.3333,
+          "recall": 1.0,
+          "f1": 0.5
+        },
+        "symbol_reference": {
+          "expected": 4,
+          "predicted": 4,
+          "tp_count": 4,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "src/controllers/alertController.js",
+            "src/index.js",
+            "src/services/delegatingNotifier.js",
+            "test/emailTransport.test.js"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "all_combined": {
+          "expected": 5,
+          "predicted": 7,
+          "tp_count": 5,
+          "fp_count": 2,
+          "fn_count": 0,
+          "tp": [
+            "src/controllers/alertController.js",
+            "src/dispatchers/dynamicDispatcher.js",
+            "src/index.js",
+            "src/services/delegatingNotifier.js",
+            "test/emailTransport.test.js"
+          ],
+          "fp": [
+            "src/gateways/notificationGateway.js",
+            "src/gateways/unionFallbackGateway.js"
+          ],
+          "fn": [],
+          "precision": 0.7143,
+          "recall": 1.0,
+          "f1": 0.8333
+        }
+      }
+    },
+    {
+      "target_id": "js_express_lazyrouter",
+      "language": "javascript",
+      "target": "lib/application.js::lazyrouter",
+      "build_ms": 1208.81,
+      "query_p50_ms": 114.484,
+      "query_p95_ms": 173.034,
+      "before_12c2_scores": {
+        "all_combined": {
+          "expected": 1,
+          "f1": 0.0,
+          "fn": [
+            "lib/application.js"
+          ],
+          "fn_count": 1,
+          "fp": [
+            "examples/mvc/lib/boot.js",
+            "examples/route-map/index.js",
+            "lib/response.js",
+            "lib/router/index.js",
+            "test/app.router.js",
+            "test/res.send.js"
+          ],
+          "fp_count": 6,
+          "precision": 0.0,
+          "predicted": 6,
+          "recall": 0.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "direct_call_edges": {
+          "expected": 1,
+          "f1": 0.0,
+          "fn": [
+            "lib/application.js"
+          ],
+          "fn_count": 1,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 0.0,
+          "predicted": 0,
+          "recall": 0.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "direct_call_ui_bucket": {
+          "expected": 1,
+          "f1": 0.0,
+          "fn": [
+            "lib/application.js"
+          ],
+          "fn_count": 1,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 0.0,
+          "predicted": 0,
+          "recall": 0.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "dynamic_candidate": {
+          "expected": 0,
+          "f1": 0.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [
+            "examples/mvc/lib/boot.js",
+            "examples/route-map/index.js",
+            "lib/response.js",
+            "lib/router/index.js",
+            "test/app.router.js",
+            "test/res.send.js"
+          ],
+          "fp_count": 6,
+          "precision": 0.0,
+          "predicted": 6,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "import_export": {
+          "expected": 0,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 0,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "indirect_dispatch": {
+          "expected": 0,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 0,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "symbol_reference": {
+          "expected": 1,
+          "f1": 0.0,
+          "fn": [
+            "lib/application.js"
+          ],
+          "fn_count": 1,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 0.0,
+          "predicted": 0,
+          "recall": 0.0,
+          "tp": [],
+          "tp_count": 0
+        },
+        "test_call": {
+          "expected": 0,
+          "f1": 1.0,
+          "fn": [],
+          "fn_count": 0,
+          "fp": [],
+          "fp_count": 0,
+          "precision": 1.0,
+          "predicted": 0,
+          "recall": 1.0,
+          "tp": [],
+          "tp_count": 0
+        }
+      },
+      "after_12c3_scores": {
+        "direct_call_edges": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "lib/application.js"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "direct_call_ui_bucket": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "lib/application.js"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "test_call": {
+          "expected": 0,
+          "predicted": 0,
+          "tp_count": 0,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "indirect_dispatch": {
+          "expected": 0,
+          "predicted": 0,
+          "tp_count": 0,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "import_export": {
+          "expected": 0,
+          "predicted": 0,
+          "tp_count": 0,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "dynamic_candidate": {
+          "expected": 0,
+          "predicted": 7,
+          "tp_count": 0,
+          "fp_count": 7,
+          "fn_count": 0,
+          "tp": [],
+          "fp": [
+            "examples/mvc/lib/boot.js",
+            "examples/route-map/index.js",
+            "lib/application.js",
+            "lib/response.js",
+            "lib/router/index.js",
+            "test/app.router.js",
+            "test/res.send.js"
+          ],
+          "fn": [],
+          "precision": 0.0,
+          "recall": 1.0,
+          "f1": 0.0
+        },
+        "symbol_reference": {
+          "expected": 1,
+          "predicted": 1,
+          "tp_count": 1,
+          "fp_count": 0,
+          "fn_count": 0,
+          "tp": [
+            "lib/application.js"
+          ],
+          "fp": [],
+          "fn": [],
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "all_combined": {
+          "expected": 1,
+          "predicted": 7,
+          "tp_count": 1,
+          "fp_count": 6,
+          "fn_count": 0,
+          "tp": [
+            "lib/application.js"
+          ],
+          "fp": [
+            "examples/mvc/lib/boot.js",
+            "examples/route-map/index.js",
+            "lib/response.js",
+            "lib/router/index.js",
+            "test/app.router.js",
+            "test/res.send.js"
+          ],
+          "fn": [],
+          "precision": 0.1429,
+          "recall": 1.0,
+          "f1": 0.2501
+        }
+      }
+    }
+  ]
+}
