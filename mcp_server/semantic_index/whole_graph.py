@@ -20,7 +20,9 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import logging
+import os
 from pathlib import Path
+import posixpath
 import re
 import resource
 import sqlite3
@@ -123,6 +125,9 @@ from .store import (
 logger = logging.getLogger("pi_lite.semantic_index.whole_graph")
 
 WHOLE_GRAPH_SCHEMA_VERSION = "12b4b.wg.v1"
+WHOLE_GRAPH_SCHEMA_VERSION_V2 = "12b4b.wg.v2"
+SUPPORTED_WG_SCHEMA_VERSIONS: frozenset[str] = frozenset({WHOLE_GRAPH_SCHEMA_VERSION, WHOLE_GRAPH_SCHEMA_VERSION_V2})
+R2B_PROJECTION_VERSION = "r2b2a.py.v2"
 
 WHOLE_GRAPH_DDL = """
 PRAGMA foreign_keys = ON;
@@ -280,6 +285,101 @@ CREATE INDEX IF NOT EXISTS idx_wg_edges_tgt ON call_edges(generation_id, target_
 CREATE INDEX IF NOT EXISTS idx_wg_dyn_path ON graph_dynamic_boundaries(generation_id, rel_path);
 """
 
+WHOLE_GRAPH_V2_PROJECTION_DDL = """
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS wg_py_proj_generations (
+    gen_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    generation_id TEXT NOT NULL UNIQUE REFERENCES generations(generation_id) ON DELETE CASCADE,
+    projection_version TEXT NOT NULL,
+    source_snapshot_hash TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('BUILDING', 'VALIDATED', 'COMPLETE', 'RETIRED', 'INVALID')),
+    file_count INTEGER NOT NULL,
+    file_map_count INTEGER NOT NULL,
+    token_row_count INTEGER NOT NULL,
+    attr_row_count INTEGER NOT NULL,
+    import_row_count INTEGER NOT NULL,
+    type_row_count INTEGER NOT NULL,
+    ctx_row_count INTEGER NOT NULL,
+    file_map_digest TEXT NOT NULL,
+    token_digest TEXT NOT NULL,
+    attr_digest TEXT NOT NULL,
+    import_digest TEXT NOT NULL,
+    type_digest TEXT NOT NULL,
+    ctx_digest TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS wg_py_file_map (
+    gen_seq INTEGER NOT NULL REFERENCES wg_py_proj_generations(gen_seq) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL,
+    rel_path TEXT NOT NULL,
+    h1 INTEGER NOT NULL,
+    h2 INTEGER NOT NULL,
+    PRIMARY KEY (gen_seq, file_id),
+    UNIQUE (gen_seq, rel_path)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS wg_py_prefilter_tokens (
+    gen_seq INTEGER NOT NULL REFERENCES wg_py_proj_generations(gen_seq) ON DELETE CASCADE,
+    token TEXT NOT NULL,
+    file_id INTEGER NOT NULL,
+    is_import_stem INTEGER NOT NULL DEFAULT 0,
+    h1 INTEGER NOT NULL,
+    h2 INTEGER NOT NULL,
+    PRIMARY KEY (gen_seq, token, file_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS wg_py_attr_refs (
+    gen_seq INTEGER NOT NULL REFERENCES wg_py_proj_generations(gen_seq) ON DELETE CASCADE,
+    attr TEXT NOT NULL,
+    file_id INTEGER NOT NULL,
+    seq_idx INTEGER NOT NULL,
+    caller TEXT,
+    caller_cls TEXT,
+    receiver_lower TEXT NOT NULL DEFAULT '',
+    is_self INTEGER NOT NULL DEFAULT 0,
+    line_number INTEGER NOT NULL DEFAULT 0,
+    h1 INTEGER NOT NULL,
+    h2 INTEGER NOT NULL,
+    PRIMARY KEY (gen_seq, attr, file_id, seq_idx)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS wg_py_imports (
+    gen_seq INTEGER NOT NULL REFERENCES wg_py_proj_generations(gen_seq) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL,
+    seq_idx INTEGER NOT NULL,
+    is_init INTEGER NOT NULL DEFAULT 0,
+    module TEXT NOT NULL,
+    imp_name TEXT NOT NULL,
+    asname TEXT,
+    scope TEXT,
+    line_number INTEGER,
+    h1 INTEGER NOT NULL,
+    h2 INTEGER NOT NULL,
+    PRIMARY KEY (gen_seq, file_id, seq_idx)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS wg_py_types (
+    gen_seq INTEGER NOT NULL REFERENCES wg_py_proj_generations(gen_seq) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL,
+    class_name TEXT NOT NULL,
+    methods_json TEXT NOT NULL DEFAULT '[]',
+    h1 INTEGER NOT NULL,
+    h2 INTEGER NOT NULL,
+    PRIMARY KEY (gen_seq, file_id, class_name)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS wg_py_file_ctx (
+    gen_seq INTEGER NOT NULL REFERENCES wg_py_proj_generations(gen_seq) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL,
+    ctx_json TEXT NOT NULL DEFAULT '{}',
+    h1 INTEGER NOT NULL,
+    h2 INTEGER NOT NULL,
+    PRIMARY KEY (gen_seq, file_id)
+) WITHOUT ROWID;
+"""
+
 SUPPORTED_WG_LANGUAGES: dict[str, tuple[str, ...]] = {
     "python": (".py",),
     "typescript": (".ts", ".tsx", ".mts", ".cts"),
@@ -336,10 +436,22 @@ def _edge_id(source_uid: str, target_uid: str, rel: str, line_no: Optional[int],
 
 
 class WholeGraphIndexStore:
-    """Isolated generation-safe relational SQLite store for Phase 12B.4b whole-graph feasibility."""
+    """Isolated generation-safe relational SQLite store for Phase 12B.4b/R2B.2A whole-graph storage."""
 
-    def __init__(self, db_path: Path | str) -> None:
+    def __init__(
+        self,
+        db_path: Path | str,
+        *,
+        enable_python_projections: bool = False,
+        strict_schema_version: bool = False,
+    ) -> None:
         self.db_path = Path(db_path).resolve()
+        self.enable_python_projections = bool(enable_python_projections)
+        self.strict_schema_version = bool(strict_schema_version)
+
+    @property
+    def effective_schema_version(self) -> str:
+        return WHOLE_GRAPH_SCHEMA_VERSION_V2 if self.enable_python_projections else WHOLE_GRAPH_SCHEMA_VERSION
 
     def initialize(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -348,15 +460,31 @@ class WholeGraphIndexStore:
             apply_sqlite_pragmas(conn, read_only=False)
             conn.executescript(WHOLE_GRAPH_DDL)
             existing = conn.execute("SELECT value FROM schema_info WHERE key='schema_version'").fetchone()
+            target_ver = self.effective_schema_version
             if existing is None:
+                if self.enable_python_projections:
+                    conn.executescript(WHOLE_GRAPH_V2_PROJECTION_DDL)
                 conn.execute(
                     "INSERT INTO schema_info (key, value) VALUES ('schema_version', ?)",
-                    (WHOLE_GRAPH_SCHEMA_VERSION,),
+                    (target_ver,),
                 )
-            elif existing[0] != WHOLE_GRAPH_SCHEMA_VERSION:
-                raise SchemaMismatchError(
-                    f"WholeGraphIndexStore schema mismatch: expected {WHOLE_GRAPH_SCHEMA_VERSION}, got {existing[0]}"
-                )
+            else:
+                cur_ver = str(existing[0])
+                if cur_ver not in SUPPORTED_WG_SCHEMA_VERSIONS:
+                    raise SchemaMismatchError(
+                        f"WholeGraphIndexStore schema mismatch: expected {sorted(SUPPORTED_WG_SCHEMA_VERSIONS)}, got {cur_ver}"
+                    )
+                if self.strict_schema_version and cur_ver != target_ver:
+                    raise SchemaMismatchError(
+                        f"WholeGraphIndexStore strict schema mismatch: expected {target_ver}, got {cur_ver}"
+                    )
+                if self.enable_python_projections:
+                    conn.executescript(WHOLE_GRAPH_V2_PROJECTION_DDL)
+                    if cur_ver == WHOLE_GRAPH_SCHEMA_VERSION:
+                        conn.execute(
+                            "UPDATE schema_info SET value = ? WHERE key = 'schema_version'",
+                            (WHOLE_GRAPH_SCHEMA_VERSION_V2,),
+                        )
             conn.commit()
         finally:
             conn.close()
@@ -386,6 +514,62 @@ class WholeGraphIndexStore:
         finally:
             conn.close()
 
+    def gc_retired_generations(
+        self,
+        workspace_id: Optional[str] = None,
+        *,
+        keep_retired: int = 0,
+    ) -> dict[str, int]:
+        """Delete RETIRED/INVALID/QUARANTINED generations (and cascade projection rows cleanly)."""
+        if not self.db_path.exists():
+            return {"generations_deleted": 0}
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+        try:
+            apply_sqlite_pragmas(conn, read_only=False)
+            active_rows = conn.execute("SELECT generation_id FROM active_generation").fetchall()
+            pinned_ids = {str(r[0]) for r in active_rows}
+            if workspace_id is not None:
+                cand_rows = conn.execute(
+                    """
+                    SELECT generation_id, status
+                      FROM generations
+                     WHERE workspace_id = ?
+                       AND status IN ('RETIRED', 'INVALID', 'QUARANTINED')
+                     ORDER BY COALESCE(published_at, created_at) DESC
+                    """,
+                    (workspace_id,),
+                ).fetchall()
+            else:
+                cand_rows = conn.execute(
+                    """
+                    SELECT generation_id, status
+                      FROM generations
+                     WHERE status IN ('RETIRED', 'INVALID', 'QUARANTINED')
+                     ORDER BY COALESCE(published_at, created_at) DESC
+                    """
+                ).fetchall()
+            to_delete: list[str] = []
+            retired_kept = 0
+            for gen_id, st in cand_rows:
+                gid = str(gen_id)
+                if gid in pinned_ids:
+                    continue
+                if str(st) == GenerationState.RETIRED.value and retired_kept < max(0, int(keep_retired)):
+                    retired_kept += 1
+                    continue
+                to_delete.append(gid)
+            if not to_delete:
+                return {"generations_deleted": 0}
+            conn.execute("BEGIN IMMEDIATE;")
+            deleted = 0
+            for gid in to_delete:
+                cur = conn.execute("DELETE FROM generations WHERE generation_id = ?", (gid,))
+                deleted += int(cur.rowcount or 0)
+            conn.commit()
+            return {"generations_deleted": deleted}
+        finally:
+            conn.close()
+
     @contextmanager
     def open_pinned_read_session(self, workspace_id: str) -> Iterator[tuple[sqlite3.Connection, str]]:
         if not self.db_path.exists():
@@ -394,7 +578,7 @@ class WholeGraphIndexStore:
         try:
             apply_sqlite_pragmas(conn, read_only=True)
             ver = conn.execute("SELECT value FROM schema_info WHERE key='schema_version'").fetchone()
-            if not ver or ver[0] != WHOLE_GRAPH_SCHEMA_VERSION:
+            if not ver or str(ver[0]) not in SUPPORTED_WG_SCHEMA_VERSIONS:
                 raise SchemaMismatchError(f"Invalid whole-graph schema version: {ver}")
             conn.execute("BEGIN DEFERRED;")
             row = conn.execute(
@@ -3565,6 +3749,519 @@ def discover_language_files(root: Path, language: str) -> list[str]:
     return sorted(found)
 
 
+def _posix_stem(rel_path: str) -> str:
+    """Fast string-only equivalent of `Path(rel_path).stem` for POSIX relative paths."""
+    base = posixpath.basename(rel_path)
+    if base.endswith(".") and len(base) > 1:
+        return base
+    return os.path.splitext(base)[0]
+
+
+def _safe_sqlite_text(val: str) -> str:
+    """Encode strings containing lone UTF-16 surrogates deterministically for SQLite TEXT storage."""
+    try:
+        val.encode("utf-8")
+        return val
+    except UnicodeEncodeError:
+        return "__r2b_surrogate__:" + json.dumps(val, ensure_ascii=True)
+
+
+def _row_hpair(payload: bytes) -> tuple[int, int]:
+    """Deterministic 62-bit two-channel integer checksum (safe for exact SQLite SUM without float coercion)."""
+    d = hashlib.blake2b(payload, digest_size=8).digest()
+    return (
+        int.from_bytes(d[:4], "little") & 0x7FFFFFFF,
+        int.from_bytes(d[4:], "little") & 0x7FFFFFFF,
+    )
+
+
+def _discover_language_files_fast(root: Path, language: str) -> list[str]:
+    """Pruned `os.scandir` file discovery matching `discover_language_files` without excluded-dir descent."""
+    lang = language.lower()
+    if lang not in SUPPORTED_WG_LANGUAGES:
+        raise UnsupportedLanguageError(f"Whole-graph engine supports {sorted(SUPPORTED_WG_LANGUAGES)}, got {language!r}")
+    exts = SUPPORTED_WG_LANGUAGES[lang]
+    excl = _EXCLUDED_PARTS_BY_LANG[lang]
+    root_str = os.fspath(root.resolve())
+    found: set[str] = set()
+    stack: list[tuple[str, str]] = [(root_str, "")]
+    while stack:
+        abs_dir, rel_prefix = stack.pop()
+        try:
+            with os.scandir(abs_dir) as it:
+                for entry in it:
+                    name = entry.name
+                    try:
+                        # Follow exact Path.rglob semantics: do not descend into symlinked directories
+                        if entry.is_dir(follow_symlinks=False):
+                            if name in excl:
+                                continue
+                            sub_rel = name if not rel_prefix else f"{rel_prefix}/{name}"
+                            stack.append((entry.path, sub_rel))
+                        elif name.endswith(exts) and entry.is_file(follow_symlinks=True):
+                            rel_p = name if not rel_prefix else f"{rel_prefix}/{name}"
+                            found.add(rel_p)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return sorted(found)
+
+
+def _compute_effective_file_hashes_fast(
+    workspace_root: Path | str,
+    rel_paths: Sequence[str],
+    *,
+    overlay_buffers: Optional[Mapping[str, str | bytes]] = None,
+) -> tuple[dict[str, str], Optional[str]]:
+    """Fast string-path full-content SHA-256 hash map preserving exact symlink/overlay semantics."""
+    root_str = os.fspath(Path(workspace_root).resolve())
+    overlays: dict[str, bytes] = {}
+    for k, v in (overlay_buffers or {}).items():
+        norm_k = posixpath.normpath(k.replace("\\", "/")).lstrip("/")
+        overlays[norm_k] = v.encode("utf-8") if isinstance(v, str) else v
+
+    result: dict[str, str] = {}
+    all_paths = sorted({posixpath.normpath(p.replace("\\", "/")).lstrip("/") for p in rel_paths})
+    for rel in all_paths:
+        if rel in overlays:
+            result[rel] = hashlib.sha256(overlays[rel]).hexdigest()
+            continue
+        abs_p = os.path.join(root_str, rel)
+        try:
+            if os.path.islink(abs_p):
+                target = os.readlink(abs_p)
+                result[rel] = hashlib.sha256(f"SYMLINK:{target}".encode("utf-8")).hexdigest()
+                continue
+            if not os.path.lexists(abs_p):
+                continue
+            h = hashlib.sha256()
+            with open(abs_p, "rb") as fh:
+                while True:
+                    chunk = fh.read(65536)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+            result[rel] = h.hexdigest()
+        except OSError:
+            return {}, f"UNREADABLE_SOURCE_FILE:{rel}"
+    return result, None
+
+
+def _query_in_chunks(
+    conn: sqlite3.Connection,
+    sql_prefix: str,
+    prefix_params: tuple[Any, ...],
+    values: Sequence[Any],
+    sql_suffix: str = "",
+    *,
+    chunk_size: int = 400,
+) -> list[tuple[Any, ...]]:
+    if not values:
+        return []
+    out: list[tuple[Any, ...]] = []
+    vals = list(values)
+    for idx in range(0, len(vals), chunk_size):
+        batch = vals[idx : idx + chunk_size]
+        placeholders = ",".join("?" * len(batch))
+        out.extend(conn.execute(f"{sql_prefix} ({placeholders}) {sql_suffix}", (*prefix_params, *batch)).fetchall())
+    return out
+
+
+_PROJ_DIGEST_TABLES: tuple[str, ...] = (
+    "wg_py_file_map",
+    "wg_py_prefilter_tokens",
+    "wg_py_attr_refs",
+    "wg_py_imports",
+    "wg_py_types",
+    "wg_py_file_ctx",
+)
+
+
+def _sql_text_sig(col: str) -> str:
+    """Compact overflow-safe SQLite integer signature over live text columns (no UDF needed)."""
+    return (
+        f"(COALESCE(length({col}), -1) * 1009"
+        f" + COALESCE(unicode({col}), 0) * 31"
+        f" + COALESCE(unicode(substr({col}, 2, 1)), 0) * 37"
+        f" + COALESCE(unicode(substr({col}, max(1, (length({col}) + 2) / 3), 1)), 0) * 41"
+        f" + COALESCE(unicode(substr({col}, max(1, (2 * length({col}) + 2) / 3), 1)), 0) * 43"
+        f" + COALESCE(unicode(substr({col}, max(1, length({col})), 1)), 0) * 47)"
+    )
+
+
+_PROJ_LIVE_SQL: dict[str, str] = {
+    "wg_py_file_map": (
+        f"COALESCE(SUM(file_id * 131 + ((file_id % 997) + 1) * {_sql_text_sig('rel_path')}), 0)"
+    ),
+    "wg_py_prefilter_tokens": (
+        f"COALESCE(SUM(file_id * 131 + is_import_stem * 17 + ((file_id % 997) + 1) * (is_import_stem + 1) * {_sql_text_sig('token')}), 0)"
+    ),
+    "wg_py_attr_refs": (
+        f"COALESCE(SUM(file_id * 131 + seq_idx * 17 + is_self * 7 + line_number * 29 + ((file_id % 997) + 1) * ((seq_idx % 97) + 1) * ({_sql_text_sig('attr')} + {_sql_text_sig('caller')} + {_sql_text_sig('caller_cls')} + {_sql_text_sig('receiver_lower')})), 0)"
+    ),
+    "wg_py_imports": (
+        f"COALESCE(SUM(file_id * 131 + seq_idx * 17 + is_init * 7 + COALESCE(line_number, -1) * 29 + ((file_id % 997) + 1) * ((seq_idx % 97) + 1) * ({_sql_text_sig('module')} + {_sql_text_sig('imp_name')} + {_sql_text_sig('asname')} + {_sql_text_sig('scope')})), 0)"
+    ),
+    "wg_py_types": (
+        f"COALESCE(SUM(file_id * 131 + ((file_id % 997) + 1) * ({_sql_text_sig('class_name')} + {_sql_text_sig('methods_json')})), 0)"
+    ),
+    "wg_py_file_ctx": (
+        f"COALESCE(SUM(file_id * 131 + ((file_id % 997) + 1) * {_sql_text_sig('ctx_json')}), 0)"
+    ),
+}
+
+
+def _compute_proj_table_summary(conn: sqlite3.Connection, table_name: str, gen_seq: int) -> tuple[int, str]:
+    live_expr = _PROJ_LIVE_SQL[table_name]
+    row = conn.execute(
+        f"SELECT COUNT(*), COALESCE(SUM(h1), 0), COALESCE(SUM(h2), 0), {live_expr} FROM {table_name} WHERE gen_seq = ?",
+        (gen_seq,),
+    ).fetchone()
+    return int(row[0]), f"{int(row[1])}:{int(row[2])}:{int(row[3])}"
+
+
+def _prepare_py_projection_rows(
+    gen_seq: int,
+    file_metas_ordered: Sequence[tuple[int, str, dict[str, Any]]],
+) -> dict[str, list[tuple[Any, ...]]]:
+    fmap_rows: list[tuple[Any, ...]] = []
+    token_rows: list[tuple[Any, ...]] = []
+    attr_rows: list[tuple[Any, ...]] = []
+    import_rows: list[tuple[Any, ...]] = []
+    type_rows: list[tuple[Any, ...]] = []
+    ctx_rows: list[tuple[Any, ...]] = []
+
+    for fid, rel_path, meta in file_metas_ordered:
+        fh1, fh2 = _row_hpair(f"{fid}\0{rel_path}".encode("utf-8", "surrogatepass"))
+        fmap_rows.append((gen_seq, fid, rel_path, fh1, fh2))
+
+        stems = {_safe_sqlite_text(str(s)) for s in meta.get("imported_stems", ()) if s}
+        tok_map: dict[str, int] = {}
+        for tok in meta.get("tokens_for_prefilter", ()):
+            if tok:
+                st = _safe_sqlite_text(str(tok))
+                tok_map[st] = 1 if st in stems else tok_map.get(st, 0)
+        for st in stems:
+            tok_map[st] = 1
+        for st, is_stem in tok_map.items():
+            th1, th2 = _row_hpair(f"{rel_path}\0{st}\0{is_stem}".encode("utf-8", "surrogatepass"))
+            token_rows.append((gen_seq, st, fid, is_stem, th1, th2))
+
+        is_init = 1 if (meta.get("is_init") or posixpath.basename(rel_path) == "__init__.py") else 0
+        seq = 0
+        for imp in meta.get("import_froms", []):
+            mod = _safe_sqlite_text(str(imp.get("module") or ""))
+            line_no = imp.get("line")
+            ln_val = int(line_no) if line_no is not None else None
+            scope_val = imp.get("scope")
+            scope = _safe_sqlite_text(str(scope_val)) if scope_val is not None else None
+            for al in imp.get("names", []):
+                nm = _safe_sqlite_text(str(al.get("name") or ""))
+                asn_v = al.get("asname")
+                asn = _safe_sqlite_text(str(asn_v)) if asn_v is not None else None
+                ih1, ih2 = _row_hpair(
+                    f"{rel_path}\0{seq}\0{is_init}\0{mod}\0{nm}\0{asn}\0{scope}\0{ln_val}".encode("utf-8", "surrogatepass")
+                )
+                import_rows.append((gen_seq, fid, seq, is_init, mod, nm, asn, scope, ln_val, ih1, ih2))
+                seq += 1
+
+        for cls_name, methods in (meta.get("class_to_methods") or {}).items():
+            cname_s = _safe_sqlite_text(str(cls_name))
+            msj = json.dumps(list(methods), sort_keys=True)
+            yh1, yh2 = _row_hpair(f"{rel_path}\0{cname_s}\0{msj}".encode("utf-8", "surrogatepass"))
+            type_rows.append((gen_seq, fid, cname_s, msj, yh1, yh2))
+
+        compact_ctx: dict[str, Any] = {"language": "python"}
+        for ck in ("known_protocols", "imported_stems", "import_froms", "assign_events", "invariant_candidates"):
+            cv = meta.get(ck)
+            if cv:
+                compact_ctx[ck] = cv
+        cj = json.dumps(compact_ctx, separators=(",", ":"), sort_keys=True)
+        ch1, ch2 = _row_hpair(f"{rel_path}\0{cj}".encode("utf-8", "surrogatepass"))
+        ctx_rows.append((gen_seq, fid, cj, ch1, ch2))
+
+        for a_idx, ar in enumerate(meta.get("attr_refs", [])):
+            at = _safe_sqlite_text(str(ar.get("attr") or ""))
+            cv = ar.get("caller")
+            ca = _safe_sqlite_text(str(cv)) if cv is not None else None
+            ccv = ar.get("caller_cls")
+            cc = _safe_sqlite_text(str(ccv)) if ccv is not None else None
+            rl = _safe_sqlite_text(str(ar.get("receiver_lower") or ""))
+            is_sf = 1 if ar.get("is_self") else 0
+            lno = int(ar.get("line") or 0)
+            ah1, ah2 = _row_hpair(
+                f"{rel_path}\0{a_idx}\0{at}\0{ca}\0{cc}\0{rl}\0{is_sf}\0{lno}".encode("utf-8", "surrogatepass")
+            )
+            attr_rows.append((gen_seq, at, fid, a_idx, ca, cc, rl, is_sf, lno, ah1, ah2))
+
+    return {
+        "file_map": fmap_rows,
+        "tokens": token_rows,
+        "attrs": attr_rows,
+        "imports": import_rows,
+        "types": type_rows,
+        "ctxs": ctx_rows,
+    }
+
+
+def _insert_py_projection_rows(conn: sqlite3.Connection, rows_by_table: Mapping[str, list[tuple[Any, ...]]]) -> None:
+    if rows_by_table["file_map"]:
+        conn.executemany("INSERT INTO wg_py_file_map (gen_seq, file_id, rel_path, h1, h2) VALUES (?, ?, ?, ?, ?)", rows_by_table["file_map"])
+    if rows_by_table["tokens"]:
+        conn.executemany("INSERT INTO wg_py_prefilter_tokens (gen_seq, token, file_id, is_import_stem, h1, h2) VALUES (?, ?, ?, ?, ?, ?)", rows_by_table["tokens"])
+    if rows_by_table["attrs"]:
+        conn.executemany("INSERT INTO wg_py_attr_refs (gen_seq, attr, file_id, seq_idx, caller, caller_cls, receiver_lower, is_self, line_number, h1, h2) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows_by_table["attrs"])
+    if rows_by_table["imports"]:
+        conn.executemany("INSERT INTO wg_py_imports (gen_seq, file_id, seq_idx, is_init, module, imp_name, asname, scope, line_number, h1, h2) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows_by_table["imports"])
+    if rows_by_table["types"]:
+        conn.executemany("INSERT INTO wg_py_types (gen_seq, file_id, class_name, methods_json, h1, h2) VALUES (?, ?, ?, ?, ?, ?)", rows_by_table["types"])
+    if rows_by_table["ctxs"]:
+        conn.executemany("INSERT INTO wg_py_file_ctx (gen_seq, file_id, ctx_json, h1, h2) VALUES (?, ?, ?, ?, ?)", rows_by_table["ctxs"])
+
+
+def _populate_py_projection_for_generation(
+    conn: sqlite3.Connection,
+    generation_id: str,
+    snap_hash: str,
+    *,
+    base_gen_id: Optional[str] = None,
+    reused_files: Sequence[str] = (),
+    dirty_extracted: Optional[ExtractedWholeGraphData] = None,
+    full_extracted: Optional[ExtractedWholeGraphData] = None,
+    fault_inject_stage: Optional[str] = None,
+) -> dict[str, Any]:
+    """Build or incrementally carry-forward compact v2 Python projection rows inside an open BUILDING txn."""
+    t0 = time.perf_counter()
+    conn.execute("DELETE FROM wg_py_proj_generations WHERE generation_id = ?", (generation_id,))
+    file_cnt = int(conn.execute("SELECT COUNT(*) FROM file_records WHERE generation_id = ?", (generation_id,)).fetchone()[0])
+    cur = conn.execute(
+        """
+        INSERT INTO wg_py_proj_generations (
+            generation_id, projection_version, source_snapshot_hash, status,
+            file_count, file_map_count, token_row_count, attr_row_count,
+            import_row_count, type_row_count, ctx_row_count,
+            file_map_digest, token_digest, attr_digest, import_digest, type_digest, ctx_digest,
+            created_at
+        ) VALUES (?, ?, ?, 'BUILDING', ?, 0, 0, 0, 0, 0, 0, '0:0', '0:0', '0:0', '0:0', '0:0', '0:0', ?)
+        """,
+        (generation_id, R2B_PROJECTION_VERSION, snap_hash, file_cnt, _utc_now()),
+    )
+    gen_seq = int(cur.lastrowid)
+
+    next_fid = 0
+    if full_extracted is not None:
+        ordered = [
+            (idx, rp, full_extracted.file_metadata[rp])
+            for idx, rp in enumerate(sorted(full_extracted.file_metadata.keys()))
+        ]
+        next_fid = len(ordered)
+        _insert_py_projection_rows(conn, _prepare_py_projection_rows(gen_seq, ordered))
+    elif dirty_extracted is not None:
+        carried_files: set[str] = set()
+        if base_gen_id and reused_files:
+            base_proj = conn.execute(
+                "SELECT gen_seq FROM wg_py_proj_generations WHERE generation_id = ? AND projection_version = ? AND status IN ('COMPLETE', 'RETIRED', 'ACTIVE', 'VALIDATED')",
+                (base_gen_id, R2B_PROJECTION_VERSION),
+            ).fetchone()
+            if base_proj is not None:
+                base_gseq = int(base_proj[0])
+                conn.execute("CREATE TEMP TABLE IF NOT EXISTS _wg_reused_fid (file_id INTEGER PRIMARY KEY)")
+                conn.execute("DELETE FROM _wg_reused_fid")
+                conn.execute(
+                    "INSERT INTO _wg_reused_fid (file_id) SELECT fm.file_id FROM wg_py_file_map fm WHERE fm.gen_seq = ? AND fm.rel_path IN (SELECT rel_path FROM _wg_reused)",
+                    (base_gseq,),
+                )
+                conn.execute(
+                    "INSERT INTO wg_py_file_map (gen_seq, file_id, rel_path, h1, h2) SELECT ?, file_id, rel_path, h1, h2 FROM wg_py_file_map WHERE gen_seq = ? AND file_id IN (SELECT file_id FROM _wg_reused_fid)",
+                    (gen_seq, base_gseq),
+                )
+                conn.execute(
+                    "INSERT INTO wg_py_prefilter_tokens (gen_seq, token, file_id, is_import_stem, h1, h2) SELECT ?, token, file_id, is_import_stem, h1, h2 FROM wg_py_prefilter_tokens WHERE gen_seq = ? AND file_id IN (SELECT file_id FROM _wg_reused_fid)",
+                    (gen_seq, base_gseq),
+                )
+                conn.execute(
+                    "INSERT INTO wg_py_attr_refs (gen_seq, attr, file_id, seq_idx, caller, caller_cls, receiver_lower, is_self, line_number, h1, h2) SELECT ?, attr, file_id, seq_idx, caller, caller_cls, receiver_lower, is_self, line_number, h1, h2 FROM wg_py_attr_refs WHERE gen_seq = ? AND file_id IN (SELECT file_id FROM _wg_reused_fid)",
+                    (gen_seq, base_gseq),
+                )
+                conn.execute(
+                    "INSERT INTO wg_py_imports (gen_seq, file_id, seq_idx, is_init, module, imp_name, asname, scope, line_number, h1, h2) SELECT ?, file_id, seq_idx, is_init, module, imp_name, asname, scope, line_number, h1, h2 FROM wg_py_imports WHERE gen_seq = ? AND file_id IN (SELECT file_id FROM _wg_reused_fid)",
+                    (gen_seq, base_gseq),
+                )
+                conn.execute(
+                    "INSERT INTO wg_py_types (gen_seq, file_id, class_name, methods_json, h1, h2) SELECT ?, file_id, class_name, methods_json, h1, h2 FROM wg_py_types WHERE gen_seq = ? AND file_id IN (SELECT file_id FROM _wg_reused_fid)",
+                    (gen_seq, base_gseq),
+                )
+                conn.execute(
+                    "INSERT INTO wg_py_file_ctx (gen_seq, file_id, ctx_json, h1, h2) SELECT ?, file_id, ctx_json, h1, h2 FROM wg_py_file_ctx WHERE gen_seq = ? AND file_id IN (SELECT file_id FROM _wg_reused_fid)",
+                    (gen_seq, base_gseq),
+                )
+                carried_files = {
+                    str(r[0]) for r in conn.execute("SELECT rel_path FROM wg_py_file_map WHERE gen_seq = ?", (gen_seq,)).fetchall()
+                }
+                max_row = conn.execute("SELECT COALESCE(MAX(file_id), -1) FROM wg_py_file_map WHERE gen_seq = ?", (gen_seq,)).fetchone()
+                next_fid = int(max_row[0]) + 1
+
+        # Build projection rows for dirty files + any reused files absent from base_gseq (e.g. v1->v2 upgrade)
+        dirty_map = dirty_extracted.file_metadata
+        missing_reused = [rp for rp in reused_files if rp not in carried_files]
+        extra_ordered: list[tuple[int, str, dict[str, Any]]] = []
+        if missing_reused:
+            for r_p, mjson in _query_in_chunks(
+                conn,
+                "SELECT rel_path, metadata_json FROM graph_file_metadata WHERE generation_id = ? AND rel_path IN",
+                (generation_id,),
+                sorted(missing_reused),
+            ):
+                extra_ordered.append((next_fid, str(r_p), json.loads(mjson or "{}")))
+                next_fid += 1
+        for rp in sorted(dirty_map.keys()):
+            extra_ordered.append((next_fid, rp, dirty_map[rp]))
+            next_fid += 1
+        if extra_ordered:
+            _insert_py_projection_rows(conn, _prepare_py_projection_rows(gen_seq, extra_ordered))
+    else:
+        meta_rows = conn.execute(
+            "SELECT rel_path, metadata_json FROM graph_file_metadata WHERE generation_id = ? AND language = 'python' ORDER BY rel_path",
+            (generation_id,),
+        ).fetchall()
+        ordered = [(idx, str(rp), json.loads(mjson or "{}")) for idx, (rp, mjson) in enumerate(meta_rows)]
+        _insert_py_projection_rows(conn, _prepare_py_projection_rows(gen_seq, ordered))
+
+    if fault_inject_stage == "in_proj_building":
+        raise RuntimeError("Injected fault while projection status is BUILDING")
+
+    fm_c, fm_d = _compute_proj_table_summary(conn, "wg_py_file_map", gen_seq)
+    tk_c, tk_d = _compute_proj_table_summary(conn, "wg_py_prefilter_tokens", gen_seq)
+    at_c, at_d = _compute_proj_table_summary(conn, "wg_py_attr_refs", gen_seq)
+    im_c, im_d = _compute_proj_table_summary(conn, "wg_py_imports", gen_seq)
+    ty_c, ty_d = _compute_proj_table_summary(conn, "wg_py_types", gen_seq)
+    cx_c, cx_d = _compute_proj_table_summary(conn, "wg_py_file_ctx", gen_seq)
+
+    expected_meta_cnt = int(
+        conn.execute(
+            "SELECT COUNT(*) FROM graph_file_metadata WHERE generation_id = ? AND language = 'python'",
+            (generation_id,),
+        ).fetchone()[0]
+    )
+    if fm_c != expected_meta_cnt or cx_c != expected_meta_cnt:
+        raise RuntimeError(f"Incomplete Python projection coverage: file_map={fm_c}, ctx={cx_c}, expected={expected_meta_cnt}")
+
+    conn.execute(
+        """
+        UPDATE wg_py_proj_generations
+           SET status = 'VALIDATED',
+               file_map_count = ?,
+               token_row_count = ?,
+               attr_row_count = ?,
+               import_row_count = ?,
+               type_row_count = ?,
+               ctx_row_count = ?,
+               file_map_digest = ?,
+               token_digest = ?,
+               attr_digest = ?,
+               import_digest = ?,
+               type_digest = ?,
+               ctx_digest = ?
+         WHERE gen_seq = ?
+        """,
+        (fm_c, tk_c, at_c, im_c, ty_c, cx_c, fm_d, tk_d, at_d, im_d, ty_d, cx_d, gen_seq),
+    )
+    return {
+        "gen_seq": gen_seq,
+        "generation_id": generation_id,
+        "projection_version": R2B_PROJECTION_VERSION,
+        "source_snapshot_hash": snap_hash,
+        "file_count": file_cnt,
+        "file_map_count": fm_c,
+        "token_row_count": tk_c,
+        "attr_row_count": at_c,
+        "import_row_count": im_c,
+        "type_row_count": ty_c,
+        "ctx_row_count": cx_c,
+        "build_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
+
+
+def build_r2b_python_projections(
+    db_path: Path | str,
+    *,
+    generation_id: Optional[str] = None,
+    workspace_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Populate compact v2 Python projection tables cleanly on an isolated/upgraded DB."""
+    dbp = Path(db_path).resolve()
+    conn = sqlite3.connect(str(dbp), timeout=5.0)
+    try:
+        apply_sqlite_pragmas(conn, read_only=False)
+        conn.executescript(WHOLE_GRAPH_V2_PROJECTION_DDL)
+        gen_id = generation_id
+        if gen_id is None:
+            if workspace_id is not None:
+                row = conn.execute("SELECT generation_id FROM active_generation WHERE workspace_id = ?", (workspace_id,)).fetchone()
+            else:
+                row = conn.execute("SELECT generation_id FROM active_generation LIMIT 1").fetchone()
+            if not row:
+                raise SnapshotStaleError("No active generation found for R2B projection build")
+            gen_id = str(row[0])
+
+        gen_row = conn.execute(
+            "SELECT source_snapshot_hash, status FROM generations WHERE generation_id = ?",
+            (gen_id,),
+        ).fetchone()
+        if not gen_row:
+            raise SnapshotStaleError(f"Unknown generation_id for projection build: {gen_id}")
+        snap_hash, gen_status = str(gen_row[0]), str(gen_row[1])
+        if gen_status != GenerationState.ACTIVE.value:
+            raise SnapshotStaleError(f"Generation {gen_id} is not ACTIVE: {gen_status}")
+
+        conn.execute("BEGIN IMMEDIATE;")
+        stats = _populate_py_projection_for_generation(conn, gen_id, snap_hash)
+        conn.execute("UPDATE wg_py_proj_generations SET status = 'COMPLETE' WHERE generation_id = ?", (gen_id,))
+        conn.commit()
+        return stats
+    except Exception:
+        try:
+            conn.rollback()
+        except sqlite3.Error:
+            pass
+        raise
+    finally:
+        conn.close()
+
+
+def create_isolated_r2b_projected_db(
+    src_db_path: Path | str,
+    dst_db_path: Path | str,
+    *,
+    generation_id: Optional[str] = None,
+    workspace_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Copy a v1 whole-graph SQLite database into an isolated path and build compact v2 projections."""
+    src_p = Path(src_db_path).resolve()
+    dst_p = Path(dst_db_path).resolve()
+    dst_p.parent.mkdir(parents=True, exist_ok=True)
+    if dst_p.exists():
+        dst_p.unlink()
+    src_conn = sqlite3.connect(f"file:{src_p}?mode=ro", uri=True, timeout=5.0)
+    dst_conn = sqlite3.connect(str(dst_p), timeout=5.0)
+    try:
+        src_conn.backup(dst_conn)
+    finally:
+        dst_conn.close()
+        src_conn.close()
+
+    src_size = WholeGraphIndexStore(src_p).db_footprint_bytes()
+    proj_stats = build_r2b_python_projections(dst_p, generation_id=generation_id, workspace_id=workspace_id)
+    dst_size = WholeGraphIndexStore(dst_p).db_footprint_bytes()
+    return {
+        **proj_stats,
+        "src_db_bytes": src_size,
+        "dst_db_bytes": dst_size,
+        "delta_bytes": dst_size - src_size,
+    }
+
+
 class WholeGraphIndexBuilder:
     """Builds and incrementally updates a canonical whole-graph generation in 1 bounded pass."""
 
@@ -3585,7 +4282,11 @@ class WholeGraphIndexBuilder:
         ws_id = canonical_workspace_id(root)
         t_fp0 = time.perf_counter()
         cfg = config or capture_config_fingerprint(root)
-        rel_files = discover_language_files(root, language)
+        rel_files = (
+            _discover_language_files_fast(root, language)
+            if self.store.enable_python_projections
+            else discover_language_files(root, language)
+        )
         snap = capture_source_snapshot(root, allow_non_git_walk=True)
         fingerprint_ms = round((time.perf_counter() - t_fp0) * 1000.0, 3)
 
@@ -3594,7 +4295,8 @@ class WholeGraphIndexBuilder:
             raise UnsupportedLanguageError(language)
         extracted = extractor(root, rel_files)
 
-        gen_id = compute_generation_id(ws_id, snap, cfg, schema_version=f"{WHOLE_GRAPH_SCHEMA_VERSION}:{language}")
+        schema_ver = self.store.effective_schema_version
+        gen_id = compute_generation_id(ws_id, snap, cfg, schema_version=f"{schema_ver}:{language}")
         t_pers0 = time.perf_counter()
         self._publish_generation(
             ws_id,
@@ -3647,8 +4349,12 @@ class WholeGraphIndexBuilder:
         if not base_gen_id:
             return self.build_full(root, language, config=cfg, fault_inject_stage=fault_inject_stage)
 
-        rel_files = discover_language_files(root, language)
-        live_hashes, err = compute_effective_file_hashes(root, rel_files)
+        if self.store.enable_python_projections:
+            rel_files = _discover_language_files_fast(root, language)
+            live_hashes, err = _compute_effective_file_hashes_fast(root, rel_files)
+        else:
+            rel_files = discover_language_files(root, language)
+            live_hashes, err = compute_effective_file_hashes(root, rel_files)
         fingerprint_ms = round((time.perf_counter() - t_fp0) * 1000.0, 3)
         if err is not None:
             m = self.build_full(root, language, config=cfg, fault_inject_stage=fault_inject_stage)
@@ -3754,7 +4460,8 @@ class WholeGraphIndexBuilder:
 
         t_fp1 = time.perf_counter()
         snap = capture_source_snapshot(root, allow_non_git_walk=True)
-        new_gen_id = compute_generation_id(ws_id, snap, cfg, schema_version=f"{WHOLE_GRAPH_SCHEMA_VERSION}:{language}:inc:{len(rebuild_set)}")
+        schema_ver = self.store.effective_schema_version
+        new_gen_id = compute_generation_id(ws_id, snap, cfg, schema_version=f"{schema_ver}:{language}:inc:{len(rebuild_set)}")
         fingerprint_ms = round(fingerprint_ms + (time.perf_counter() - t_fp1) * 1000.0, 3)
 
         t_pers0 = time.perf_counter()
@@ -3936,6 +4643,39 @@ class WholeGraphIndexBuilder:
             conn.commit()
             raise RuntimeError("Injected fault before active promotion")
 
+        # Validate transition: BUILDING -> VALIDATED before ACTIVE promotion
+        conn.execute(
+            "UPDATE generations SET status = 'VALIDATED', file_count = ?, symbol_count = ?, callsite_count = ?, dependency_count = ? WHERE generation_id = ?",
+            (file_cnt, sym_cnt, cs_cnt, dep_cnt, generation_id),
+        )
+        has_proj_tbl = bool(
+            conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wg_py_proj_generations'"
+            ).fetchone()
+        )
+        if has_proj_tbl:
+            proj_row = conn.execute(
+                "SELECT status FROM wg_py_proj_generations WHERE generation_id = ?",
+                (generation_id,),
+            ).fetchone()
+            if proj_row is not None:
+                if str(proj_row[0]) != "VALIDATED":
+                    raise RuntimeError(f"Cannot activate generation {generation_id} with non-VALIDATED projection: {proj_row[0]}")
+                conn.execute(
+                    """
+                    UPDATE wg_py_proj_generations
+                       SET status = 'RETIRED'
+                     WHERE generation_id IN (
+                         SELECT generation_id FROM generations WHERE workspace_id = ? AND status = 'ACTIVE'
+                     )
+                    """,
+                    (workspace_id,),
+                )
+                conn.execute(
+                    "UPDATE wg_py_proj_generations SET status = 'COMPLETE' WHERE generation_id = ?",
+                    (generation_id,),
+                )
+
         conn.execute(
             "UPDATE generations SET status = 'RETIRED' WHERE workspace_id = ? AND status = 'ACTIVE'",
             (workspace_id,),
@@ -3973,6 +4713,7 @@ class WholeGraphIndexBuilder:
         conn = sqlite3.connect(str(self.store.db_path), timeout=5.0)
         try:
             apply_sqlite_pragmas(conn, read_only=False)
+            conn.execute("BEGIN IMMEDIATE;")
             conn.execute("DELETE FROM generations WHERE generation_id = ?", (generation_id,))
             conn.execute(
                 """
@@ -3981,7 +4722,7 @@ class WholeGraphIndexBuilder:
                     schema_version, status, created_at
                 ) VALUES (?, ?, ?, ?, ?, 'BUILDING', ?)
                 """,
-                (generation_id, workspace_id, snap.digest(), cfg.digest(), WHOLE_GRAPH_SCHEMA_VERSION, now),
+                (generation_id, workspace_id, snap.digest(), cfg.digest(), self.store.effective_schema_version, now),
             )
             conn.execute(
                 "INSERT OR REPLACE INTO config_metadata (config_fingerprint, payload_json) VALUES (?, ?)",
@@ -4028,6 +4769,16 @@ class WholeGraphIndexBuilder:
                     (generation_id, base_gen_id),
                 )
             self._insert_extracted_rows(conn, generation_id, language, dirty_extracted)
+            if self.store.enable_python_projections and language == "python":
+                _populate_py_projection_for_generation(
+                    conn,
+                    generation_id,
+                    snap.digest(),
+                    base_gen_id=base_gen_id,
+                    reused_files=reused_files,
+                    dirty_extracted=dirty_extracted,
+                    fault_inject_stage=fault_inject_stage,
+                )
             return self._finalize_generation(
                 conn,
                 workspace_id,
@@ -4040,6 +4791,12 @@ class WholeGraphIndexBuilder:
                 now,
                 fault_inject_stage=fault_inject_stage,
             )
+        except Exception:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            raise
         finally:
             conn.close()
 
@@ -4058,6 +4815,7 @@ class WholeGraphIndexBuilder:
         conn = sqlite3.connect(str(self.store.db_path), timeout=5.0)
         try:
             apply_sqlite_pragmas(conn, read_only=False)
+            conn.execute("BEGIN IMMEDIATE;")
             conn.execute("DELETE FROM generations WHERE generation_id = ?", (generation_id,))
             conn.execute(
                 """
@@ -4072,7 +4830,7 @@ class WholeGraphIndexBuilder:
                     workspace_id,
                     snap.digest(),
                     cfg.digest(),
-                    WHOLE_GRAPH_SCHEMA_VERSION,
+                    self.store.effective_schema_version,
                     len(extracted.files),
                     len(extracted.symbols),
                     len(extracted.edges),
@@ -4086,6 +4844,14 @@ class WholeGraphIndexBuilder:
                 (cfg.digest(), json.dumps(asdict(cfg), sort_keys=True)),
             )
             self._insert_extracted_rows(conn, generation_id, language, extracted)
+            if self.store.enable_python_projections and language == "python":
+                _populate_py_projection_for_generation(
+                    conn,
+                    generation_id,
+                    snap.digest(),
+                    full_extracted=extracted,
+                    fault_inject_stage=fault_inject_stage,
+                )
             self._finalize_generation(
                 conn,
                 workspace_id,
@@ -4098,6 +4864,12 @@ class WholeGraphIndexBuilder:
                 now,
                 fault_inject_stage=fault_inject_stage,
             )
+        except Exception:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            raise
         finally:
             conn.close()
 
@@ -4138,6 +4910,16 @@ class WholeGraphQueryEngine:
             total_ms=round((time.perf_counter() - t0) * 1000.0, 3),
         )
 
+    _SUPPORTED_QUERY_MODES: frozenset[str] = frozenset(
+        {
+            "legacy",
+            "selective_existing",
+            "selective_json",
+            "selective_projected",
+            "selective_projected_with_fallback",
+        }
+    )
+
     def query(
         self,
         workspace_root: Path | str,
@@ -4150,11 +4932,15 @@ class WholeGraphQueryEngine:
         max_edges: int = 500,
         strict_dynamic_rejection: bool = False,
         reject_on_truncation: bool = False,
+        query_mode: str = "legacy",
+        fast_freshness: bool = False,
     ) -> IndexedReconstructionResult:
         t0 = time.perf_counter()
+        if query_mode not in self._SUPPORTED_QUERY_MODES:
+            return self._rej(ReconstructionStatus.REJECTED_UNSUPPORTED.value, f"UNSUPPORTED_QUERY_MODE:{query_mode}", t0)
         root = Path(workspace_root).resolve()
         ws_id = canonical_workspace_id(root)
-        norm_files = sorted({Path(f).as_posix().lstrip("./") for f in target_files if f})
+        norm_files = sorted({posixpath.normpath(f.replace("\\", "/")).lstrip("./") for f in target_files if f})
         norm_syms = tuple(s for s in target_symbols if s)
 
         if argument_filter:
@@ -4188,8 +4974,12 @@ class WholeGraphQueryEngine:
                 if not langs:
                     return self._rej(ReconstructionStatus.REJECTED_INCOMPLETE_COVERAGE.value, "EMPTY_WHOLE_GRAPH_GENERATION", t0, generation_id=gen_id)
                 lang = langs[0]
-                live_files = discover_language_files(root, lang)
-                live_hashes, hash_err = compute_effective_file_hashes(root, live_files)
+                if fast_freshness:
+                    live_files = _discover_language_files_fast(root, lang)
+                    live_hashes, hash_err = _compute_effective_file_hashes_fast(root, live_files)
+                else:
+                    live_files = discover_language_files(root, lang)
+                    live_hashes, hash_err = compute_effective_file_hashes(root, live_files)
                 if hash_err is not None or live_hashes != indexed_hashes:
                     return self._rej(ReconstructionStatus.REJECTED_STALE_SNAPSHOT.value, "SOURCE_FILES_CHANGED_SINCE_BUILD", t0, generation_id=gen_id)
                 fp_ms = round((time.perf_counter() - t_fp0) * 1000.0, 3)
@@ -4259,8 +5049,41 @@ class WholeGraphQueryEngine:
 
                 # 4. Synthesize UnifiedImpactReport strictly from SQLite records
                 t_tr0 = time.perf_counter()
+                diag_items: list[str] = []
+                if query_mode != "legacy" and lang != "python":
+                    return self._rej(
+                        ReconstructionStatus.REJECTED_UNSUPPORTED.value,
+                        f"SELECTIVE_MODE_PYTHON_ONLY:{lang}",
+                        t0,
+                        generation_id=gen_id,
+                        completeness_level=comp_level,
+                        fp_ms=fp_ms,
+                        cov_ms=cov_ms,
+                    )
                 if lang == "python":
-                    prov_res, syms_analyzed = self._query_python(conn, gen_id, norm_files, norm_syms)
+                    if query_mode == "legacy":
+                        prov_res, syms_analyzed = self._query_python(conn, gen_id, norm_files, norm_syms)
+                    else:
+                        prov_res, syms_analyzed, sel_diag, rej_status, rej_reason = self._query_python_selective(
+                            conn,
+                            gen_id,
+                            str(gen_row[0]),
+                            len(rec_rows),
+                            norm_files,
+                            norm_syms,
+                            query_mode=query_mode,
+                        )
+                        if rej_status is not None:
+                            return self._rej(
+                                rej_status,
+                                rej_reason or "R2B_SELECTIVE_QUERY_REJECTED",
+                                t0,
+                                generation_id=gen_id,
+                                completeness_level=comp_level,
+                                fp_ms=fp_ms,
+                                cov_ms=cov_ms,
+                            )
+                        diag_items.extend(sel_diag)
                 elif lang == "typescript":
                     prov_res, syms_analyzed = self._query_typescript(conn, gen_id, root, norm_files, norm_syms)
                 elif lang == "cpp":
@@ -4297,13 +5120,17 @@ class WholeGraphQueryEngine:
                         cov_ms=cov_ms,
                     )
                 tr_ms = round((time.perf_counter() - t_tr0) * 1000.0, 3)
+                if query_mode != "legacy":
+                    diag_items.insert(0, f"query_mode={query_mode}")
+                    if fast_freshness:
+                        diag_items.append("fast_freshness=True")
                 return IndexedReconstructionResult(
                     status=ReconstructionStatus.RECONSTRUCTED.value,
                     reason="WHOLE_GRAPH_RELATIONAL_RECONSTRUCTION",
                     report=report,
                     reconstructed_from="WHOLE_GRAPH_RELATIONAL",
                     completeness_level=comp_level,
-                    fallback_executed=False,
+                    fallback_executed=("fallback_to_legacy=True" in diag_items),
                     generation_id=gen_id,
                     source_snapshot_hash=str(gen_row[0]),
                     config_fingerprint=str(gen_row[1]),
@@ -4315,6 +5142,7 @@ class WholeGraphQueryEngine:
                         "metrics.ast_cache_stats",
                         "metrics.duration_ms",
                     ),
+                    diagnostics=tuple(diag_items),
                     fingerprint_check_ms=fp_ms,
                     coverage_check_ms=cov_ms,
                     graph_traversal_ms=tr_ms,
@@ -4327,12 +5155,820 @@ class WholeGraphQueryEngine:
         except (json.JSONDecodeError, sqlite3.Error, KeyError, TypeError, ValueError) as exc:
             return self._rej(ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, f"CorruptWholeGraphState:{exc}", t0)
 
+    @staticmethod
+    def _validate_r2b_projection(
+        conn: sqlite3.Connection,
+        gen_id: str,
+        gen_source_hash: str,
+        expected_file_count: int,
+    ) -> tuple[Optional[str], Optional[str], Optional[int]]:
+        required = {
+            "wg_py_proj_generations",
+            "wg_py_file_map",
+            "wg_py_prefilter_tokens",
+            "wg_py_attr_refs",
+            "wg_py_imports",
+            "wg_py_types",
+            "wg_py_file_ctx",
+        }
+        placeholders = ",".join("?" * len(required))
+        found = {
+            str(r[0])
+            for r in conn.execute(
+                f"SELECT name FROM sqlite_master WHERE type='table' AND name IN ({placeholders})",
+                tuple(sorted(required)),
+            ).fetchall()
+        }
+        if found != required:
+            return ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, "MISSING_R2B_PROJECTION_TABLES", None
+
+        meta_row = conn.execute(
+            """
+            SELECT gen_seq, projection_version, source_snapshot_hash, status,
+                   file_count, file_map_count, token_row_count, attr_row_count,
+                   import_row_count, type_row_count, ctx_row_count,
+                   file_map_digest, token_digest, attr_digest, import_digest, type_digest, ctx_digest
+              FROM wg_py_proj_generations
+             WHERE generation_id = ?
+            """,
+            (gen_id,),
+        ).fetchone()
+        if not meta_row:
+            return ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, "MISSING_R2B_PROJECTION_META", None
+
+        (
+            gen_seq,
+            p_ver,
+            p_hash,
+            p_status,
+            p_files,
+            p_fm_c,
+            p_tk_c,
+            p_at_c,
+            p_im_c,
+            p_ty_c,
+            p_cx_c,
+            p_fm_d,
+            p_tk_d,
+            p_at_d,
+            p_im_d,
+            p_ty_d,
+            p_cx_d,
+        ) = (
+            int(meta_row[0]),
+            str(meta_row[1]),
+            str(meta_row[2]),
+            str(meta_row[3]),
+            int(meta_row[4]),
+            int(meta_row[5]),
+            int(meta_row[6]),
+            int(meta_row[7]),
+            int(meta_row[8]),
+            int(meta_row[9]),
+            int(meta_row[10]),
+            str(meta_row[11]),
+            str(meta_row[12]),
+            str(meta_row[13]),
+            str(meta_row[14]),
+            str(meta_row[15]),
+            str(meta_row[16]),
+        )
+        if p_ver != R2B_PROJECTION_VERSION:
+            return ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, f"UNSUPPORTED_R2B_PROJECTION_VERSION:{p_ver}", None
+        if p_status != "COMPLETE":
+            return ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, f"INCOMPLETE_R2B_PROJECTION:{p_status}", None
+        if p_hash != gen_source_hash:
+            return ReconstructionStatus.REJECTED_STALE_SNAPSHOT.value, "R2B_PROJECTION_SNAPSHOT_MISMATCH", None
+        if p_files != expected_file_count:
+            return ReconstructionStatus.REJECTED_CORRUPT_INDEX.value, f"R2B_PROJECTION_FILE_COUNT_MISMATCH:{p_files}!={expected_file_count}", None
+
+        checks = [
+            ("wg_py_file_map", p_fm_c, p_fm_d),
+            ("wg_py_prefilter_tokens", p_tk_c, p_tk_d),
+            ("wg_py_attr_refs", p_at_c, p_at_d),
+            ("wg_py_imports", p_im_c, p_im_d),
+            ("wg_py_types", p_ty_c, p_ty_d),
+            ("wg_py_file_ctx", p_cx_c, p_cx_d),
+        ]
+        for tbl, exp_c, exp_d in checks:
+            act_c, act_d = _compute_proj_table_summary(conn, tbl, gen_seq)
+            if act_c != exp_c:
+                return (
+                    ReconstructionStatus.REJECTED_CORRUPT_INDEX.value,
+                    f"R2B_PROJECTION_ROW_COUNT_MISMATCH:{tbl}:{act_c}!={exp_c}",
+                    None,
+                )
+            if act_d != exp_d:
+                return (
+                    ReconstructionStatus.REJECTED_CORRUPT_INDEX.value,
+                    f"R2B_PROJECTION_DIGEST_MISMATCH:{tbl}:{act_d}!={exp_d}",
+                    None,
+                )
+        return None, None, gen_seq
+
     def _query_python(
         self,
         conn: sqlite3.Connection,
         gen_id: str,
         target_files: list[str],
         query_symbols: tuple[str, ...],
+    ) -> tuple[ProviderResult, list[str]]:
+        file_metas = {
+            str(r[0]): json.loads(r[1] or "{}")
+            for r in conn.execute("SELECT rel_path, metadata_json FROM graph_file_metadata WHERE generation_id = ?", (gen_id,)).fetchall()
+        }
+
+        symbols_analyzed = list(query_symbols)
+        candidate_targets = [s for s in query_symbols if s]
+        class_to_methods: dict[str, set[str]] = {}
+        init_entities: list[ImpactedEntity] = []
+        init_edges: list[UnifiedImpactEdge] = []
+
+        # Target definitions (exact parity with code.py:1862-1895)
+        for rel_path in target_files:
+            meta = file_metas.get(rel_path)
+            if not meta:
+                continue
+            for cls_name, methods in meta.get("class_to_methods", {}).items():
+                class_to_methods[cls_name] = set(methods)
+            syms = conn.execute(
+                "SELECT name FROM symbol_declarations WHERE generation_id = ? AND rel_path = ?",
+                (gen_id, rel_path),
+            ).fetchall()
+            for (s_name,) in syms:
+                if s_name not in symbols_analyzed and (not query_symbols or s_name in query_symbols):
+                    symbols_analyzed.append(s_name)
+                if not query_symbols and s_name not in candidate_targets:
+                    candidate_targets.append(s_name)
+            for sym in candidate_targets:
+                init_entities.append(
+                    ImpactedEntity(
+                        id=f"symbol:{sym}@{rel_path}",
+                        entity_type="symbol",
+                        name=sym,
+                        path=rel_path,
+                        confidence=1.0,
+                        tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                        severity=ImpactSeverity.LOW.value,
+                        reason=f"Target symbol defined in {rel_path}",
+                        evidence=f"Definition in {rel_path}",
+                        classification="target_definition",
+                        direct_or_transitive="direct",
+                        hop_distance=0,
+                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                    )
+                )
+
+        # Package exposure (__init__.py)
+        target_set = set(candidate_targets)
+        target_stems = {Path(f).stem for f in target_files if Path(f).stem}
+        rel_target_str = target_files[0] if target_files else ""
+
+        seen_pkg_ids: set[str] = set()
+        for rel_path in target_files:
+            parent_dir = Path(rel_path).parent.as_posix()
+            init_rel = "__init__.py" if parent_dir in ("", ".") else f"{parent_dir}/__init__.py"
+            if init_rel != rel_path and init_rel in file_metas:
+                init_meta = file_metas[init_rel]
+                t_stem = Path(rel_path).stem
+                for imp in init_meta.get("import_froms", []):
+                    mod = imp.get("module") or ""
+                    if mod.endswith(f".{t_stem}") or mod == t_stem or (t_stem in mod):
+                        for al in imp.get("names", []):
+                            imp_name = al["name"]
+                            is_exp = False
+                            matched_sym = ""
+                            if imp_name in candidate_targets:
+                                is_exp = True
+                                matched_sym = imp_name
+                            elif imp_name in class_to_methods:
+                                for sym in candidate_targets:
+                                    if sym in class_to_methods[imp_name]:
+                                        is_exp = True
+                                        matched_sym = sym
+                                        break
+                            if is_exp:
+                                pkg_id = f"file:{init_rel}"
+                                if pkg_id not in seen_pkg_ids:
+                                    seen_pkg_ids.add(pkg_id)
+                                    init_entities.append(
+                                        ImpactedEntity(
+                                            id=pkg_id,
+                                            entity_type="package_export",
+                                            name=Path(rel_path).parent.name,
+                                            path=init_rel,
+                                            confidence=1.0,
+                                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                            severity=ImpactSeverity.MEDIUM.value,
+                                            reason=f"Package {init_rel} exposes {imp_name} in public API",
+                                            evidence=f"{init_rel} re-exports {imp_name} from {t_stem}",
+                                            classification="package_exposure",
+                                            direct_or_transitive="direct",
+                                            hop_distance=1,
+                                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                            metadata={"exposed_symbol": imp_name, "target_symbol": matched_sym},
+                                        )
+                                    )
+                                    init_edges.append(
+                                        UnifiedImpactEdge.create_package_exposure(
+                                            source=pkg_id,
+                                            target=f"symbol:{imp_name}@{rel_target_str}",
+                                            exposed_symbol=imp_name,
+                                            confidence=1.0,
+                                            evidence=f"{init_rel} re-exports {imp_name} in public API",
+                                            line_number=imp.get("line"),
+                                        )
+                                    )
+                                    if matched_sym and matched_sym != imp_name:
+                                        init_edges.append(
+                                            UnifiedImpactEdge.create_method_declaration(
+                                                container_class=f"symbol:{imp_name}@{rel_target_str}",
+                                                method=f"symbol:{matched_sym}@{rel_target_str}",
+                                                confidence=1.0,
+                                                line_number=imp.get("line"),
+                                            )
+                                        )
+
+        # Select candidate files cleanly from persisted metadata (`tokens_for_prefilter` + `imported_stems`)
+        target_containers = set(class_to_methods.keys())
+        scan_files: set[str] = set(target_files)
+        for cf_rel, meta in file_metas.items():
+            if cf_rel in scan_files:
+                continue
+            toks = set(meta.get("tokens_for_prefilter", ()))
+            stems = set(meta.get("imported_stems", ()))
+            if (target_set & toks) or (target_stems & stems):
+                scan_files.add(cf_rel)
+
+        dyn_rows = conn.execute(
+            "SELECT rel_path, caller_symbol, line_number, reason FROM graph_dynamic_boundaries WHERE generation_id = ?",
+            (gen_id,),
+        ).fetchall()
+        dyn_by_file: dict[str, list[dict[str, Any]]] = {}
+        for d_r in dyn_rows:
+            dyn_by_file.setdefault(str(d_r[0]), []).append({
+                "file": str(d_r[0]),
+                "line": int(d_r[2]),
+                "caller": d_r[1],
+                "symbol": "getattr",
+                "reason": str(d_r[3]),
+            })
+
+        calls_by_file: dict[str, list[dict[str, Any]]] = {}
+        for cs_r in conn.execute(
+            "SELECT caller_file, metadata_json FROM graph_callsites WHERE generation_id = ? ORDER BY line_number, callsite_id",
+            (gen_id,),
+        ).fetchall():
+            calls_by_file.setdefault(str(cs_r[0]), []).append(json.loads(cs_r[1] or "{}"))
+
+        return self._evaluate_python_scan_files(
+            scan_files=scan_files,
+            file_metas=file_metas,
+            dyn_by_file=dyn_by_file,
+            calls_by_file=calls_by_file,
+            init_entities=init_entities,
+            init_edges=init_edges,
+            rel_target_str=rel_target_str,
+            target_set=target_set,
+            target_stems=target_stems,
+            target_containers=target_containers,
+            class_to_methods=class_to_methods,
+            symbols_analyzed=symbols_analyzed,
+        )
+
+    def _query_python_selective(
+        self,
+        conn: sqlite3.Connection,
+        gen_id: str,
+        gen_source_hash: str,
+        expected_file_count: int,
+        target_files: list[str],
+        query_symbols: tuple[str, ...],
+        *,
+        query_mode: str,
+    ) -> tuple[Optional[ProviderResult], list[str], list[str], Optional[str], Optional[str]]:
+        diagnostics: list[str] = []
+        use_projected = query_mode in ("selective_projected", "selective_projected_with_fallback")
+        gen_seq: Optional[int] = None
+        if use_projected:
+            rej_status, rej_reason, gen_seq = self._validate_r2b_projection(
+                conn,
+                gen_id,
+                gen_source_hash,
+                expected_file_count,
+            )
+            if rej_status is not None:
+                if (
+                    query_mode == "selective_projected_with_fallback"
+                    and rej_status != ReconstructionStatus.REJECTED_STALE_SNAPSHOT.value
+                ):
+                    prov_res, syms = self._query_python(conn, gen_id, target_files, query_symbols)
+                    return (
+                        prov_res,
+                        syms,
+                        ["fallback_to_legacy=True", f"fallback_reason={rej_reason}"],
+                        None,
+                        None,
+                    )
+                return None, [], diagnostics, rej_status, rej_reason
+
+        try:
+            return self._query_python_selective_inner(
+                conn,
+                gen_id,
+                gen_seq,
+                target_files,
+                query_symbols,
+                query_mode=query_mode,
+                use_projected=use_projected,
+                diagnostics=diagnostics,
+            )
+        except (json.JSONDecodeError, sqlite3.Error, KeyError, TypeError, ValueError) as exc:
+            if query_mode == "selective_projected_with_fallback":
+                prov_res, syms = self._query_python(conn, gen_id, target_files, query_symbols)
+                return (
+                    prov_res,
+                    syms,
+                    ["fallback_to_legacy=True", f"fallback_reason=selective_exception:{type(exc).__name__}"],
+                    None,
+                    None,
+                )
+            raise
+
+    def _query_python_selective_inner(
+        self,
+        conn: sqlite3.Connection,
+        gen_id: str,
+        gen_seq: Optional[int],
+        target_files: list[str],
+        query_symbols: tuple[str, ...],
+        *,
+        query_mode: str,
+        use_projected: bool,
+        diagnostics: list[str],
+    ) -> tuple[Optional[ProviderResult], list[str], list[str], Optional[str], Optional[str]]:
+        init_rels_needed: list[str] = []
+        for rel_path in target_files:
+            parent_dir = posixpath.dirname(rel_path)
+            init_rel = "__init__.py" if parent_dir in ("", ".") else f"{parent_dir}/__init__.py"
+            if init_rel != rel_path and init_rel not in init_rels_needed:
+                init_rels_needed.append(init_rel)
+
+        file_metas: dict[str, dict[str, Any]] = {}
+        class_to_methods: dict[str, set[str]] = {}
+        path_to_fid: dict[str, int] = {}
+        fid_to_path: dict[int, str] = {}
+
+        if use_projected:
+            assert gen_seq is not None
+            initial_paths = sorted(set(target_files) | set(init_rels_needed))
+            for fid, rp in _query_in_chunks(
+                conn,
+                "SELECT file_id, rel_path FROM wg_py_file_map WHERE gen_seq = ? AND rel_path IN",
+                (gen_seq,),
+                initial_paths,
+            ):
+                fid_i, rp_s = int(fid), str(rp)
+                path_to_fid[rp_s] = fid_i
+                fid_to_path[fid_i] = rp_s
+            target_fids = [path_to_fid[f] for f in target_files if f in path_to_fid]
+            for fid, cjson in _query_in_chunks(
+                conn,
+                "SELECT file_id, ctx_json FROM wg_py_file_ctx WHERE gen_seq = ? AND file_id IN",
+                (gen_seq,),
+                target_fids,
+            ):
+                file_metas[fid_to_path[int(fid)]] = json.loads(cjson or "{}")
+            for _, cls_name, mjson in _query_in_chunks(
+                conn,
+                "SELECT file_id, class_name, methods_json FROM wg_py_types WHERE gen_seq = ? AND file_id IN",
+                (gen_seq,),
+                target_fids,
+            ):
+                class_to_methods[str(cls_name)] = set(json.loads(mjson or "[]"))
+        else:
+            initial_meta_paths = sorted(set(target_files) | set(init_rels_needed))
+            for r_path, mjson in _query_in_chunks(
+                conn,
+                "SELECT rel_path, metadata_json FROM graph_file_metadata WHERE generation_id = ? AND rel_path IN",
+                (gen_id,),
+                initial_meta_paths,
+            ):
+                file_metas[str(r_path)] = json.loads(mjson or "{}")
+
+        symbols_analyzed = list(query_symbols)
+        candidate_targets = [s for s in query_symbols if s]
+        init_entities: list[ImpactedEntity] = []
+        init_edges: list[UnifiedImpactEdge] = []
+
+        for rel_path in target_files:
+            meta = file_metas.get(rel_path)
+            if not meta:
+                continue
+            if not use_projected:
+                for cls_name, methods in meta.get("class_to_methods", {}).items():
+                    class_to_methods[cls_name] = set(methods)
+            syms = conn.execute(
+                "SELECT name FROM symbol_declarations WHERE generation_id = ? AND rel_path = ?",
+                (gen_id, rel_path),
+            ).fetchall()
+            for (s_name,) in syms:
+                if s_name not in symbols_analyzed and (not query_symbols or s_name in query_symbols):
+                    symbols_analyzed.append(s_name)
+                if not query_symbols and s_name not in candidate_targets:
+                    candidate_targets.append(s_name)
+            for sym in candidate_targets:
+                init_entities.append(
+                    ImpactedEntity(
+                        id=f"symbol:{sym}@{rel_path}",
+                        entity_type="symbol",
+                        name=sym,
+                        path=rel_path,
+                        confidence=1.0,
+                        tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                        severity=ImpactSeverity.LOW.value,
+                        reason=f"Target symbol defined in {rel_path}",
+                        evidence=f"Definition in {rel_path}",
+                        classification="target_definition",
+                        direct_or_transitive="direct",
+                        hop_distance=0,
+                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                    )
+                )
+
+        target_set = set(candidate_targets)
+        target_stems = {_posix_stem(f) for f in target_files if _posix_stem(f)}
+        rel_target_str = target_files[0] if target_files else ""
+
+        seen_pkg_ids: set[str] = set()
+        if use_projected and init_rels_needed:
+            assert gen_seq is not None
+            init_fids = [path_to_fid[p] for p in init_rels_needed if p in path_to_fid]
+            imps_by_init: dict[str, list[tuple[str, str, Optional[int]]]] = {}
+            if init_fids:
+                for fid, mod, imp_name, line_no in _query_in_chunks(
+                    conn,
+                    "SELECT file_id, module, imp_name, line_number FROM wg_py_imports WHERE gen_seq = ? AND is_init = 1 AND file_id IN",
+                    (gen_seq,),
+                    init_fids,
+                    "ORDER BY file_id, seq_idx",
+                ):
+                    imps_by_init.setdefault(fid_to_path[int(fid)], []).append((str(mod or ""), str(imp_name or ""), line_no))
+            for rel_path in target_files:
+                parent_dir = posixpath.dirname(rel_path)
+                init_rel = "__init__.py" if parent_dir in ("", ".") else f"{parent_dir}/__init__.py"
+                if init_rel == rel_path or init_rel not in imps_by_init:
+                    continue
+                t_stem = _posix_stem(rel_path)
+                pkg_name = posixpath.basename(parent_dir)
+                for mod, imp_name, line_no in imps_by_init[init_rel]:
+                    if not (mod.endswith(f".{t_stem}") or mod == t_stem or (t_stem in mod)):
+                        continue
+                    is_exp = False
+                    matched_sym = ""
+                    if imp_name in candidate_targets:
+                        is_exp = True
+                        matched_sym = imp_name
+                    elif imp_name in class_to_methods:
+                        for sym in candidate_targets:
+                            if sym in class_to_methods[imp_name]:
+                                is_exp = True
+                                matched_sym = sym
+                                break
+                    if is_exp:
+                        pkg_id = f"file:{init_rel}"
+                        if pkg_id not in seen_pkg_ids:
+                            seen_pkg_ids.add(pkg_id)
+                            init_entities.append(
+                                ImpactedEntity(
+                                    id=pkg_id,
+                                    entity_type="package_export",
+                                    name=pkg_name,
+                                    path=init_rel,
+                                    confidence=1.0,
+                                    tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                    severity=ImpactSeverity.MEDIUM.value,
+                                    reason=f"Package {init_rel} exposes {imp_name} in public API",
+                                    evidence=f"{init_rel} re-exports {imp_name} from {t_stem}",
+                                    classification="package_exposure",
+                                    direct_or_transitive="direct",
+                                    hop_distance=1,
+                                    resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                    metadata={"exposed_symbol": imp_name, "target_symbol": matched_sym},
+                                )
+                            )
+                            init_edges.append(
+                                UnifiedImpactEdge.create_package_exposure(
+                                    source=pkg_id,
+                                    target=f"symbol:{imp_name}@{rel_target_str}",
+                                    exposed_symbol=imp_name,
+                                    confidence=1.0,
+                                    evidence=f"{init_rel} re-exports {imp_name} in public API",
+                                    line_number=line_no,
+                                )
+                            )
+                            if matched_sym and matched_sym != imp_name:
+                                init_edges.append(
+                                    UnifiedImpactEdge.create_method_declaration(
+                                        container_class=f"symbol:{imp_name}@{rel_target_str}",
+                                        method=f"symbol:{matched_sym}@{rel_target_str}",
+                                        confidence=1.0,
+                                        line_number=line_no,
+                                    )
+                                )
+        else:
+            for rel_path in target_files:
+                parent_dir = posixpath.dirname(rel_path)
+                init_rel = "__init__.py" if parent_dir in ("", ".") else f"{parent_dir}/__init__.py"
+                if init_rel != rel_path and init_rel in file_metas:
+                    init_meta = file_metas[init_rel]
+                    t_stem = _posix_stem(rel_path)
+                    pkg_name = posixpath.basename(parent_dir)
+                    for imp in init_meta.get("import_froms", []):
+                        mod = imp.get("module") or ""
+                        if mod.endswith(f".{t_stem}") or mod == t_stem or (t_stem in mod):
+                            for al in imp.get("names", []):
+                                imp_name = al["name"]
+                                is_exp = False
+                                matched_sym = ""
+                                if imp_name in candidate_targets:
+                                    is_exp = True
+                                    matched_sym = imp_name
+                                elif imp_name in class_to_methods:
+                                    for sym in candidate_targets:
+                                        if sym in class_to_methods[imp_name]:
+                                            is_exp = True
+                                            matched_sym = sym
+                                            break
+                                if is_exp:
+                                    pkg_id = f"file:{init_rel}"
+                                    if pkg_id not in seen_pkg_ids:
+                                        seen_pkg_ids.add(pkg_id)
+                                        init_entities.append(
+                                            ImpactedEntity(
+                                                id=pkg_id,
+                                                entity_type="package_export",
+                                                name=pkg_name,
+                                                path=init_rel,
+                                                confidence=1.0,
+                                                tier=ConfidenceTier.CONFIRMED_DIRECT.value,
+                                                severity=ImpactSeverity.MEDIUM.value,
+                                                reason=f"Package {init_rel} exposes {imp_name} in public API",
+                                                evidence=f"{init_rel} re-exports {imp_name} from {t_stem}",
+                                                classification="package_exposure",
+                                                direct_or_transitive="direct",
+                                                hop_distance=1,
+                                                resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
+                                                metadata={"exposed_symbol": imp_name, "target_symbol": matched_sym},
+                                            )
+                                        )
+                                        init_edges.append(
+                                            UnifiedImpactEdge.create_package_exposure(
+                                                source=pkg_id,
+                                                target=f"symbol:{imp_name}@{rel_target_str}",
+                                                exposed_symbol=imp_name,
+                                                confidence=1.0,
+                                                evidence=f"{init_rel} re-exports {imp_name} in public API",
+                                                line_number=imp.get("line"),
+                                            )
+                                        )
+                                        if matched_sym and matched_sym != imp_name:
+                                            init_edges.append(
+                                                UnifiedImpactEdge.create_method_declaration(
+                                                    container_class=f"symbol:{imp_name}@{rel_target_str}",
+                                                    method=f"symbol:{matched_sym}@{rel_target_str}",
+                                                    confidence=1.0,
+                                                    line_number=imp.get("line"),
+                                                )
+                                            )
+
+        # Candidate selection
+        target_containers = set(class_to_methods.keys())
+        scan_files: set[str] = set(target_files)
+        sorted_sym_tokens = sorted(target_set)
+        sorted_stem_tokens = sorted(target_stems)
+
+        if use_projected:
+            assert gen_seq is not None
+            hit_fids: set[int] = {path_to_fid[f] for f in target_files if f in path_to_fid}
+            for (fid_hit,) in _query_in_chunks(
+                conn,
+                "SELECT DISTINCT file_id FROM wg_py_prefilter_tokens WHERE gen_seq = ? AND token IN",
+                (gen_seq,),
+                [_safe_sqlite_text(t) for t in sorted_sym_tokens],
+            ):
+                hit_fids.add(int(fid_hit))
+            for (fid_hit,) in _query_in_chunks(
+                conn,
+                "SELECT DISTINCT file_id FROM wg_py_prefilter_tokens WHERE gen_seq = ? AND is_import_stem = 1 AND token IN",
+                (gen_seq,),
+                [_safe_sqlite_text(t) for t in sorted_stem_tokens],
+            ):
+                hit_fids.add(int(fid_hit))
+
+            unmapped_fids = sorted(fid for fid in hit_fids if fid not in fid_to_path)
+            if unmapped_fids:
+                for fid, rp in _query_in_chunks(
+                    conn,
+                    "SELECT file_id, rel_path FROM wg_py_file_map WHERE gen_seq = ? AND file_id IN",
+                    (gen_seq,),
+                    unmapped_fids,
+                ):
+                    fid_i, rp_s = int(fid), str(rp)
+                    fid_to_path[fid_i] = rp_s
+                    path_to_fid[rp_s] = fid_i
+            for fid in hit_fids:
+                if fid in fid_to_path:
+                    scan_files.add(fid_to_path[fid])
+
+            missing_ctx_fids = sorted(fid for fid in hit_fids if fid in fid_to_path and fid_to_path[fid] not in file_metas)
+            for fid, cjson in _query_in_chunks(
+                conn,
+                "SELECT file_id, ctx_json FROM wg_py_file_ctx WHERE gen_seq = ? AND file_id IN",
+                (gen_seq,),
+                missing_ctx_fids,
+            ):
+                file_metas[fid_to_path[int(fid)]] = json.loads(cjson or "{}")
+
+            if sorted_sym_tokens:
+                for fid, attr_s, c_s, cc_s, rec_l, is_s, l_no in _query_in_chunks(
+                    conn,
+                    "SELECT file_id, attr, caller, caller_cls, receiver_lower, is_self, line_number FROM wg_py_attr_refs WHERE gen_seq = ? AND attr IN",
+                    (gen_seq,),
+                    [_safe_sqlite_text(t) for t in sorted_sym_tokens],
+                    "ORDER BY file_id, seq_idx",
+                ):
+                    fid_i = int(fid)
+                    if fid_i in hit_fids and fid_i in fid_to_path:
+                        m_obj = file_metas.get(fid_to_path[fid_i])
+                        if m_obj is not None:
+                            m_obj.setdefault("attr_refs", []).append({
+                                "caller": c_s,
+                                "caller_cls": cc_s,
+                                "attr": str(attr_s),
+                                "receiver_lower": str(rec_l or ""),
+                                "is_self": bool(is_s),
+                                "line": int(l_no),
+                            })
+        elif query_mode == "selective_json":
+            if sorted_sym_tokens:
+                for (r_p,) in _query_in_chunks(
+                    conn,
+                    "SELECT g.rel_path FROM graph_file_metadata g WHERE g.generation_id = ? AND EXISTS ("
+                    "SELECT 1 FROM json_each(g.metadata_json, '$.tokens_for_prefilter') jt WHERE jt.value IN",
+                    (gen_id,),
+                    sorted_sym_tokens,
+                    ")",
+                ):
+                    scan_files.add(str(r_p))
+            if sorted_stem_tokens:
+                for (r_p,) in _query_in_chunks(
+                    conn,
+                    "SELECT g.rel_path FROM graph_file_metadata g WHERE g.generation_id = ? AND EXISTS ("
+                    "SELECT 1 FROM json_each(g.metadata_json, '$.imported_stems') js WHERE js.value IN",
+                    (gen_id,),
+                    sorted_stem_tokens,
+                    ")",
+                ):
+                    scan_files.add(str(r_p))
+            missing_meta_paths = sorted(scan_files - set(file_metas.keys()))
+            for r_path, mjson in _query_in_chunks(
+                conn,
+                "SELECT rel_path, metadata_json FROM graph_file_metadata WHERE generation_id = ? AND rel_path IN",
+                (gen_id,),
+                missing_meta_paths,
+            ):
+                file_metas[str(r_path)] = json.loads(mjson or "{}")
+        elif query_mode == "selective_existing":
+            if sorted_sym_tokens:
+                for (r_p,) in _query_in_chunks(
+                    conn,
+                    "SELECT DISTINCT caller_file FROM graph_callsites WHERE generation_id = ? AND callee_name IN",
+                    (gen_id,),
+                    sorted_sym_tokens,
+                ):
+                    scan_files.add(str(r_p))
+                for (r_p,) in _query_in_chunks(
+                    conn,
+                    "SELECT DISTINCT rel_path FROM symbol_declarations WHERE generation_id = ? AND name IN",
+                    (gen_id,),
+                    sorted_sym_tokens,
+                ):
+                    scan_files.add(str(r_p))
+            if target_files:
+                for (r_p,) in _query_in_chunks(
+                    conn,
+                    "SELECT DISTINCT dependent_path FROM semantic_dependencies WHERE generation_id = ? AND dependency_target IN",
+                    (gen_id,),
+                    target_files,
+                ):
+                    scan_files.add(str(r_p))
+            missing_meta_paths = sorted(scan_files - set(file_metas.keys()))
+            for r_path, mjson in _query_in_chunks(
+                conn,
+                "SELECT rel_path, metadata_json FROM graph_file_metadata WHERE generation_id = ? AND rel_path IN",
+                (gen_id,),
+                missing_meta_paths,
+            ):
+                file_metas[str(r_path)] = json.loads(mjson or "{}")
+
+        sorted_scan = sorted(scan_files)
+        dyn_by_file: dict[str, list[dict[str, Any]]] = {}
+        for r_p, c_sym, line_no, reason in _query_in_chunks(
+            conn,
+            "SELECT rel_path, caller_symbol, line_number, reason FROM graph_dynamic_boundaries WHERE generation_id = ? AND rel_path IN",
+            (gen_id,),
+            sorted_scan,
+            "ORDER BY rowid",
+        ):
+            dyn_by_file.setdefault(str(r_p), []).append({
+                "file": str(r_p),
+                "line": int(line_no),
+                "caller": c_sym,
+                "symbol": "getattr",
+                "reason": str(reason),
+            })
+
+        interesting_callees: set[str] = set(target_set)
+        for cf_rel in sorted_scan:
+            m_obj = file_metas.get(cf_rel)
+            if not m_obj:
+                continue
+            local_int = set(target_set)
+            for imp in m_obj.get("import_froms", []):
+                for al in imp.get("names", []):
+                    if al.get("name") in target_set and al.get("asname"):
+                        local_int.add(str(al["asname"]))
+            assigns = m_obj.get("assign_events", [])
+            if assigns:
+                changed = True
+                while changed:
+                    changed = False
+                    for ev_a in assigns:
+                        if ev_a.get("rhs") in local_int:
+                            cand = ev_a.get("attr") if ev_a.get("kind") == "attr" else ev_a.get("name")
+                            if cand and cand not in local_int:
+                                local_int.add(str(cand))
+                                changed = True
+            interesting_callees.update(local_int)
+
+        calls_by_file: dict[str, list[dict[str, Any]]] = {}
+        if interesting_callees:
+            sorted_callees = sorted(interesting_callees)
+            cs_rows = _query_in_chunks(
+                conn,
+                "SELECT caller_file, line_number, callsite_id, metadata_json FROM graph_callsites WHERE generation_id = ? AND callee_name IN",
+                (gen_id,),
+                sorted_callees,
+                "ORDER BY line_number, callsite_id",
+            )
+            if len(sorted_callees) > 400:
+                tmp_cs: dict[str, list[tuple[int, str, dict[str, Any]]]] = {}
+                for c_file, lno, csid, mjson in cs_rows:
+                    cf_s = str(c_file)
+                    if cf_s in scan_files:
+                        tmp_cs.setdefault(cf_s, []).append((int(lno), str(csid), json.loads(mjson or "{}")))
+                for cf_s, items in tmp_cs.items():
+                    items.sort(key=lambda x: (x[0], x[1]))
+                    calls_by_file[cf_s] = [x[2] for x in items]
+            else:
+                for c_file, _, _, mjson in cs_rows:
+                    cf_s = str(c_file)
+                    if cf_s in scan_files:
+                        calls_by_file.setdefault(cf_s, []).append(json.loads(mjson or "{}"))
+
+        diagnostics.append(f"scan_files={len(scan_files)}")
+        prov_res, syms = self._evaluate_python_scan_files(
+            scan_files=scan_files,
+            file_metas=file_metas,
+            dyn_by_file=dyn_by_file,
+            calls_by_file=calls_by_file,
+            init_entities=init_entities,
+            init_edges=init_edges,
+            rel_target_str=rel_target_str,
+            target_set=target_set,
+            target_stems=target_stems,
+            target_containers=target_containers,
+            class_to_methods=class_to_methods,
+            symbols_analyzed=symbols_analyzed,
+        )
+        return prov_res, syms, diagnostics, None, None
+
+    def _evaluate_python_scan_files(
+        self,
+        *,
+        scan_files: set[str],
+        file_metas: dict[str, dict[str, Any]],
+        dyn_by_file: dict[str, list[dict[str, Any]]],
+        calls_by_file: dict[str, list[dict[str, Any]]],
+        init_entities: list[ImpactedEntity],
+        init_edges: list[UnifiedImpactEdge],
+        rel_target_str: str,
+        target_set: set[str],
+        target_stems: set[str],
+        target_containers: set[str],
+        class_to_methods: dict[str, set[str]],
+        symbols_analyzed: list[str],
     ) -> tuple[ProviderResult, list[str]]:
         entities_by_id: dict[str, ImpactedEntity] = {}
         edges_by_key: dict[tuple[str, str, str], UnifiedImpactEdge] = {}
@@ -4388,164 +6024,25 @@ class WholeGraphQueryEngine:
             if new_score > old_score:
                 edges_by_key[ek] = ed
 
+        for ent in init_entities:
+            _record_entity(ent)
+        for ed in init_edges:
+            _record_edge(ed)
+
         warnings: list[ImpactWarning] = []
-        symbols_analyzed = list(query_symbols)
-        candidate_targets = [s for s in query_symbols if s]
         direct_callers: list[str] = []
         tests_affected: list[str] = []
         heuristic_candidates: list[str] = []
         invariant_tests: list[str] = []
         unresolved_callsites: list[dict[str, Any]] = []
-        class_to_methods: dict[str, set[str]] = {}
-
-        file_metas = {
-            str(r[0]): json.loads(r[1] or "{}")
-            for r in conn.execute("SELECT rel_path, metadata_json FROM graph_file_metadata WHERE generation_id = ?", (gen_id,)).fetchall()
-        }
-
-        # Target definitions (exact parity with code.py:1862-1895)
-        for rel_path in target_files:
-            meta = file_metas.get(rel_path)
-            if not meta:
-                continue
-            for cls_name, methods in meta.get("class_to_methods", {}).items():
-                class_to_methods[cls_name] = set(methods)
-            syms = conn.execute(
-                "SELECT name FROM symbol_declarations WHERE generation_id = ? AND rel_path = ?",
-                (gen_id, rel_path),
-            ).fetchall()
-            for (s_name,) in syms:
-                if s_name not in symbols_analyzed and (not query_symbols or s_name in query_symbols):
-                    symbols_analyzed.append(s_name)
-                if not query_symbols and s_name not in candidate_targets:
-                    candidate_targets.append(s_name)
-            for sym in candidate_targets:
-                _record_entity(
-                    ImpactedEntity(
-                        id=f"symbol:{sym}@{rel_path}",
-                        entity_type="symbol",
-                        name=sym,
-                        path=rel_path,
-                        confidence=1.0,
-                        tier=ConfidenceTier.CONFIRMED_DIRECT.value,
-                        severity=ImpactSeverity.LOW.value,
-                        reason=f"Target symbol defined in {rel_path}",
-                        evidence=f"Definition in {rel_path}",
-                        classification="target_definition",
-                        direct_or_transitive="direct",
-                        hop_distance=0,
-                        resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                    )
-                )
-
-        # Package exposure (__init__.py)
-        target_set = set(candidate_targets)
-        target_stems = {Path(f).stem for f in target_files if Path(f).stem}
-        rel_target_str = target_files[0] if target_files else ""
-
-        seen_pkg_ids: set[str] = set()
-        for rel_path in target_files:
-            parent_dir = Path(rel_path).parent.as_posix()
-            init_rel = "__init__.py" if parent_dir in ("", ".") else f"{parent_dir}/__init__.py"
-            if init_rel != rel_path and init_rel in file_metas:
-                init_meta = file_metas[init_rel]
-                t_stem = Path(rel_path).stem
-                for imp in init_meta.get("import_froms", []):
-                    mod = imp.get("module") or ""
-                    if mod.endswith(f".{t_stem}") or mod == t_stem or (t_stem in mod):
-                        for al in imp.get("names", []):
-                            imp_name = al["name"]
-                            is_exp = False
-                            matched_sym = ""
-                            if imp_name in candidate_targets:
-                                is_exp = True
-                                matched_sym = imp_name
-                            elif imp_name in class_to_methods:
-                                for sym in candidate_targets:
-                                    if sym in class_to_methods[imp_name]:
-                                        is_exp = True
-                                        matched_sym = sym
-                                        break
-                            if is_exp:
-                                pkg_id = f"file:{init_rel}"
-                                if pkg_id not in seen_pkg_ids:
-                                    seen_pkg_ids.add(pkg_id)
-                                    _record_entity(
-                                        ImpactedEntity(
-                                            id=pkg_id,
-                                            entity_type="package_export",
-                                            name=Path(rel_path).parent.name,
-                                            path=init_rel,
-                                            confidence=1.0,
-                                            tier=ConfidenceTier.CONFIRMED_DIRECT.value,
-                                            severity=ImpactSeverity.MEDIUM.value,
-                                            reason=f"Package {init_rel} exposes {imp_name} in public API",
-                                            evidence=f"{init_rel} re-exports {imp_name} from {t_stem}",
-                                            classification="package_exposure",
-                                            direct_or_transitive="direct",
-                                            hop_distance=1,
-                                            resolution_evidence=ResolutionEvidence.STATIC_RESOLVED.value,
-                                            metadata={"exposed_symbol": imp_name, "target_symbol": matched_sym},
-                                        )
-                                    )
-                                    _record_edge(
-                                        UnifiedImpactEdge.create_package_exposure(
-                                            source=pkg_id,
-                                            target=f"symbol:{imp_name}@{rel_target_str}",
-                                            exposed_symbol=imp_name,
-                                            confidence=1.0,
-                                            evidence=f"{init_rel} re-exports {imp_name} in public API",
-                                            line_number=imp.get("line"),
-                                        )
-                                    )
-                                    if matched_sym and matched_sym != imp_name:
-                                        _record_edge(
-                                            UnifiedImpactEdge.create_method_declaration(
-                                                container_class=f"symbol:{imp_name}@{rel_target_str}",
-                                                method=f"symbol:{matched_sym}@{rel_target_str}",
-                                                confidence=1.0,
-                                                line_number=imp.get("line"),
-                                            )
-                                        )
-
-        # Select candidate files cleanly from persisted metadata (`tokens_for_prefilter` + `imported_stems`)
-        target_containers = set(class_to_methods.keys())
-        scan_files: set[str] = set(target_files)
-        for cf_rel, meta in file_metas.items():
-            if cf_rel in scan_files:
-                continue
-            toks = set(meta.get("tokens_for_prefilter", ()))
-            stems = set(meta.get("imported_stems", ()))
-            if (target_set & toks) or (target_stems & stems):
-                scan_files.add(cf_rel)
-
-        dyn_rows = conn.execute(
-            "SELECT rel_path, caller_symbol, line_number, reason FROM graph_dynamic_boundaries WHERE generation_id = ?",
-            (gen_id,),
-        ).fetchall()
-        dyn_by_file: dict[str, list[dict[str, Any]]] = {}
-        for d_r in dyn_rows:
-            dyn_by_file.setdefault(str(d_r[0]), []).append({
-                "file": str(d_r[0]),
-                "line": int(d_r[2]),
-                "caller": d_r[1],
-                "symbol": "getattr",
-                "reason": str(d_r[3]),
-            })
-
-        calls_by_file: dict[str, list[dict[str, Any]]] = {}
-        for cs_r in conn.execute(
-            "SELECT caller_file, metadata_json FROM graph_callsites WHERE generation_id = ? ORDER BY line_number, callsite_id",
-            (gen_id,),
-        ).fetchall():
-            calls_by_file.setdefault(str(cs_r[0]), []).append(json.loads(cs_r[1] or "{}"))
 
         for cf_rel in sorted(scan_files):
             meta = file_metas.get(cf_rel)
             if not meta:
                 continue
             is_test = "test" in cf_rel.lower()
-            is_archived = any(part in ("archive", "docs_archive") for part in Path(cf_rel).parts) or cf_rel.startswith("docs/archive/")
+            parts = cf_rel.split("/")
+            is_archived = ("archive" in parts or "docs_archive" in parts) or cf_rel.startswith("docs/archive/")
             known_protocols = set(meta.get("known_protocols", ()))
             imported_stems = set(meta.get("imported_stems", ()))
 
