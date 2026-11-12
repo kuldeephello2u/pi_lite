@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import dataclass, field
+import hashlib
 import json
 import logging
 import os
@@ -1804,21 +1805,34 @@ class CppCallSiteAnalyzer:
 # ---------------------------------------------------------------------------
 
 class BoundedCppTreeCache:
-    """Bounded LRU cache for parsed CppFileTree objects keyed by file stat, defines, and macro context."""
+    """Bounded LRU cache for parsed CppFileTree objects keyed by content SHA-256, path, defines, and macro context."""
 
-    def __init__(self, maxsize: int = 1024) -> None:
+    def __init__(
+        self,
+        maxsize: int = 1024,
+        max_bytes: int = 128 * 1024 * 1024,
+        max_entry_bytes: int = 16 * 1024 * 1024,
+        multiplier: int = 16,
+    ) -> None:
         self._maxsize = maxsize
-        self._cache: OrderedDict[tuple[Any, ...], tuple[CppFileTree, Dict[str, List[str]], Dict[str, int]]] = OrderedDict()
+        self._max_bytes = max_bytes
+        self._max_entry_bytes = max_entry_bytes
+        self._multiplier = multiplier
+        self._cache: OrderedDict[
+            tuple[Any, ...], tuple[CppFileTree, Dict[str, List[str]], Dict[str, int], int]
+        ] = OrderedDict()
+        self._bytes_used = 0
         self._lock = threading.Lock()
         self._hits = 0
         self._misses = 0
         self._evictions = 0
+        self._oversized_rejections = 0
 
     @staticmethod
     def make_key(
         abs_path: Path,
-        st_mtime_ns: int,
-        st_size: int,
+        rel_path: str,
+        content_sha256: bytes,
         defines: Optional[Dict[str, str]],
         macro_open_ns: Dict[str, List[str]],
         macro_close_ns: Dict[str, int],
@@ -1826,7 +1840,7 @@ class BoundedCppTreeCache:
         defs_key = tuple(sorted((defines or {}).items()))
         open_key = tuple(sorted((k, tuple(v)) for k, v in macro_open_ns.items()))
         close_key = tuple(sorted(macro_close_ns.items()))
-        return (str(abs_path.resolve()), st_mtime_ns, st_size, defs_key, open_key, close_key)
+        return (str(abs_path.resolve()), rel_path, content_sha256, defs_key, open_key, close_key)
 
     def get(
         self, key: tuple[Any, ...]
@@ -1836,7 +1850,8 @@ class BoundedCppTreeCache:
             if entry is not None:
                 self._hits += 1
                 self._cache.move_to_end(key)
-                return entry
+                tree, open_ns, close_ns, _ = entry
+                return tree, {k: list(v) for k, v in open_ns.items()}, dict(close_ns)
             self._misses += 1
             return None
 
@@ -1846,12 +1861,26 @@ class BoundedCppTreeCache:
         tree: CppFileTree,
         macro_open_ns: Dict[str, List[str]],
         macro_close_ns: Dict[str, int],
+        source_bytes_len: int = 0,
     ) -> None:
+        entry_bytes = max(1024, source_bytes_len * self._multiplier)
         with self._lock:
-            self._cache[key] = (tree, dict(macro_open_ns), dict(macro_close_ns))
-            self._cache.move_to_end(key)
-            while len(self._cache) > self._maxsize:
-                self._cache.popitem(last=False)
+            if entry_bytes > self._max_entry_bytes:
+                self._oversized_rejections += 1
+                return
+            if key in self._cache:
+                _, _, _, old_bytes = self._cache.pop(key)
+                self._bytes_used -= old_bytes
+            self._cache[key] = (
+                tree,
+                {k: list(v) for k, v in macro_open_ns.items()},
+                dict(macro_close_ns),
+                entry_bytes,
+            )
+            self._bytes_used += entry_bytes
+            while self._cache and (len(self._cache) > self._maxsize or self._bytes_used > self._max_bytes):
+                _, (_, _, _, evicted_bytes) = self._cache.popitem(last=False)
+                self._bytes_used -= evicted_bytes
                 self._evictions += 1
 
     @property
@@ -1861,16 +1890,21 @@ class BoundedCppTreeCache:
                 "hits": self._hits,
                 "misses": self._misses,
                 "evictions": self._evictions,
+                "oversized_rejections": self._oversized_rejections,
                 "size": len(self._cache),
                 "maxsize": self._maxsize,
+                "bytes_used": self._bytes_used,
+                "max_bytes": self._max_bytes,
             }
 
     def clear(self) -> None:
         with self._lock:
             self._cache.clear()
+            self._bytes_used = 0
             self._hits = 0
             self._misses = 0
             self._evictions = 0
+            self._oversized_rejections = 0
 
 
 _CPP_TREE_CACHE = BoundedCppTreeCache(maxsize=1024)
@@ -1904,11 +1938,12 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
         if in_mem is not None and in_mem.preprocessor_defines == defs_dict:
             return in_mem
 
-        st = abs_path.stat()
+        raw_bytes = abs_path.read_bytes()
+        content_sha256 = hashlib.sha256(raw_bytes).digest()
         cache_key = BoundedCppTreeCache.make_key(
             abs_path,
-            st.st_mtime_ns,
-            st.st_size,
+            rel_path,
+            content_sha256,
             defines,
             self._project_macro_open_ns,
             self._project_macro_close_ns,
@@ -1921,7 +1956,7 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
             self._project_macro_close_ns.update(cached_close_ns)
             return tree
 
-        code = abs_path.read_text(encoding="utf-8", errors="ignore")
+        code = raw_bytes.decode("utf-8", errors="ignore")
         tokens = tokenize_cpp(code)
         parser = CppASTParser(
             tokens,
@@ -1935,7 +1970,13 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
         self._all_file_trees[rel_path] = tree
         self._project_macro_open_ns.update(parser.macro_open_ns)
         self._project_macro_close_ns.update(parser.macro_close_ns)
-        _CPP_TREE_CACHE.put(cache_key, tree, parser.macro_open_ns, parser.macro_close_ns)
+        _CPP_TREE_CACHE.put(
+            cache_key,
+            tree,
+            parser.macro_open_ns,
+            parser.macro_close_ns,
+            source_bytes_len=len(raw_bytes),
+        )
         return tree
 
     @property
