@@ -15,6 +15,7 @@ Provides hybrid, compiler-aware semantic analysis for C++ codebases:
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass, field
 import json
 import logging
@@ -22,6 +23,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import threading
 from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from ..models import (
@@ -1798,6 +1800,83 @@ class CppCallSiteAnalyzer:
 
 
 # ---------------------------------------------------------------------------
+# Bounded Cross-Query C++ AST Tree Cache
+# ---------------------------------------------------------------------------
+
+class BoundedCppTreeCache:
+    """Bounded LRU cache for parsed CppFileTree objects keyed by file stat, defines, and macro context."""
+
+    def __init__(self, maxsize: int = 1024) -> None:
+        self._maxsize = maxsize
+        self._cache: OrderedDict[tuple[Any, ...], tuple[CppFileTree, Dict[str, List[str]], Dict[str, int]]] = OrderedDict()
+        self._lock = threading.Lock()
+        self._hits = 0
+        self._misses = 0
+        self._evictions = 0
+
+    @staticmethod
+    def make_key(
+        abs_path: Path,
+        st_mtime_ns: int,
+        st_size: int,
+        defines: Optional[Dict[str, str]],
+        macro_open_ns: Dict[str, List[str]],
+        macro_close_ns: Dict[str, int],
+    ) -> tuple[Any, ...]:
+        defs_key = tuple(sorted((defines or {}).items()))
+        open_key = tuple(sorted((k, tuple(v)) for k, v in macro_open_ns.items()))
+        close_key = tuple(sorted(macro_close_ns.items()))
+        return (str(abs_path.resolve()), st_mtime_ns, st_size, defs_key, open_key, close_key)
+
+    def get(
+        self, key: tuple[Any, ...]
+    ) -> Optional[tuple[CppFileTree, Dict[str, List[str]], Dict[str, int]]]:
+        with self._lock:
+            entry = self._cache.get(key)
+            if entry is not None:
+                self._hits += 1
+                self._cache.move_to_end(key)
+                return entry
+            self._misses += 1
+            return None
+
+    def put(
+        self,
+        key: tuple[Any, ...],
+        tree: CppFileTree,
+        macro_open_ns: Dict[str, List[str]],
+        macro_close_ns: Dict[str, int],
+    ) -> None:
+        with self._lock:
+            self._cache[key] = (tree, dict(macro_open_ns), dict(macro_close_ns))
+            self._cache.move_to_end(key)
+            while len(self._cache) > self._maxsize:
+                self._cache.popitem(last=False)
+                self._evictions += 1
+
+    @property
+    def stats(self) -> Dict[str, int]:
+        with self._lock:
+            return {
+                "hits": self._hits,
+                "misses": self._misses,
+                "evictions": self._evictions,
+                "size": len(self._cache),
+                "maxsize": self._maxsize,
+            }
+
+    def clear(self) -> None:
+        with self._lock:
+            self._cache.clear()
+            self._hits = 0
+            self._misses = 0
+            self._evictions = 0
+
+
+_CPP_TREE_CACHE = BoundedCppTreeCache(maxsize=1024)
+
+
+# ---------------------------------------------------------------------------
 # C++ Semantic Adapter Implementation
 # ---------------------------------------------------------------------------
 
@@ -1811,6 +1890,53 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
         self._compilation_db: Optional[CppCompilationDatabase] = None
         self._project_macro_open_ns: Dict[str, List[str]] = {}
         self._project_macro_close_ns: Dict[str, int] = {}
+
+    def _get_or_parse_tree(
+        self,
+        abs_path: Path,
+        rel_path: str,
+        workspace_root: Optional[Path],
+        defines: Optional[Dict[str, str]] = None,
+    ) -> CppFileTree:
+        """Return a cached CppFileTree when file stat, defines, and macro context match; otherwise parse and cache."""
+        defs_dict = dict(defines or {})
+        in_mem = self._all_file_trees.get(rel_path)
+        if in_mem is not None and in_mem.preprocessor_defines == defs_dict:
+            return in_mem
+
+        st = abs_path.stat()
+        cache_key = BoundedCppTreeCache.make_key(
+            abs_path,
+            st.st_mtime_ns,
+            st.st_size,
+            defines,
+            self._project_macro_open_ns,
+            self._project_macro_close_ns,
+        )
+        cached = _CPP_TREE_CACHE.get(cache_key)
+        if cached is not None:
+            tree, cached_open_ns, cached_close_ns = cached
+            self._all_file_trees[rel_path] = tree
+            self._project_macro_open_ns.update(cached_open_ns)
+            self._project_macro_close_ns.update(cached_close_ns)
+            return tree
+
+        code = abs_path.read_text(encoding="utf-8", errors="ignore")
+        tokens = tokenize_cpp(code)
+        parser = CppASTParser(
+            tokens,
+            file_rel=rel_path,
+            defines=defines,
+            workspace_root=workspace_root,
+            inherited_macro_open=self._project_macro_open_ns,
+            inherited_macro_close=self._project_macro_close_ns,
+        )
+        tree = parser.parse_file()
+        self._all_file_trees[rel_path] = tree
+        self._project_macro_open_ns.update(parser.macro_open_ns)
+        self._project_macro_close_ns.update(parser.macro_close_ns)
+        _CPP_TREE_CACHE.put(cache_key, tree, parser.macro_open_ns, parser.macro_close_ns)
+        return tree
 
     @property
     def language(self) -> str:
@@ -1927,13 +2053,6 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
         target_types: Set[str] = set()
         container_methods: Dict[str, Set[str]] = {}
 
-        try:
-            code = abs_path.read_text(encoding="utf-8")
-        except Exception as e:
-            logger.warning("Could not read C++ file %s: %s", abs_path, e)
-            return entities, candidate_targets, target_types, container_methods
-
-        tokens = tokenize_cpp(code)
         ws_root: Optional[Path] = None
         if rel_path and str(abs_path).replace("\\", "/").endswith(rel_path.replace("\\", "/")):
             prefix = str(abs_path).replace("\\", "/")[:-len(rel_path.replace("\\", "/"))].rstrip("/")
@@ -1942,17 +2061,11 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
         if not ws_root:
             ws_root = abs_path.parent
 
-        parser = CppASTParser(
-            tokens,
-            rel_path,
-            workspace_root=ws_root,
-            inherited_macro_open=self._project_macro_open_ns,
-            inherited_macro_close=self._project_macro_close_ns,
-        )
-        tree = parser.parse_file()
-        self._all_file_trees[rel_path] = tree
-        self._project_macro_open_ns.update(parser.macro_open_ns)
-        self._project_macro_close_ns.update(parser.macro_close_ns)
+        try:
+            tree = self._get_or_parse_tree(abs_path, rel_path, ws_root)
+        except Exception as e:
+            logger.warning("Could not read C++ file %s: %s", abs_path, e)
+            return entities, candidate_targets, target_types, container_methods
 
         for cls_name, cls_obj in tree.classes.items():
             self._all_classes[cls_name] = cls_obj
@@ -2074,28 +2187,10 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
                         continue
 
                     defs = self._compilation_db.get_definitions(p_rel) if self._compilation_db else None
-                    defs_dict = dict(defs or {})
-
-                    if p_rel in self._all_file_trees and self._all_file_trees[p_rel].preprocessor_defines == defs_dict:
-                        tree = self._all_file_trees[p_rel]
-                    else:
-                        try:
-                            code = p.read_text(encoding="utf-8", errors="ignore")
-                            tokens = tokenize_cpp(code)
-                            parser = CppASTParser(
-                                tokens,
-                                file_rel=p_rel,
-                                defines=defs,
-                                workspace_root=root,
-                                inherited_macro_open=self._project_macro_open_ns,
-                                inherited_macro_close=self._project_macro_close_ns,
-                            )
-                            tree = parser.parse_file()
-                            self._all_file_trees[p_rel] = tree
-                            self._project_macro_open_ns.update(parser.macro_open_ns)
-                            self._project_macro_close_ns.update(parser.macro_close_ns)
-                        except Exception:
-                            continue
+                    try:
+                        tree = self._get_or_parse_tree(p, p_rel, root, defines=defs)
+                    except Exception:
+                        continue
 
                     for alias in tree.type_aliases:
                         clean_target = self._normalize_type(alias.target_type)
@@ -2235,25 +2330,7 @@ class CppSemanticAdapter(LanguageSemanticAdapter):
             try:
                 cf_rel = cf.relative_to(root).as_posix()
                 defs = self._compilation_db.get_definitions(cf_rel) if self._compilation_db else None
-                defs_dict = dict(defs or {})
-
-                if cf_rel in self._all_file_trees and self._all_file_trees[cf_rel].preprocessor_defines == defs_dict:
-                    tree = self._all_file_trees[cf_rel]
-                else:
-                    code = cf.read_text(encoding="utf-8", errors="ignore")
-                    tokens = tokenize_cpp(code)
-                    parser = CppASTParser(
-                        tokens,
-                        file_rel=cf_rel,
-                        defines=defs,
-                        workspace_root=root,
-                        inherited_macro_open=self._project_macro_open_ns,
-                        inherited_macro_close=self._project_macro_close_ns,
-                    )
-                    tree = parser.parse_file()
-                    self._all_file_trees[cf_rel] = tree
-                    self._project_macro_open_ns.update(parser.macro_open_ns)
-                    self._project_macro_close_ns.update(parser.macro_close_ns)
+                tree = self._get_or_parse_tree(cf, cf_rel, root, defines=defs)
 
                 file_trees[cf_rel] = tree
                 for c_name, c_obj in tree.classes.items():
