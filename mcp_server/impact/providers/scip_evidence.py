@@ -502,10 +502,10 @@ def _symbol_leaf(sym: str) -> str:
         return ""
     clean = sym.replace("().", "").replace("`", "").strip()
     clean = _SCIP_DISAMBIG_RE.sub("", clean).rstrip(".")
-    if "::" in clean:
-        return clean.split("::")[-1]
     if " " in clean:
         clean = clean.split()[-1]
+    if "::" in clean:
+        clean = clean.split("::")[-1]
     if "#" in clean:
         clean = clean.rstrip("#")
         if "#" in clean:
@@ -626,23 +626,32 @@ def apply_scip_evidence(report: UnifiedImpactReport, query: UnifiedImpactQuery) 
     # Index SCIP call & reference evidence by (src_rel_path, src_leaf)
     scip_call_keys: set[tuple[str, str]] = set()
     scip_all_edges: list[dict[str, Any]] = []
+    seen_scip_edge_keys: set[tuple[str, str, str, int]] = set()
     for edge in scip_res.edges:
+        raw_kind = str(getattr(edge, "raw_kind", ""))
+        if raw_kind == "scip_implementation":
+            continue
         src_file = str(getattr(edge, "src_rel_path", ""))
         src_sym = str(getattr(edge, "src_symbol", ""))
         dst_sym = str(getattr(edge, "dst_symbol", ""))
         rel = str(getattr(edge, "relationship", ""))
         line = int(getattr(edge, "start_line", -1) or -1)
         leaf = _symbol_leaf(src_sym.replace("/", "::"))
+        if not leaf:
+            continue
         if rel in ("calls", "covers_test", "dispatches_indirect"):
             scip_call_keys.add((src_file, leaf))
-        scip_all_edges.append({
-            "src_file": src_file,
-            "src_sym": src_sym,
-            "src_leaf": leaf,
-            "dst_sym": dst_sym,
-            "rel": rel,
-            "line": line,
-        })
+        ek = (src_file, leaf, dst_sym, line)
+        if ek not in seen_scip_edge_keys:
+            seen_scip_edge_keys.add(ek)
+            scip_all_edges.append({
+                "src_file": src_file,
+                "src_sym": src_sym,
+                "src_leaf": leaf,
+                "dst_sym": dst_sym,
+                "rel": rel,
+                "line": line,
+            })
 
     # 1. Reconcile native calls: corroborate static calls, preserve virtual dispatch, demote true namespace conflicts
     conflicts: list[dict[str, Any]] = []
@@ -651,7 +660,7 @@ def apply_scip_evidence(report: UnifiedImpactReport, query: UnifiedImpactQuery) 
     existing_keys: set[tuple[str, str]] = set()
     filtered_callers: list[str] = []
 
-    # Check active generation for any decoy-namespace calls by (src_rel, src_leaf)
+    # Check active generation for target symbol identities declared in query.files & decoy-namespace calls
     decoy_callers: set[tuple[str, str]] = set()
     target_dst_names = sorted({ _symbol_leaf(str(s)) for s in query.symbols if s })
     if target_dst_names:
@@ -663,23 +672,60 @@ def apply_scip_evidence(report: UnifiedImpactReport, query: UnifiedImpactQuery) 
                 f"{name.replace(chr(92), chr(92)*2).replace('%', chr(92)+'%').replace('_', chr(92)+'_')}(%"
                 for name in target_dst_names
             ]
+            norm_qfiles = sorted({_normalize_rel(f, root) for f in query.files if f})
+            target_scip_syms: set[str] = set()
             with sqlite3.connect(db_path) as conn:
+                if norm_qfiles:
+                    q_placeholders = ",".join("?" for _ in norm_qfiles)
+                    occ_rows = conn.execute(
+                        f"""
+                        SELECT DISTINCT o.symbol
+                        FROM scip_occurrences o
+                        JOIN active_scip_generation a ON a.generation_id = o.generation_id
+                        WHERE o.rel_path IN ({q_placeholders})
+                          AND o.symbol NOT LIKE 'local %'
+                        """,
+                        tuple(norm_qfiles),
+                    ).fetchall()
+                    for (o_sym,) in occ_rows:
+                        if _symbol_leaf(str(o_sym).replace("/", "::")) in query.symbols:
+                            target_scip_syms.add(str(o_sym))
                 rows = conn.execute(
                     f"""
-                    SELECT e.src_rel_path, e.src_symbol, e.dst_rel_path, e.dst_symbol
+                    SELECT e.src_rel_path, e.src_symbol, e.dst_rel_path, e.dst_symbol, e.relationship, e.raw_kind, e.start_line
                     FROM scip_edges e
                     JOIN active_scip_generation a ON a.generation_id = e.generation_id
                     WHERE (e.dst_name IN ({placeholders}) OR {like_clauses})
-                      AND e.dst_rel_path != ''
                       AND e.relationship IN ('calls', 'covers_test', 'dispatches_indirect', 'references_symbol')
                     """,
                     (*target_dst_names, *like_params),
                 ).fetchall()
-                norm_qfiles = {_normalize_rel(f, root) for f in query.files}
-                for r_src_rel, r_src_sym, r_dst_rel, r_dst_sym in rows:
+                for r_src_rel, r_src_sym, r_dst_rel, r_dst_sym, r_rel, r_raw_kind, r_line in rows:
+                    if str(r_raw_kind) == "scip_implementation":
+                        continue
                     r_leaf = _symbol_leaf(str(r_src_sym).replace("/", "::"))
+                    if not r_leaf:
+                        continue
                     r_dst_leaf = _symbol_leaf(str(r_dst_sym).replace("/", "::"))
-                    if r_dst_leaf in query.symbols and r_dst_rel and r_dst_rel not in norm_qfiles:
+                    if r_dst_leaf not in query.symbols:
+                        continue
+                    if target_scip_syms and str(r_dst_sym) in target_scip_syms:
+                        if str(r_rel) in ("calls", "covers_test", "dispatches_indirect"):
+                            scip_call_keys.add((str(r_src_rel), r_leaf))
+                            ek = (str(r_src_rel), r_leaf, str(r_dst_sym), int(r_line or -1))
+                            if ek not in seen_scip_edge_keys:
+                                seen_scip_edge_keys.add(ek)
+                                scip_all_edges.append({
+                                    "src_file": str(r_src_rel),
+                                    "src_sym": str(r_src_sym),
+                                    "src_leaf": r_leaf,
+                                    "dst_sym": str(r_dst_sym),
+                                    "rel": str(r_rel),
+                                    "line": int(r_line or -1),
+                                })
+                    elif (target_scip_syms and str(r_dst_sym) not in target_scip_syms) or (
+                        r_dst_rel and r_dst_rel not in norm_qfiles
+                    ):
                         decoy_callers.add((str(r_src_rel), r_leaf))
         except Exception:
             pass

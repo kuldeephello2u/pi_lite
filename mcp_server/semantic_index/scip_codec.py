@@ -304,9 +304,15 @@ def parse_scip_symbol_descriptor(symbol: str) -> ParsedScipSymbol:
             name_tok = cleaned[idx + 1:-1].strip("`")
             return ParsedScipSymbol(symbol, False, scheme, pkg, desc, name_tok, suffix)
 
-    if cleaned.endswith("()."):
-        suffix = "()."
-        body = cleaned[:-3]
+    if cleaned.endswith(")."):
+        lparen = cleaned.rfind("(")
+        last_sep = max(cleaned.rfind("/"), cleaned.rfind("#"), cleaned.rfind(".", 0, len(cleaned) - 1))
+        if lparen > last_sep and lparen != -1:
+            suffix = "()."
+            body = cleaned[:lparen]
+        else:
+            suffix = "."
+            body = cleaned[:-1]
     elif cleaned.endswith("#"):
         suffix = "#"
         body = cleaned[:-1]

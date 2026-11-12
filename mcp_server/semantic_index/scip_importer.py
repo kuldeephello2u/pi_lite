@@ -16,11 +16,15 @@ from datetime import datetime, timezone
 from enum import Enum
 import hashlib
 import json
+import os
 from pathlib import Path
 import posixpath
 import re
 import resource
+import shutil
 import sqlite3
+import subprocess
+import tempfile
 import time
 from typing import Any, Iterator, Mapping, Optional, Sequence
 from urllib.parse import unquote, urlparse
@@ -250,6 +254,8 @@ class ScipImportMetrics:
     total_import_ms: float
     peak_rss_mb: float
     db_footprint_bytes: int
+    enclosing_fallback_ms: float = 0.0
+    enclosing_mapped_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -391,6 +397,79 @@ def _edge_id(*parts: Any) -> str:
         h.update(str(p).encode("utf-8", errors="replace"))
         h.update(b"\x1f")
     return h.hexdigest()[:24]
+
+
+_DECL_PREFIX_RE = re.compile(
+    r"(?:^|[;{}])\s*(?:template\s*<[^>]*>\s*)?"
+    r"(?:(?:virtual|static|inline|extern|explicit|constexpr|consteval|friend|async|pub)\s+)*"
+    r"(?:[\w:<>~]+\s+[*&\s]*)$"
+)
+_DECL_END_RE = re.compile(r"(?:\boverride|\bfinal|=\s*(?:0|default|delete))\s*;\s*$")
+_NON_CALL_OP_RE = re.compile(r"(?:&|->\*|\.\*|\b(?:decltype|sizeof|alignof|noexcept))\s*$")
+
+
+def _find_cbm_binary() -> Optional[str]:
+    repo_bin = Path(__file__).resolve().parents[2] / ".pi_lite" / "bin" / "codebase-memory-mcp"
+    if repo_bin.is_file():
+        return str(repo_bin)
+    return shutil.which("codebase-memory-mcp")
+
+
+def _resolve_enclosing_bodies_via_cbm(workspace_root: Path) -> dict[str, list[tuple[int, int]]]:
+    """Use CBM's tree-sitter indexer in an isolated temp cache to obtain lexical function body ranges."""
+    cbm_bin = _find_cbm_binary()
+    if not cbm_bin:
+        return {}
+    bodies: dict[str, list[tuple[int, int]]] = {}
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            env = dict(os.environ)
+            env["HOME"] = str(td_path)
+            env["XDG_DATA_HOME"] = str(td_path / "xdg_data")
+            env["XDG_CACHE_HOME"] = str(td_path / "xdg_cache")
+            proc = subprocess.run(
+                [cbm_bin, "cli", "index_repository", json.dumps({"repo_path": str(workspace_root)})],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if proc.returncode != 0:
+                return {}
+            dbs = list(td_path.rglob("*.db"))
+            if not dbs:
+                return {}
+            conn = sqlite3.connect(f"file:{dbs[0]}?mode=ro", uri=True)
+            try:
+                rows = conn.execute(
+                    "SELECT file_path, start_line, end_line FROM nodes "
+                    "WHERE label IN ('Function', 'Method') AND start_line > 0 AND end_line >= start_line"
+                ).fetchall()
+                for fpath, sl, el in rows:
+                    rel = str(fpath).replace("\\", "/").lstrip("./")
+                    bodies.setdefault(rel, []).append((int(sl) - 1, int(el) - 1))
+            finally:
+                conn.close()
+    except Exception:
+        return {}
+    return bodies
+
+
+def _looks_like_declaration_or_non_call(prefix: str, full_line: str, enc_sym: str) -> Optional[str]:
+    """Return non-call raw_kind if occurrence context is a directive, address-of, or declaration."""
+    stripped_line = full_line.lstrip()
+    if stripped_line.startswith("#"):
+        return "scip_macro_or_directive_reference"
+    if _NON_CALL_OP_RE.search(prefix):
+        return "scip_passive_callable_reference"
+    if _DECL_END_RE.search(full_line):
+        return "scip_declaration_reference"
+    if _DECL_PREFIX_RE.search(prefix) and not re.search(r"\breturn\s+$", prefix):
+        return "scip_declaration_reference"
+    if enc_sym.startswith("file:") and "=" not in prefix and "return" not in prefix:
+        return "scip_declaration_reference"
+    return None
 
 
 def _pick_enclosing_symbol(
@@ -1293,6 +1372,19 @@ class ScipBundleImporter:
                 )
 
         # 3b. Extract normalized occurrences & classify non-definition semantic edges
+        enclosing_fallback_ms = 0.0
+        enclosing_mapped_count = 0
+        cbm_bodies: dict[str, list[tuple[int, int]]] = {}
+        needs_enclosing_fallback = is_authoritative and any(
+            not any((o.symbol_roles & ScipSymbolRole.DEFINITION) and o.enclosing_range is not None for o in d.occurrences)
+            and any(not (o.symbol_roles & ScipSymbolRole.DEFINITION) for o in d.occurrences)
+            for _, d, _, _, _ in workspace_docs
+        )
+        if needs_enclosing_fallback:
+            t_fb0 = time.perf_counter()
+            cbm_bodies = _resolve_enclosing_bodies_via_cbm(ws_root)
+            enclosing_fallback_ms = round((time.perf_counter() - t_fb0) * 1000.0, 3)
+
         for norm_path, doc, _, _, _ in workspace_docs:
             lines = doc_lines_map[norm_path]
             is_test_doc = bool(_TEST_FILE_RE.search(norm_path))
@@ -1306,6 +1398,29 @@ class ScipBundleImporter:
                     is_pkg = 1 if (parsed.suffix == "/" or kind_v in PACKAGE_MODULE_KINDS) else 0
                     area = max(1, (occ.enclosing_range.end_line - occ.enclosing_range.start_line + 1))
                     scoped_defs.append((occ.enclosing_range, occ.symbol, is_pkg, area))
+
+            if not scoped_defs and norm_path in cbm_bodies:
+                callable_defs: list[tuple[int, str]] = []
+                for occ in doc.occurrences:
+                    if not (occ.symbol_roles & ScipSymbolRole.DEFINITION) or occ.range is None or not occ.symbol or occ.symbol.startswith("local "):
+                        continue
+                    parsed = parse_scip_symbol_descriptor(occ.symbol)
+                    s_entry = sym_meta.get(occ.symbol)
+                    kind_v = s_entry[3] if s_entry else 0
+                    if parsed.suffix == "()." or kind_v in CALLABLE_SYMBOL_KINDS or kind_v in (6, 9, 12):
+                        callable_defs.append((occ.range.start_line, occ.symbol))
+                for body_start, body_end in cbm_bodies[norm_path]:
+                    hdr_end = min(body_end, body_start + 4)
+                    matches = [sym for d_line, sym in callable_defs if body_start <= d_line <= hdr_end]
+                    if len(matches) == 1:
+                        area = max(1, body_end - body_start + 1)
+                        scoped_defs.append((
+                            ScipRange(start_line=body_start, start_char=0, end_line=body_end, end_char=10**6),
+                            matches[0],
+                            0,
+                            area,
+                        ))
+                        enclosing_mapped_count += 1
 
             sorted_occs = sorted(
                 doc.occurrences,
@@ -1393,7 +1508,12 @@ class ScipBundleImporter:
                         raw_kind = "scip_type_reference"
                         conf = 0.98
                 elif is_callable_sym:
-                    if has_call_parens and not is_bound_or_chained_prop:
+                    non_call_kind = (
+                        "scip_declaration_reference"
+                        if (occ.symbol_roles & 16)
+                        else _looks_like_declaration_or_non_call(prefix, full_line, enc_sym)
+                    )
+                    if has_call_parens and not is_bound_or_chained_prop and non_call_kind is None:
                         is_test_call = bool(
                             is_test_doc
                             or (occ.symbol_roles & ScipSymbolRole.TEST)
@@ -1408,7 +1528,7 @@ class ScipBundleImporter:
                         conf = 0.98
                     else:
                         rel_kind = ScipEdgeRelationship.REFERENCES_SYMBOL.value
-                        raw_kind = "scip_passive_callable_reference"
+                        raw_kind = non_call_kind or "scip_passive_callable_reference"
                         conf = 0.97
                 else:
                     # Variables, fields, constants, properties (never auto-promoted to calls)
@@ -1622,4 +1742,6 @@ class ScipBundleImporter:
             total_import_ms=round((time.perf_counter() - t_start) * 1000.0, 3),
             peak_rss_mb=_peak_rss_mb(),
             db_footprint_bytes=self.store.db_footprint_bytes(),
+            enclosing_fallback_ms=enclosing_fallback_ms,
+            enclosing_mapped_count=enclosing_mapped_count,
         )

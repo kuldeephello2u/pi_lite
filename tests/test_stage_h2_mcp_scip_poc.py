@@ -265,9 +265,13 @@ def test_stage_h2_2_scip_clang_adapter_and_symbol_leaf(tmp_path: Path, monkeypat
             include_topology=False,
         )
     )
-    rec = json.loads(raw)["data"]["metrics"]["scip_reconciliation"]
+    data = json.loads(raw)["data"]
+    rec = data["metrics"]["scip_reconciliation"]
     assert rec["status"] == "OK"
     assert rec["provider"] == "scip-clang"
+    assert rec["conflicts_demoted"] == 1
+    assert all("dispatch_decoy_filter" not in c for c in data["impacted_code"]["direct_callers"])
+    assert any("dispatch_concrete_filter" in c for c in data["impacted_code"]["direct_callers"])
 
     cpp_src = ws / "src" / "polymorphism_and_callbacks.cpp"
     cpp_src.write_text(cpp_src.read_text(encoding="utf-8") + "\n// stale\n", encoding="utf-8")
