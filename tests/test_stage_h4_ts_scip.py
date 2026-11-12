@@ -423,6 +423,10 @@ class TestApplyScipEvidenceTsDispatch:
         import shutil as _shutil
         dest = tmp_path / "no_db_fixture"
         _shutil.copytree(FIXTURE_DIR, dest)
+        # Ensure destination workspace has no pre-existing SCIP DB
+        db_cand = dest / ".pi_lite"
+        if db_cand.exists():
+            _shutil.rmtree(db_cand)
 
         query = UnifiedImpactQuery(
             workspace_root=str(dest),

@@ -409,9 +409,33 @@ _NON_CALL_OP_RE = re.compile(r"(?:&|->\*|\.\*|\b(?:decltype|sizeof|alignof|noexc
 
 
 def _find_cbm_binary() -> Optional[str]:
-    repo_bin = Path(__file__).resolve().parents[2] / ".pi_lite" / "bin" / "codebase-memory-mcp"
-    if repo_bin.is_file():
-        return str(repo_bin)
+    # 1. Respect explicit env-var override (for CI and hermetic sandbox environments)
+    env_override = os.environ.get("PI_LITE_CBM_BIN", "").strip()
+    if env_override and Path(env_override).is_file() and os.access(env_override, os.X_OK):
+        return env_override
+
+    # 2. Worktree/repo local relative path
+    repo_cand = Path(__file__).resolve().parents[2] / ".pi_lite" / "bin" / "codebase-memory-mcp"
+    if repo_cand.is_file() and os.access(repo_cand, os.X_OK):
+        return str(repo_cand)
+
+    # 3. Main repo root discovery when running inside an isolated git worktree
+    try:
+        common_git = subprocess.check_output(
+            ["git", "rev-parse", "--git-common-dir"],
+            cwd=str(Path(__file__).resolve().parent),
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        if common_git:
+            main_repo = Path(common_git).resolve().parent
+            main_cand = main_repo / ".pi_lite" / "bin" / "codebase-memory-mcp"
+            if main_cand.is_file() and os.access(main_cand, os.X_OK):
+                return str(main_cand)
+    except Exception:
+        pass
+
+    # 4. PATH lookup as fallback
     return shutil.which("codebase-memory-mcp")
 
 

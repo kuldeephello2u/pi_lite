@@ -633,15 +633,30 @@ def compute_ts_build_config_fingerprint(
             except Exception:
                 pass
 
-    # Include package.json and package-lock.json (module resolution can affect indexing)
+    # Include package.json and lockfiles (package-lock.json, pnpm-lock.yaml, yarn.lock)
     pkg_sha256 = ""
-    pkg_lock_sha256 = ""
+    lockfile_sha256 = ""
+    lockfile_name = ""
     pkg_path = root / "package.json"
-    pkg_lock_path = root / "package-lock.json"
     if pkg_path.is_file():
         pkg_sha256 = hashlib.sha256(pkg_path.read_bytes()).hexdigest()
-    if pkg_lock_path.is_file():
-        pkg_lock_sha256 = hashlib.sha256(pkg_lock_path.read_bytes()).hexdigest()
+
+    for lock_cand in ("package-lock.json", "pnpm-lock.yaml", "yarn.lock"):
+        lp = root / lock_cand
+        if lp.is_file():
+            lockfile_sha256 = hashlib.sha256(lp.read_bytes()).hexdigest()
+            lockfile_name = lock_cand
+            break
+
+    # Conservative check: detect project references or custom paths that require monorepo resolution
+    has_unsupported_project_references = False
+    if tsconfig_present:
+        try:
+            raw_tc = json.loads(tc_path.read_bytes().decode("utf-8", errors="replace"))
+            if isinstance(raw_tc, dict) and bool(raw_tc.get("references")):
+                has_unsupported_project_references = True
+        except Exception:
+            pass
 
     eff_ts_version = os.environ.get("PI_LITE_TS_VERSION_OVERRIDE") or str(ts_version or "")
     payload = {
@@ -650,7 +665,9 @@ def compute_ts_build_config_fingerprint(
         "tsconfig_sha256": tsconfig_sha256,
         "extends_chain_sha256s": extends_chain,
         "pkg_sha256": pkg_sha256,
-        "pkg_lock_sha256": pkg_lock_sha256,
+        "lockfile_name": lockfile_name,
+        "lockfile_sha256": lockfile_sha256,
+        "has_project_references": has_unsupported_project_references,
         "ts_version": eff_ts_version,
     }
     cfg_sha256 = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
@@ -661,7 +678,9 @@ def compute_ts_build_config_fingerprint(
         "tsconfig_sha256": tsconfig_sha256,
         "extends_chain_sha256s": extends_chain,
         "pkg_sha256": pkg_sha256,
-        "pkg_lock_sha256": pkg_lock_sha256,
+        "lockfile_name": lockfile_name,
+        "lockfile_sha256": lockfile_sha256,
+        "has_project_references": has_unsupported_project_references,
         "ts_version": eff_ts_version,
         "config_type": "typescript",
     }
