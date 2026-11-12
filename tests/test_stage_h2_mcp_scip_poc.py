@@ -208,3 +208,80 @@ def test_real_mcp_stdio_protocol_interop(tmp_path: Path) -> None:
     assert any("dispatch_virtual_filter" in e["source"] for e in data["graph_edges"])
     assert any("dispatch_concrete_filter" in e["source"] for e in data["graph_edges"])
 
+
+def test_stage_h2_2_scip_clang_adapter_and_symbol_leaf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from mcp_server.impact.providers.scip_evidence import (
+        _find_scip_clang,
+        _symbol_leaf,
+        build_scip_clang_db,
+    )
+
+    assert _symbol_leaf("cxx . . $ telemetry/FileSink#write_record(9c546c94e5fcce4e).") == "write_record"
+    assert _symbol_leaf("cxx . . $ telemetry/emit_event().") == "emit_event"
+    assert _symbol_leaf("file:src/codec.cpp") == ""
+
+    ws = tmp_path / "ws_scip_clang"
+    shutil.copytree(SEALED_CORPUS, ws)
+    missing = build_scip_clang_db(ws)
+    assert missing["status"] == "MISSING_COMPILE_DB"
+
+    if not _find_scip_clang():
+        pytest.skip("scip-clang binary not installed")
+
+    compdb = [
+        {
+            "directory": str(ws),
+            "file": str(cpp),
+            "arguments": [
+                "clang++",
+                "-std=c++17",
+                "-I",
+                str(ws / "include"),
+                "-D",
+                "ENABLE_EXPERIMENTAL_AUDIT",
+                "-c",
+                str(cpp),
+            ],
+        }
+        for cpp in sorted(ws.rglob("*.cpp"))
+    ]
+    cc_path = ws / "compile_commands.json"
+    cc_path.write_text(json.dumps(compdb, indent=2), encoding="utf-8")
+    scip_db = ws / ".pi_lite" / "scip_bridge.db"
+    res = build_scip_clang_db(ws, compdb_path=cc_path, db_path=scip_db)
+    assert res["status"] == "OK", res
+    assert res["provider"] == "scip-clang"
+    assert res["provenance_completeness"] == "PARTIAL_NO_DOC_TEXT"
+
+    monkeypatch.setenv("PI_LITE_SCIP_ENABLED", "1")
+    monkeypatch.setenv("PI_LITE_SCIP_DB_PATH", str(scip_db))
+    raw = asyncio.run(
+        mcp_server_mod.analyze_unified_impact(
+            files=["include/dsp_pipeline.hpp"],
+            symbols=["process_frame"],
+            workspace=str(ws),
+            include_docs=False,
+            include_db=False,
+            include_topology=False,
+        )
+    )
+    rec = json.loads(raw)["data"]["metrics"]["scip_reconciliation"]
+    assert rec["status"] == "OK"
+    assert rec["provider"] == "scip-clang"
+
+    cpp_src = ws / "src" / "polymorphism_and_callbacks.cpp"
+    cpp_src.write_text(cpp_src.read_text(encoding="utf-8") + "\n// stale\n", encoding="utf-8")
+    stale_raw = asyncio.run(
+        mcp_server_mod.analyze_unified_impact(
+            files=["include/dsp_pipeline.hpp"],
+            symbols=["process_frame"],
+            workspace=str(ws),
+            include_docs=False,
+            include_db=False,
+            include_topology=False,
+        )
+    )
+    stale_rec = json.loads(stale_raw)["data"]["metrics"]["scip_reconciliation"]
+    assert stale_rec["status"] == "REJECTED_STALE"
+    assert stale_rec["fallback"] == "NATIVE_ONLY_SCIP_STALE"
+

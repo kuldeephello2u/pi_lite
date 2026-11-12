@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -25,7 +27,9 @@ from ..models import (
 )
 
 CLANG18_BRIDGE_PROVIDER = "pi-lite-clang18-ast-bridge"
+SCIP_CLANG_PROVIDER = "scip-clang"
 DEFAULT_SCIP_DB_REL = ".pi_lite/scip_bridge.db"
+_SCIP_DISAMBIG_RE = re.compile(r"\([0-9a-fA-F]+\)\.?$")
 
 
 def is_scip_evidence_enabled() -> bool:
@@ -295,7 +299,13 @@ def build_clang18_scip_db(
                 f_path = Path(ent.get("file", ""))
                 if not f_path.is_absolute():
                     f_path = (root / f_path).resolve()
-                args = [a for a in (ent.get("arguments") or []) if not a.endswith(".cpp")]
+                raw_args = list(ent.get("arguments") or [])
+                if raw_args and not raw_args[0].startswith("-"):
+                    raw_args = raw_args[1:]
+                args = [
+                    a for a in raw_args
+                    if a != "-c" and not a.endswith((".cpp", ".cc", ".cxx", ".c"))
+                ]
                 tu_commands.append((f_path, args))
         except Exception as err:
             return {"status": "INVALID_COMPILE_DB", "reason": str(err)}
@@ -397,12 +407,111 @@ def build_clang18_scip_db(
     }
 
 
+def _find_scip_clang() -> str | None:
+    found = shutil.which("scip-clang")
+    if found:
+        return found
+    candidate = Path.home() / ".local" / "bin" / "scip-clang"
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return str(candidate)
+    return None
+
+
+def build_scip_clang_db(
+    workspace_root: Path | str,
+    *,
+    compdb_path: Path | str | None = None,
+    db_path: Path | str | None = None,
+    jobs: int = 4,
+) -> dict[str, Any]:
+    """Run genuine ``scip-clang`` against a ``compile_commands.json`` and import into ``ScipBridgeStore``.
+
+    Reuses ``ScipBundleImporter`` and ``ScipBridgeStore`` without creating a second SCIP stack.
+    Returns status metadata; never raises on missing binary or indexer failure.
+    """
+    import resource
+    from ...semantic_index.fingerprint import capture_source_snapshot
+    from ...semantic_index.scip_importer import ScipBridgeStore, ScipBundleImporter
+
+    t0 = time.perf_counter()
+    root = Path(workspace_root).resolve()
+    scip_clang_bin = _find_scip_clang()
+    if not scip_clang_bin:
+        return {"status": "MISSING_TOOLCHAIN", "reason": "scip-clang not found on PATH or ~/.local/bin"}
+
+    cc_file = Path(compdb_path).resolve() if compdb_path else (root / "compile_commands.json")
+    if not cc_file.is_file():
+        return {"status": "MISSING_COMPILE_DB", "reason": f"compile_commands.json not found at {cc_file}"}
+
+    snap = capture_source_snapshot(root, allow_non_git_walk=True)
+    target_db = Path(db_path) if db_path else (root / DEFAULT_SCIP_DB_REL)
+
+    with tempfile.TemporaryDirectory() as td:
+        out_scip = Path(td) / "index.scip"
+        cmd = [
+            scip_clang_bin,
+            f"--compdb-path={cc_file}",
+            f"--index-output-path={out_scip}",
+            f"--jobs={max(1, int(jobs))}",
+            "--no-progress-report",
+        ]
+        t_c0 = time.perf_counter()
+        proc = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, timeout=180)
+        scip_clang_ms = (time.perf_counter() - t_c0) * 1000.0
+        peak_rss_mb = round(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024.0, 2)
+        if proc.returncode != 0 or not out_scip.is_file():
+            return {
+                "status": "SCIP_CLANG_FAILED",
+                "reason": (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:400],
+                "scip_clang_ms": round(scip_clang_ms, 2),
+            }
+        scip_bytes = out_scip.read_bytes()
+
+    t_imp0 = time.perf_counter()
+    store = ScipBridgeStore(target_db)
+    importer = ScipBundleImporter(store)
+    imp = importer.import_scip_bytes(
+        root,
+        scip_bytes,
+        expected_snapshot=snap,
+        require_complete_provenance=False,
+        require_project_root=True,
+        require_authoritative_source=True,
+    )
+    scip_import_ms = (time.perf_counter() - t_imp0) * 1000.0
+    return {
+        "status": "OK",
+        "provider": getattr(imp, "provider_name", SCIP_CLANG_PROVIDER),
+        "provider_version": getattr(imp, "provider_version", ""),
+        "provenance_completeness": getattr(imp, "provenance_completeness", ""),
+        "db_path": str(target_db),
+        "scip_bytes": len(scip_bytes),
+        "indexed_docs_count": getattr(imp, "indexed_docs_count", 0),
+        "symbols_count": getattr(imp, "symbols_count", 0),
+        "occurrences_imported": getattr(imp, "occurrences_count", 0),
+        "edges_imported": getattr(imp, "edges_count", 0),
+        "scip_clang_ms": round(scip_clang_ms, 2),
+        "scip_import_ms": round(scip_import_ms, 2),
+        "peak_rss_mb": peak_rss_mb,
+        "build_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
+
+
 def _symbol_leaf(sym: str) -> str:
+    if sym.startswith("file:"):
+        return ""
     clean = sym.replace("().", "").replace("`", "").strip()
+    clean = _SCIP_DISAMBIG_RE.sub("", clean).rstrip(".")
     if "::" in clean:
         return clean.split("::")[-1]
     if " " in clean:
         clean = clean.split()[-1]
+    if "#" in clean:
+        clean = clean.rstrip("#")
+        if "#" in clean:
+            clean = clean.split("#")[-1]
+    if "/" in clean:
+        clean = clean.split("/")[-1]
     return clean.split(".")[-1]
 
 
@@ -433,13 +542,29 @@ def apply_scip_evidence(report: UnifiedImpactReport, query: UnifiedImpactQuery) 
         return
 
     try:
+        active_provider = ""
+        try:
+            import sqlite3
+            with sqlite3.connect(db_path) as conn:
+                row = conn.execute(
+                    """
+                    SELECT g.provider_name
+                    FROM scip_generations g
+                    JOIN active_scip_generation a ON a.generation_id = g.generation_id
+                    LIMIT 1
+                    """
+                ).fetchone()
+                if row and row[0]:
+                    active_provider = str(row[0])
+        except Exception:
+            active_provider = ""
         store = ScipBridgeStore(db_path)
         scip_res = store.query_target(
             root,
             query.files,
             query.symbols,
             verify_freshness=True,
-            require_complete_provenance=True,
+            require_complete_provenance=(active_provider != SCIP_CLANG_PROVIDER),
         )
     except IndexCorruptionError as err:
         report.warnings.append(
@@ -528,25 +653,36 @@ def apply_scip_evidence(report: UnifiedImpactReport, query: UnifiedImpactQuery) 
 
     # Check active generation for any decoy-namespace calls by (src_rel, src_leaf)
     decoy_callers: set[tuple[str, str]] = set()
-    try:
-        import sqlite3
-        with sqlite3.connect(db_path) as conn:
-            rows = conn.execute(
-                """
-                SELECT e.src_rel_path, e.src_symbol, e.dst_rel_path, e.dst_symbol
-                FROM scip_edges e
-                JOIN active_scip_generation a ON a.generation_id = e.generation_id
-                WHERE e.relationship IN ('calls', 'covers_test', 'dispatches_indirect', 'references_symbol')
-                """
-            ).fetchall()
-            norm_qfiles = {_normalize_rel(f, root) for f in query.files}
-            for r_src_rel, r_src_sym, r_dst_rel, r_dst_sym in rows:
-                r_leaf = _symbol_leaf(str(r_src_sym).replace("/", "::"))
-                r_dst_leaf = _symbol_leaf(str(r_dst_sym).replace("/", "::"))
-                if r_dst_leaf in query.symbols and r_dst_rel and r_dst_rel not in norm_qfiles:
-                    decoy_callers.add((str(r_src_rel), r_leaf))
-    except Exception:
-        pass
+    target_dst_names = sorted({ _symbol_leaf(str(s)) for s in query.symbols if s })
+    if target_dst_names:
+        try:
+            import sqlite3
+            placeholders = ",".join("?" for _ in target_dst_names)
+            like_clauses = " OR ".join("e.dst_name LIKE ? ESCAPE '\\'" for _ in target_dst_names)
+            like_params = [
+                f"{name.replace(chr(92), chr(92)*2).replace('%', chr(92)+'%').replace('_', chr(92)+'_')}(%"
+                for name in target_dst_names
+            ]
+            with sqlite3.connect(db_path) as conn:
+                rows = conn.execute(
+                    f"""
+                    SELECT e.src_rel_path, e.src_symbol, e.dst_rel_path, e.dst_symbol
+                    FROM scip_edges e
+                    JOIN active_scip_generation a ON a.generation_id = e.generation_id
+                    WHERE (e.dst_name IN ({placeholders}) OR {like_clauses})
+                      AND e.dst_rel_path != ''
+                      AND e.relationship IN ('calls', 'covers_test', 'dispatches_indirect', 'references_symbol')
+                    """,
+                    (*target_dst_names, *like_params),
+                ).fetchall()
+                norm_qfiles = {_normalize_rel(f, root) for f in query.files}
+                for r_src_rel, r_src_sym, r_dst_rel, r_dst_sym in rows:
+                    r_leaf = _symbol_leaf(str(r_src_sym).replace("/", "::"))
+                    r_dst_leaf = _symbol_leaf(str(r_dst_sym).replace("/", "::"))
+                    if r_dst_leaf in query.symbols and r_dst_rel and r_dst_rel not in norm_qfiles:
+                        decoy_callers.add((str(r_src_rel), r_leaf))
+        except Exception:
+            pass
 
     for edge in report.graph_edges:
         rel = edge.get("relationship", "")
