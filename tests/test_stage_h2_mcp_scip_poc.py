@@ -1,0 +1,210 @@
+"""Stage H2 PoC: End-to-end MCP analyze_unified_impact + Clang18->SCIP->Reconciler tests."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import resource
+import shutil
+import time
+from pathlib import Path
+
+import pytest
+
+from mcp_server import server as mcp_server_mod
+from mcp_server.impact.providers.scip_evidence import (
+    build_clang18_scip_db,
+    is_scip_evidence_enabled,
+)
+
+SEALED_CORPUS = (
+    Path(__file__).resolve().parents[1]
+    / "tests"
+    / "fixtures"
+    / "fix_cpp_xray"
+    / "sealed_audit_cpp17_corpus"
+)
+
+
+def test_default_off_flag_preserves_native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PI_LITE_SCIP_ENABLED", raising=False)
+    assert is_scip_evidence_enabled() is False
+
+    ws = tmp_path / "ws_native"
+    shutil.copytree(SEALED_CORPUS, ws)
+    raw = asyncio.run(
+        mcp_server_mod.analyze_unified_impact(
+            files=["include/dsp_pipeline.hpp"],
+            symbols=["process_frame"],
+            workspace=str(ws),
+            include_docs=False,
+            include_db=False,
+            include_topology=False,
+        )
+    )
+    payload = json.loads(raw)
+    data = payload.get("data") or payload
+    assert "scip_reconciliation" not in (data.get("metrics") or {})
+
+
+def test_mcp_analyze_unified_impact_hybrid_demotes_namespace_collision_and_falls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = tmp_path / "ws_hybrid"
+    shutil.copytree(SEALED_CORPUS, ws)
+    scip_db = ws / ".pi_lite" / "scip_bridge.db"
+
+    # 1. Missing DB fallback when enabled
+    monkeypatch.setenv("PI_LITE_SCIP_ENABLED", "1")
+    monkeypatch.setenv("PI_LITE_SCIP_DB_PATH", str(scip_db))
+    missing_raw = asyncio.run(
+        mcp_server_mod.analyze_unified_impact(
+            files=["include/dsp_pipeline.hpp"],
+            symbols=["process_frame"],
+            workspace=str(ws),
+            include_docs=False,
+            include_db=False,
+            include_topology=False,
+        )
+    )
+    missing_data = json.loads(missing_raw)["data"]
+    assert missing_data["metrics"]["scip_reconciliation"]["status"] == "UNAVAILABLE"
+    assert missing_data["metrics"]["scip_reconciliation"]["fallback_honesty"]["scip_verified"] is False
+    assert missing_data["metrics"]["scip_reconciliation"]["fallback_honesty"]["native_heuristics_unverified"] is True
+
+    # 2. Build Clang18->SCIP DB into disposable .pi_lite/scip_bridge.db
+    build_res = build_clang18_scip_db(
+        ws, db_path=scip_db, extra_defines=("ENABLE_EXPERIMENTAL_AUDIT",)
+    )
+    assert build_res["status"] == "OK", build_res
+
+    # 3. End-to-end MCP call on process_frame -> dispatch_decoy_filter MUST be demoted
+    t_cold0 = time.perf_counter()
+    hybrid_raw = asyncio.run(
+        mcp_server_mod.analyze_unified_impact(
+            files=["include/dsp_pipeline.hpp"],
+            symbols=["process_frame"],
+            workspace=str(ws),
+            include_docs=False,
+            include_db=False,
+            include_topology=False,
+        )
+    )
+    cold_ms = (time.perf_counter() - t_cold0) * 1000.0
+    hybrid_data = json.loads(hybrid_raw)["data"]
+    rec = hybrid_data["metrics"]["scip_reconciliation"]
+    assert rec["status"] == "OK"
+    assert rec["conflicts_demoted"] >= 1
+    assert all("dispatch_decoy_filter" not in c for c in hybrid_data["impacted_code"]["direct_callers"])
+    decoy_edges = [e for e in hybrid_data["graph_edges"] if "dispatch_decoy_filter" in e["source"]]
+    assert decoy_edges and decoy_edges[0]["tier"] == "unresolved"
+    assert decoy_edges[0]["classification"] == "conflicting_namespace_or_symbol"
+
+    # 4. Warm query timing & apply_gain recall check
+    t_warm0 = time.perf_counter()
+    gain_raw = asyncio.run(
+        mcp_server_mod.analyze_unified_impact(
+            files=["include/dsp_pipeline.hpp"],
+            symbols=["apply_gain"],
+            workspace=str(ws),
+            include_docs=False,
+            include_db=False,
+            include_topology=False,
+        )
+    )
+    warm_ms = (time.perf_counter() - t_warm0) * 1000.0
+    gain_data = json.loads(gain_raw)["data"]
+    assert any("test_biquad_smoke" in t for t in gain_data["impacted_code"]["tests_affected"])
+    assert any("run_aliased_pipeline" in c for c in gain_data["impacted_code"]["direct_callers"])
+    assert cold_ms > 0 and warm_ms > 0
+
+    # 5. Stale source edit -> fail-closed NATIVE_ONLY_SCIP_STALE fallback
+    cpp_src = ws / "src" / "polymorphism_and_callbacks.cpp"
+    cpp_src.write_text(cpp_src.read_text(encoding="utf-8") + "\n// stale edit\n", encoding="utf-8")
+    stale_raw = asyncio.run(
+        mcp_server_mod.analyze_unified_impact(
+            files=["include/dsp_pipeline.hpp"],
+            symbols=["process_frame"],
+            workspace=str(ws),
+            include_docs=False,
+            include_db=False,
+            include_topology=False,
+        )
+    )
+    stale_data = json.loads(stale_raw)["data"]
+    assert stale_data["metrics"]["scip_reconciliation"]["fallback"] == "NATIVE_ONLY_SCIP_STALE"
+    assert stale_data["metrics"]["scip_reconciliation"]["fallback_honesty"]["scip_verified"] is False
+
+    # 6. Corrupt DB -> fail-closed CORRUPT_FALLBACK
+    scip_db.write_bytes(b"NOT_A_SQLITE_DB" * 32)
+    corrupt_raw = asyncio.run(
+        mcp_server_mod.analyze_unified_impact(
+            files=["include/dsp_pipeline.hpp"],
+            symbols=["process_frame"],
+            workspace=str(ws),
+            include_docs=False,
+            include_db=False,
+            include_topology=False,
+        )
+    )
+    corrupt_data = json.loads(corrupt_raw)["data"]
+    assert corrupt_data["metrics"]["scip_reconciliation"]["status"] == "CORRUPT_FALLBACK"
+    assert corrupt_data["metrics"]["scip_reconciliation"]["fallback_honesty"]["scip_verified"] is False
+    assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss > 0
+
+
+def test_real_mcp_stdio_protocol_interop(tmp_path: Path) -> None:
+    """Spawn an isolated Pi Lite MCP stdio server and call analyze_unified_impact over JSON-RPC."""
+    import sys
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    ws = tmp_path / "ws_stdio"
+    shutil.copytree(SEALED_CORPUS, ws)
+    scip_db = ws / ".pi_lite" / "scip_bridge.db"
+    build_res = build_clang18_scip_db(
+        ws, db_path=scip_db, extra_defines=("ENABLE_EXPERIMENTAL_AUDIT",)
+    )
+    assert build_res["status"] == "OK"
+
+    repo_root = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["PI_LITE_ROOT"] = str(ws)
+    env["PI_LITE_SCIP_ENABLED"] = "1"
+    env["PI_LITE_SCIP_DB_PATH"] = str(scip_db)
+    env["PYTHONPATH"] = str(repo_root)
+
+    async def _run_client() -> dict:
+        server_params = StdioServerParameters(
+            command=sys.executable,
+            args=["-m", "mcp_server.server"],
+            env=env,
+            cwd=str(repo_root),
+        )
+        async with stdio_client(server_params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                result = await session.call_tool(
+                    "analyze_unified_impact",
+                    arguments={
+                        "files": ["include/dsp_pipeline.hpp"],
+                        "symbols": ["process_frame"],
+                        "workspace": str(ws),
+                        "include_docs": False,
+                        "include_db": False,
+                        "include_topology": False,
+                    },
+                )
+                text = result.content[0].text
+                return json.loads(text)
+
+    payload = asyncio.run(_run_client())
+    data = payload["data"]
+    rec = data["metrics"]["scip_reconciliation"]
+    assert rec["status"] == "OK"
+    assert rec["provider"] == "pi-lite-clang18-ast-bridge"
+    assert rec["conflicts_demoted"] == 1
+    assert all("dispatch_decoy_filter" not in c for c in data["impacted_code"]["direct_callers"])
+    assert any("dispatch_virtual_filter" in e["source"] for e in data["graph_edges"])
+    assert any("dispatch_concrete_filter" in e["source"] for e in data["graph_edges"])
+

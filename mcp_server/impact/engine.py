@@ -21,6 +21,7 @@ from .providers.code import CodeImpactProvider
 from .providers.topology import TopologyImpactProvider
 from .providers.database import DatabaseImpactProvider
 from .providers.documentation import DocumentationImpactProvider
+from .providers.scip_evidence import apply_scip_evidence, is_scip_evidence_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -487,7 +488,7 @@ class UnifiedImpactEngine:
             "truncated": truncated,
         }
 
-        return UnifiedImpactReport(
+        report = UnifiedImpactReport(
             target_files=sorted(query.files),
             target_symbols=sorted(query.symbols),
             impacted_services=impacted_services,
@@ -510,6 +511,9 @@ class UnifiedImpactEngine:
             providers_failed=sorted(providers_failed),
             metrics=metrics,
         )
+        if is_scip_evidence_enabled():
+            apply_scip_evidence(report, query)
+        return report
 
     def _reconcile_entities(self, e1: ImpactedEntity, e2: ImpactedEntity) -> ImpactedEntity:
         """Deterministically reconciles two entity contributions with the same identifier."""
