@@ -1,0 +1,390 @@
+{
+  "corpus_name": "fix_cpp_xray_heldout_cpp17_corpus",
+  "compiler_standard": "c++17",
+  "compiler_extra_define": "ENABLE_STORAGE_FALLBACK",
+  "macro_probe": {
+    "file": "src/templates_and_macros.cpp",
+    "expected_tokens": [
+      "storage::record_metric(code)"
+    ]
+  },
+  "notes": "Frozen independent unseen held-out C++17 corpus created prior to runtime C++ semantic edits; verified with clang++ -std=c++17 -Wall -Wextra -Werror and Clang JSON AST oracle.",
+  "cases": [
+    {
+      "case_id": "ho_ns_alias_and_binary_boundary",
+      "category": "namespace_qualified_calls_and_aliases",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/storage_engine.hpp",
+      "target_symbol": "transmit_chunk",
+      "expected_positive": [
+        {
+          "id": "transmit_ns_alias",
+          "caller_substr": "src/aliases_and_using.cpp::send_via_ns_alias",
+          "kind": "direct_caller",
+          "expected_line": 7,
+          "min_confidence": 0.85,
+          "note": "io_v2::transmit_chunk(payload)"
+        },
+        {
+          "id": "transmit_binary_op_boundary",
+          "caller_substr": "src/lifecycle_and_negatives.cpp::raii_and_strings",
+          "kind": "direct_caller",
+          "expected_line": 15,
+          "min_confidence": 0.85,
+          "note": "prefix_val + storage::io::transmit_chunk(10)"
+        },
+        {
+          "id": "transmit_test_caller",
+          "caller_substr": "tests/test_storage_suite.cpp::test_storage_flow",
+          "kind": "test_caller",
+          "expected_line": 7,
+          "min_confidence": 0.85,
+          "note": "storage::io::transmit_chunk(32)"
+        }
+      ],
+      "expected_negative": [
+        {"forbidden_substr": "src/dynamic_loader.cpp", "note": "No blanket dynamic-filename heuristic FP"},
+        {"forbidden_substr": "public_facade.hpp::PublicDiskEngine", "note": "No bogus package_export_exposure substring FP"},
+        {"forbidden_substr": "prefix_val+", "note": "No binary expression receiver leak"}
+      ]
+    },
+    {
+      "case_id": "ho_static_method_vs_fake_engine",
+      "category": "member_functions_and_static_methods",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/storage_engine.hpp",
+      "target_symbol": "default_stride",
+      "expected_positive": [
+        {
+          "id": "real_disk_default_stride",
+          "caller_substr": "src/overloads_and_static.cpp::inspect_real_stride",
+          "kind": "direct_caller",
+          "expected_line": 5,
+          "min_confidence": 0.85,
+          "note": "storage::DiskEngine::default_stride()"
+        }
+      ],
+      "expected_negative": [
+        {"forbidden_substr": "inspect_fake_stride", "note": "decoy::FakeEngine::default_stride must never match DiskEngine::default_stride"},
+        {"forbidden_substr": "src/lifecycle_and_negatives.cpp", "note": "Commented call must be excluded"},
+        {"forbidden_substr": "src/dynamic_loader.cpp", "note": "decoy::FakeEngine in dynamic_loader.cpp must never match DiskEngine"}
+      ]
+    },
+    {
+      "case_id": "ho_record_metric_overloads_and_using",
+      "category": "function_overloads",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/storage_engine.hpp",
+      "target_symbol": "record_metric",
+      "expected_positive": [
+        {
+          "id": "rm_overload_int",
+          "caller_substr": "src/overloads_and_static.cpp::trigger_int_overload",
+          "kind": "direct_caller",
+          "expected_line": 13,
+          "min_confidence": 0.85
+        },
+        {
+          "id": "rm_overload_double",
+          "caller_substr": "src/overloads_and_static.cpp::trigger_double_overload",
+          "kind": "direct_caller",
+          "expected_line": 17,
+          "min_confidence": 0.85
+        },
+        {
+          "id": "rm_overload_arity",
+          "caller_substr": "src/overloads_and_static.cpp::trigger_arity_overload",
+          "kind": "direct_caller",
+          "expected_line": 21,
+          "min_confidence": 0.85
+        },
+        {
+          "id": "rm_local_using",
+          "caller_substr": "src/aliases_and_using.cpp::send_via_local_using",
+          "kind": "direct_caller",
+          "expected_line": 12,
+          "min_confidence": 0.85
+        },
+        {
+          "id": "rm_facade_using",
+          "caller_substr": "src/aliases_and_using.cpp::send_via_facade_using",
+          "kind": "direct_caller",
+          "expected_line": 16,
+          "min_confidence": 0.85
+        },
+        {
+          "id": "rm_using_namespace",
+          "caller_substr": "src/aliases_and_using.cpp::send_via_using_namespace",
+          "kind": "direct_caller",
+          "expected_line": 21,
+          "min_confidence": 0.85
+        },
+        {
+          "id": "rm_disk_write_block",
+          "caller_substr": "src/storage_engine.cpp::DiskEngine::write_block",
+          "kind": "direct_caller",
+          "expected_line": 9,
+          "min_confidence": 0.85
+        },
+        {
+          "id": "rm_session_guard_ctor",
+          "caller_substr": "src/storage_engine.cpp::SessionGuard::SessionGuard",
+          "kind": "direct_caller",
+          "expected_line": 21,
+          "min_confidence": 0.85
+        },
+        {
+          "id": "rm_test_caller",
+          "caller_substr": "tests/test_storage_suite.cpp::test_storage_flow",
+          "kind": "test_caller",
+          "expected_line": 6,
+          "min_confidence": 0.85
+        }
+      ],
+      "expected_conditional_or_unresolved": [
+        {
+          "id": "rm_macro_storage_record",
+          "category_override": "macros_and_conditional_compilation",
+          "caller_substr": "src/templates_and_macros.cpp::macro_emit_wrapper",
+          "kind": "direct_caller",
+          "expected_line": 11,
+          "min_confidence": 0.85,
+          "note": "STORAGE_RECORD(code) -> storage::record_metric(code)"
+        },
+        {
+          "id": "rm_ifdef_fallback",
+          "category_override": "macros_and_conditional_compilation",
+          "caller_substr": "src/storage_engine.cpp::fallback_probe",
+          "kind": "conditional_compilation_candidate",
+          "expected_line": 51,
+          "max_confidence": 0.70,
+          "note": "Guarded by #ifdef ENABLE_STORAGE_FALLBACK"
+        }
+      ],
+      "expected_negative": [
+        {"forbidden_substr": "trigger_decoy_overload", "note": "decoy::record_metric must never match storage::record_metric"},
+        {"forbidden_substr": "src/lifecycle_and_negatives.cpp", "note": "String literal record_metric must not match"},
+        {"forbidden_substr": "src/dynamic_loader.cpp", "note": "No blanket dynamic-filename heuristic FP"}
+      ]
+    },
+    {
+      "case_id": "ho_virtual_concrete_and_unresolved_write_block",
+      "category": "inheritance_and_virtual_calls",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/storage_engine.hpp",
+      "target_symbol": "write_block",
+      "expected_positive": [
+        {
+          "id": "wb_virtual_dispatch",
+          "caller_substr": "src/callbacks_and_polymorphism.cpp::dispatch_virtual_engine",
+          "kind": "indirect_dispatch",
+          "expected_line": 7,
+          "min_confidence": 0.75
+        },
+        {
+          "id": "wb_concrete_disk",
+          "caller_substr": "src/callbacks_and_polymorphism.cpp::dispatch_concrete_disk",
+          "kind": "direct_caller",
+          "expected_line": 11,
+          "min_confidence": 0.85
+        },
+        {
+          "id": "wb_facade_inline",
+          "caller_substr": "include/public_facade.hpp::facade_summary",
+          "kind": "direct_caller",
+          "expected_line": 12,
+          "min_confidence": 0.85
+        },
+        {
+          "id": "wb_test_caller",
+          "caller_substr": "tests/test_storage_suite.cpp::test_storage_flow",
+          "kind": "test_caller",
+          "expected_line": 5,
+          "min_confidence": 0.85
+        }
+      ],
+      "expected_conditional_or_unresolved": [
+        {
+          "id": "wb_unresolved_template_param",
+          "category_override": "unknown_or_unresolved_receivers",
+          "caller_substr": "src/templates_and_macros.cpp::probe_unresolved_device",
+          "kind": "unresolved",
+          "expected_line": 16,
+          "must_not_be_verified_direct": true,
+          "max_confidence": 0.65,
+          "note": "Dependent template parameter UnresolvedDevice* dev->write_block(7)"
+        }
+      ],
+      "expected_negative": [
+        {"forbidden_substr": "dispatch_decoy_engine", "note": "decoy::FakeEngine::write_block must never match storage::DiskEngine"},
+        {"forbidden_substr": "src/lifecycle_and_negatives.cpp", "note": "local_shadow::write_block and comment must not match"},
+        {"forbidden_substr": "src/dynamic_loader.cpp", "note": "decoy::FakeEngine in dynamic_loader must not match"}
+      ]
+    },
+    {
+      "case_id": "ho_template_function_bound_clamp",
+      "category": "template_declarations_and_instantiations",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/storage_engine.hpp",
+      "target_symbol": "bound_clamp",
+      "expected_positive": [
+        {
+          "id": "bound_clamp_explicit_tpl",
+          "caller_substr": "src/templates_and_macros.cpp::clamp_and_buffer",
+          "kind": "direct_caller",
+          "expected_line": 4,
+          "min_confidence": 0.85
+        }
+      ],
+      "expected_negative": [
+        {"forbidden_substr": "src/dynamic_loader.cpp", "note": "No blanket dynamic-filename heuristic FP"}
+      ]
+    },
+    {
+      "case_id": "ho_template_class_push_val",
+      "category": "template_declarations_and_instantiations",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/storage_engine.hpp",
+      "target_symbol": "push_val",
+      "expected_positive": [
+        {
+          "id": "block_buffer_push_val",
+          "caller_substr": "src/templates_and_macros.cpp::clamp_and_buffer",
+          "kind": "direct_caller",
+          "expected_line": 6,
+          "min_confidence": 0.85,
+          "note": "BlockBuffer<int> buf{bounded}; buf.push_val(...)"
+        }
+      ],
+      "expected_negative": [
+        {"forbidden_substr": "src/dynamic_loader.cpp", "note": "No blanket dynamic-filename heuristic FP"}
+      ]
+    },
+    {
+      "case_id": "ho_compute_hash_and_fn_pointer",
+      "category": "function_pointers_and_callbacks",
+      "evaluation_group": "conditional_macro_or_heuristic",
+      "target_file": "include/storage_engine.hpp",
+      "target_symbol": "compute_hash",
+      "expected_positive": [
+        {
+          "id": "compute_hash_direct_flush",
+          "caller_substr": "src/storage_engine.cpp::DiskEngine::flush_all",
+          "kind": "direct_caller",
+          "expected_line": 13,
+          "min_confidence": 0.85
+        }
+      ],
+      "expected_conditional_or_unresolved": [
+        {
+          "id": "compute_hash_fn_ptr",
+          "caller_substr": "src/callbacks_and_polymorphism.cpp::dispatch_fn_pointer",
+          "kind": "dynamic_dispatch_candidate",
+          "must_not_be_verified_direct": true,
+          "max_confidence": 0.75,
+          "note": "HashOp op = &storage::compute_hash; op(seed);"
+        }
+      ],
+      "expected_negative": [
+        {"forbidden_substr": "src/lifecycle_and_negatives.cpp", "note": "local_shadow::compute_hash must never match storage::compute_hash"},
+        {"forbidden_substr": "src/dynamic_loader.cpp", "note": "No blanket dynamic-filename heuristic FP"}
+      ]
+    },
+    {
+      "case_id": "ho_raii_session_guard",
+      "category": "constructors_and_destructors",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/storage_engine.hpp",
+      "target_symbol": "SessionGuard",
+      "expected_positive": [
+        {
+          "id": "session_guard_ctor_call",
+          "caller_substr": "src/lifecycle_and_negatives.cpp::raii_and_strings",
+          "kind": "direct_caller",
+          "expected_line": 9,
+          "min_confidence": 0.85
+        }
+      ],
+      "expected_negative": [
+        {"forbidden_substr": "src/dynamic_loader.cpp", "note": "No blanket dynamic-filename heuristic FP"}
+      ]
+    },
+    {
+      "case_id": "ho_facade_public_alias_disk_engine",
+      "category": "using_declarations_and_aliases",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/storage_engine.hpp",
+      "target_symbol": "DiskEngine",
+      "expected_positive": [
+        {
+          "id": "disk_engine_alias_exposure",
+          "caller_substr": "include/public_facade.hpp",
+          "kind": "package_export_exposure",
+          "min_confidence": 0.85
+        },
+        {
+          "id": "disk_engine_facade_ctor",
+          "caller_substr": "include/public_facade.hpp::facade_summary",
+          "kind": "direct_caller",
+          "expected_line": 11,
+          "min_confidence": 0.85
+        },
+        {
+          "id": "disk_engine_facade_write_block",
+          "caller_substr": "include/public_facade.hpp::facade_summary",
+          "kind": "direct_caller",
+          "expected_line": 12,
+          "min_confidence": 0.85
+        },
+        {
+          "id": "disk_engine_facade_flush",
+          "caller_substr": "include/public_facade.hpp::facade_summary",
+          "kind": "direct_caller",
+          "expected_line": 13,
+          "min_confidence": 0.85
+        },
+        {
+          "id": "disk_engine_concrete_wb",
+          "caller_substr": "src/callbacks_and_polymorphism.cpp::dispatch_concrete_disk",
+          "kind": "direct_caller",
+          "expected_line": 11,
+          "min_confidence": 0.85
+        },
+        {
+          "id": "disk_engine_virtual_wb",
+          "caller_substr": "src/callbacks_and_polymorphism.cpp::dispatch_virtual_engine",
+          "kind": "indirect_dispatch",
+          "expected_line": 7,
+          "min_confidence": 0.75
+        },
+        {
+          "id": "disk_engine_real_stride",
+          "caller_substr": "src/overloads_and_static.cpp::inspect_real_stride",
+          "kind": "direct_caller",
+          "expected_line": 5,
+          "min_confidence": 0.85
+        },
+        {
+          "id": "disk_engine_test_ctor",
+          "caller_substr": "tests/test_storage_suite.cpp::test_storage_flow",
+          "kind": "test_caller",
+          "expected_line": 4,
+          "min_confidence": 0.85
+        },
+        {
+          "id": "disk_engine_test_wb",
+          "caller_substr": "tests/test_storage_suite.cpp::test_storage_flow",
+          "kind": "test_caller",
+          "expected_line": 5,
+          "min_confidence": 0.85
+        }
+      ],
+      "expected_negative": [
+        {"forbidden_substr": "src/dynamic_loader.cpp", "note": "No blanket dynamic-filename heuristic FP"},
+        {"forbidden_substr": "inspect_fake_stride", "note": "FakeEngine::default_stride must not match DiskEngine"},
+        {"forbidden_substr": "src/lifecycle_and_negatives.cpp", "note": "local_shadow::write_block must not match DiskEngine"}
+      ]
+    }
+  ]
+}
+

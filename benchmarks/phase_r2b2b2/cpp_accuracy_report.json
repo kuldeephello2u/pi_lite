@@ -11,29 +11,88 @@
     "default_stderr": "",
     "experimental_stderr": ""
   },
+  "clang_ast_cross_check": {
+    "available": true,
+    "tu_count": 12,
+    "error_count": 0,
+    "errors": [],
+    "extracted_call_count": 45
+  },
   "legacy_vs_selective_all_cases_exact_parity": true,
+  "high_confidence_fp_count": 1,
+  "verified_relationships_summary": {
+    "tp": 27,
+    "fp": 1,
+    "fn": 3,
+    "precision": 0.9643,
+    "recall": 0.9
+  },
+  "confidence_class_summary": {
+    "verified_direct": {
+      "tp": 24,
+      "fp": 0,
+      "fn": 3,
+      "precision": 1.0,
+      "recall": 0.8889
+    },
+    "indirect_dispatch": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "conditional": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "heuristic_candidate": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "unresolved": {
+      "tp": 0,
+      "fp": 1,
+      "fn": 0,
+      "precision": 0.0,
+      "recall": 1.0
+    },
+    "package_export_exposure": {
+      "tp": 1,
+      "fp": 1,
+      "fn": 0,
+      "precision": 0.5,
+      "recall": 1.0
+    }
+  },
   "groups_separated": {
     "static_determinable": {
-      "tp": 19,
-      "fp": 15,
-      "fn": 4,
-      "verified_emitted": 25,
+      "tp": 22,
+      "fp": 2,
+      "fn": 1,
+      "verified_emitted": 24,
       "conditional_emitted": 0,
-      "unresolved_or_heuristic_emitted": 10,
-      "incorrect_confidence_count": 5,
-      "precision": 0.5588,
-      "recall": 0.8261
+      "unresolved_or_heuristic_emitted": 2,
+      "incorrect_confidence_count": 1,
+      "precision": 0.9167,
+      "recall": 0.9565
     },
     "conditional_macro_or_heuristic": {
-      "tp": 6,
-      "fp": 3,
-      "fn": 5,
+      "tp": 9,
+      "fp": 0,
+      "fn": 2,
       "verified_emitted": 6,
       "conditional_emitted": 1,
       "unresolved_or_heuristic_emitted": 2,
-      "incorrect_confidence_count": 2,
-      "precision": 0.6667,
-      "recall": 0.5455
+      "incorrect_confidence_count": 0,
+      "precision": 1.0,
+      "recall": 0.8182
     }
   },
   "negative_cases_summary": {
@@ -43,120 +102,120 @@
     "violations": []
   },
   "cross_tu_relationships_summary": {
-    "tp": 6,
-    "fn": 2,
-    "recall": 0.75
+    "tp": 8,
+    "fn": 0,
+    "recall": 1.0
   },
   "by_category": {
     "constructors_and_destructors": {
       "tp": 2,
-      "fp": 1,
+      "fp": 0,
       "fn": 0,
-      "verified_emitted": 3,
+      "verified_emitted": 4,
       "conditional_emitted": 0,
-      "unresolved_or_heuristic_emitted": 1,
+      "unresolved_or_heuristic_emitted": 0,
       "incorrect_confidence_count": 0,
-      "precision": 0.6667,
+      "precision": 1.0,
       "recall": 1.0
     },
     "function_overloads": {
       "tp": 3,
-      "fp": 4,
-      "fn": 0,
-      "verified_emitted": 5,
-      "conditional_emitted": 0,
-      "unresolved_or_heuristic_emitted": 2,
-      "incorrect_confidence_count": 2,
-      "precision": 0.4286,
-      "recall": 1.0
-    },
-    "function_pointers_and_callbacks": {
-      "tp": 1,
-      "fp": 1,
-      "fn": 1,
-      "verified_emitted": 1,
-      "conditional_emitted": 0,
-      "unresolved_or_heuristic_emitted": 1,
-      "incorrect_confidence_count": 1,
-      "precision": 0.5,
-      "recall": 0.5
-    },
-    "header_declarations_versus_definitions": {
-      "tp": 3,
-      "fp": 1,
+      "fp": 0,
       "fn": 0,
       "verified_emitted": 3,
       "conditional_emitted": 0,
-      "unresolved_or_heuristic_emitted": 1,
+      "unresolved_or_heuristic_emitted": 0,
       "incorrect_confidence_count": 0,
-      "precision": 0.75,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "function_pointers_and_callbacks": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "verified_emitted": 0,
+      "conditional_emitted": 0,
+      "unresolved_or_heuristic_emitted": 2,
+      "incorrect_confidence_count": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "header_declarations_versus_definitions": {
+      "tp": 3,
+      "fp": 0,
+      "fn": 0,
+      "verified_emitted": 3,
+      "conditional_emitted": 0,
+      "unresolved_or_heuristic_emitted": 0,
+      "incorrect_confidence_count": 0,
+      "precision": 1.0,
       "recall": 1.0
     },
     "inheritance_and_virtual_calls": {
       "tp": 4,
-      "fp": 2,
+      "fp": 1,
       "fn": 0,
       "verified_emitted": 5,
       "conditional_emitted": 0,
       "unresolved_or_heuristic_emitted": 1,
       "incorrect_confidence_count": 1,
-      "precision": 0.6667,
+      "precision": 0.8,
       "recall": 1.0
     },
     "macros_and_conditional_compilation": {
-      "tp": 5,
-      "fp": 2,
-      "fn": 4,
-      "verified_emitted": 5,
+      "tp": 7,
+      "fp": 0,
+      "fn": 2,
+      "verified_emitted": 6,
       "conditional_emitted": 1,
-      "unresolved_or_heuristic_emitted": 1,
-      "incorrect_confidence_count": 1,
-      "precision": 0.7143,
-      "recall": 0.5556
+      "unresolved_or_heuristic_emitted": 0,
+      "incorrect_confidence_count": 0,
+      "precision": 1.0,
+      "recall": 0.7778
     },
     "member_functions_and_static_methods": {
-      "tp": 1,
-      "fp": 3,
-      "fn": 1,
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
       "verified_emitted": 2,
       "conditional_emitted": 0,
-      "unresolved_or_heuristic_emitted": 2,
-      "incorrect_confidence_count": 1,
-      "precision": 0.25,
-      "recall": 0.5
+      "unresolved_or_heuristic_emitted": 0,
+      "incorrect_confidence_count": 0,
+      "precision": 1.0,
+      "recall": 1.0
     },
     "namespace_qualified_calls_and_aliases": {
       "tp": 1,
-      "fp": 1,
+      "fp": 0,
       "fn": 1,
       "verified_emitted": 1,
       "conditional_emitted": 0,
-      "unresolved_or_heuristic_emitted": 1,
+      "unresolved_or_heuristic_emitted": 0,
       "incorrect_confidence_count": 0,
-      "precision": 0.5,
+      "precision": 1.0,
       "recall": 0.5
     },
     "template_declarations_and_instantiations": {
-      "tp": 0,
-      "fp": 2,
-      "fn": 1,
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
       "verified_emitted": 1,
       "conditional_emitted": 0,
-      "unresolved_or_heuristic_emitted": 1,
-      "incorrect_confidence_count": 1,
-      "precision": 0.0,
-      "recall": 0.0
+      "unresolved_or_heuristic_emitted": 0,
+      "incorrect_confidence_count": 0,
+      "precision": 1.0,
+      "recall": 1.0
     },
     "unknown_or_unresolved_receivers": {
-      "tp": 0,
+      "tp": 1,
       "fp": 0,
-      "fn": 1,
+      "fn": 0,
       "verified_emitted": 0,
       "conditional_emitted": 0,
       "unresolved_or_heuristic_emitted": 0,
       "incorrect_confidence_count": 0,
       "precision": 1.0,
-      "recall": 0.0
+      "recall": 1.0
     },
     "using_declarations_and_aliases": {
       "tp": 5,
@@ -179,30 +238,21 @@
       "status": "RECONSTRUCTED",
       "legacy_selective_exact_parity": true,
       "tp": 1,
-      "fp": 1,
+      "fp": 0,
       "fn": 1,
       "matched_ids": [
-        "ns_direct_call"
+        "ns_alias_call"
       ],
       "false_negatives": [
         {
-          "id": "ns_alias_call",
+          "id": "ns_direct_call",
           "reason": "missing_expected_positive",
           "expected": "src/namespace_and_using.cpp::dispatch_network_and_using",
           "kind": "direct_caller",
-          "expected_line": 5
+          "expected_line": 4
         }
       ],
-      "false_positives": [
-        {
-          "forbidden_match": false,
-          "source": "file:src/dynamic_callbacks.cpp",
-          "target": "symbol:telemetry::net@include/telemetry_core.hpp",
-          "classification": "dynamic_dispatch_candidate",
-          "confidence": 0.2,
-          "line": null
-        }
-      ],
+      "false_positives": [],
       "incorrect_confidence": []
     },
     {
@@ -213,54 +263,14 @@
       "status": "RECONSTRUCTED",
       "legacy_selective_exact_parity": true,
       "tp": 1,
-      "fp": 2,
+      "fp": 0,
       "fn": 0,
       "matched_ids": [
         "overload_1arg"
       ],
       "false_negatives": [],
-      "false_positives": [
-        {
-          "forbidden_match": false,
-          "source": "file:include/public_aliases.hpp",
-          "target": "symbol:telemetry",
-          "classification": "package_export_exposure",
-          "confidence": 0.95,
-          "line": null
-        },
-        {
-          "forbidden_match": false,
-          "source": "file:src/dynamic_callbacks.cpp",
-          "target": "symbol:telemetry@include/telemetry_core.hpp",
-          "classification": "dynamic_dispatch_candidate",
-          "confidence": 0.2,
-          "line": null
-        }
-      ],
-      "incorrect_confidence": [
-        {
-          "reason": "false_positive_emitted_as_verified",
-          "edge": {
-            "source": "file:include/public_aliases.hpp",
-            "target": "symbol:telemetry",
-            "relationship": "exposes_package",
-            "confidence": 0.95,
-            "tier": "confirmed_direct",
-            "severity": "medium",
-            "evidence": "Public header alias in api re-exports telemetry::FileSink as ExportedSink",
-            "classification": "package_export_exposure",
-            "hop_distance": 1,
-            "resolution_evidence": "STATIC_RESOLVED",
-            "is_conditional": false,
-            "attributes": {
-              "alias": "ExportedSink",
-              "target": "telemetry::FileSink",
-              "exposed_symbol": "telemetry",
-              "container_class": "telemetry"
-            }
-          }
-        }
-      ]
+      "false_positives": [],
+      "incorrect_confidence": []
     },
     {
       "case_id": "overloads_same_arity_type_disambiguated",
@@ -270,55 +280,15 @@
       "status": "RECONSTRUCTED",
       "legacy_selective_exact_parity": true,
       "tp": 2,
-      "fp": 2,
+      "fp": 0,
       "fn": 0,
       "matched_ids": [
         "scale_metric_int",
         "scale_metric_double"
       ],
       "false_negatives": [],
-      "false_positives": [
-        {
-          "forbidden_match": false,
-          "source": "file:include/public_aliases.hpp",
-          "target": "symbol:telemetry",
-          "classification": "package_export_exposure",
-          "confidence": 0.95,
-          "line": null
-        },
-        {
-          "forbidden_match": false,
-          "source": "file:src/dynamic_callbacks.cpp",
-          "target": "symbol:telemetry@include/telemetry_core.hpp",
-          "classification": "dynamic_dispatch_candidate",
-          "confidence": 0.2,
-          "line": null
-        }
-      ],
-      "incorrect_confidence": [
-        {
-          "reason": "false_positive_emitted_as_verified",
-          "edge": {
-            "source": "file:include/public_aliases.hpp",
-            "target": "symbol:telemetry",
-            "relationship": "exposes_package",
-            "confidence": 0.95,
-            "tier": "confirmed_direct",
-            "severity": "medium",
-            "evidence": "Public header alias in api re-exports telemetry::FileSink as ExportedSink",
-            "classification": "package_export_exposure",
-            "hop_distance": 1,
-            "resolution_evidence": "STATIC_RESOLVED",
-            "is_conditional": false,
-            "attributes": {
-              "alias": "ExportedSink",
-              "target": "telemetry::FileSink",
-              "exposed_symbol": "telemetry",
-              "container_class": "telemetry"
-            }
-          }
-        }
-      ]
+      "false_positives": [],
+      "incorrect_confidence": []
     },
     {
       "case_id": "member_methods_and_unrelated_receiver_negative",
@@ -328,22 +298,13 @@
       "status": "RECONSTRUCTED",
       "legacy_selective_exact_parity": true,
       "tp": 1,
-      "fp": 1,
+      "fp": 0,
       "fn": 0,
       "matched_ids": [
         "widget_render"
       ],
       "false_negatives": [],
-      "false_positives": [
-        {
-          "forbidden_match": false,
-          "source": "file:src/dynamic_callbacks.cpp",
-          "target": "symbol:Widget@include/telemetry_core.hpp",
-          "classification": "dynamic_dispatch_candidate",
-          "confidence": 0.2,
-          "line": null
-        }
-      ],
+      "false_positives": [],
       "incorrect_confidence": []
     },
     {
@@ -353,63 +314,15 @@
       "target": "include/telemetry_core.hpp::default_budget",
       "status": "RECONSTRUCTED",
       "legacy_selective_exact_parity": true,
-      "tp": 0,
-      "fp": 2,
-      "fn": 1,
-      "matched_ids": [],
-      "false_negatives": [
-        {
-          "id": "widget_default_budget",
-          "reason": "missing_expected_positive",
-          "expected": "src/overloads_and_methods.cpp::exercise_overloads_and_methods",
-          "kind": "direct_caller",
-          "expected_line": 16
-        }
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "matched_ids": [
+        "widget_default_budget"
       ],
-      "false_positives": [
-        {
-          "forbidden_match": false,
-          "source": "file:src/dynamic_callbacks.cpp",
-          "target": "symbol:Widget@include/telemetry_core.hpp",
-          "classification": "dynamic_dispatch_candidate",
-          "confidence": 0.2,
-          "line": null
-        },
-        {
-          "forbidden_match": false,
-          "source": "symbol:exercise_overloads_and_methods@src/overloads_and_methods.cpp",
-          "target": "symbol:Widget::default_budget@include/telemetry_core.hpp",
-          "classification": "direct_call",
-          "confidence": 1.0,
-          "line": 20
-        }
-      ],
-      "incorrect_confidence": [
-        {
-          "reason": "false_positive_emitted_as_verified",
-          "edge": {
-            "source": "symbol:exercise_overloads_and_methods@src/overloads_and_methods.cpp",
-            "target": "symbol:Widget::default_budget@include/telemetry_core.hpp",
-            "relationship": "calls",
-            "confidence": 1.0,
-            "tier": "confirmed_direct",
-            "severity": "high",
-            "evidence": "Direct invocation of Widget::default_budget",
-            "classification": "direct_call",
-            "hop_distance": 1,
-            "resolution_evidence": "STATIC_RESOLVED",
-            "is_conditional": false,
-            "attributes": {
-              "container_class": "Widget",
-              "receiver": "external_log::FakeWidget",
-              "declaration_container": "Widget",
-              "line_number": 20,
-              "is_test": false,
-              "binding_strength": "receiver_type_resolved"
-            }
-          }
-        }
-      ]
+      "false_negatives": [],
+      "false_positives": [],
+      "incorrect_confidence": []
     },
     {
       "case_id": "constructors_and_destructors_raii",
@@ -419,23 +332,14 @@
       "status": "RECONSTRUCTED",
       "legacy_selective_exact_parity": true,
       "tp": 2,
-      "fp": 1,
+      "fp": 0,
       "fn": 0,
       "matched_ids": [
         "ctor_raii_site",
         "ctor_methods_site"
       ],
       "false_negatives": [],
-      "false_positives": [
-        {
-          "forbidden_match": false,
-          "source": "file:src/dynamic_callbacks.cpp",
-          "target": "symbol:Widget@include/telemetry_core.hpp",
-          "classification": "dynamic_dispatch_candidate",
-          "confidence": 0.2,
-          "line": null
-        }
-      ],
+      "false_positives": [],
       "incorrect_confidence": []
     },
     {
@@ -445,24 +349,17 @@
       "target": "include/telemetry_core.hpp::write_record",
       "status": "RECONSTRUCTED",
       "legacy_selective_exact_parity": true,
-      "tp": 4,
-      "fp": 2,
-      "fn": 1,
+      "tp": 5,
+      "fp": 1,
+      "fn": 0,
       "matched_ids": [
         "virtual_base_dispatch",
         "concrete_derived_call",
         "cross_tu_app_call",
-        "cross_tu_test_call"
+        "cross_tu_test_call",
+        "uninstantiated_template_receiver_duck_call"
       ],
-      "false_negatives": [
-        {
-          "id": "uninstantiated_template_receiver_duck_call",
-          "category": "unknown_or_unresolved_receivers",
-          "reason": "missing_conditional_or_heuristic_edge",
-          "expected": "src/callbacks_and_unresolved.cpp::dispatch_unresolved_template_receiver",
-          "note": "UnknownSink* in template function cannot be statically verified as telemetry::ISink without instantiation"
-        }
-      ],
+      "false_negatives": [],
       "false_positives": [
         {
           "forbidden_match": false,
@@ -470,14 +367,6 @@
           "target": "symbol:FileSink",
           "classification": "package_export_exposure",
           "confidence": 0.95,
-          "line": null
-        },
-        {
-          "forbidden_match": false,
-          "source": "file:src/dynamic_callbacks.cpp",
-          "target": "symbol:FileSink@include/telemetry_core.hpp",
-          "classification": "dynamic_dispatch_candidate",
-          "confidence": 0.2,
           "line": null
         }
       ],
@@ -513,61 +402,15 @@
       "target": "include/telemetry_core.hpp::clamp_value",
       "status": "RECONSTRUCTED",
       "legacy_selective_exact_parity": true,
-      "tp": 0,
-      "fp": 2,
-      "fn": 1,
-      "matched_ids": [],
-      "false_negatives": [
-        {
-          "id": "template_fn_explicit_instantiation",
-          "reason": "missing_expected_positive",
-          "expected": "src/templates_and_macros.cpp::exercise_templates_and_macros",
-          "kind": "direct_caller",
-          "expected_line": 4
-        }
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "matched_ids": [
+        "template_fn_explicit_instantiation"
       ],
-      "false_positives": [
-        {
-          "forbidden_match": false,
-          "source": "file:include/public_aliases.hpp",
-          "target": "symbol:telemetry",
-          "classification": "package_export_exposure",
-          "confidence": 0.95,
-          "line": null
-        },
-        {
-          "forbidden_match": false,
-          "source": "file:src/dynamic_callbacks.cpp",
-          "target": "symbol:telemetry@include/telemetry_core.hpp",
-          "classification": "dynamic_dispatch_candidate",
-          "confidence": 0.2,
-          "line": null
-        }
-      ],
-      "incorrect_confidence": [
-        {
-          "reason": "false_positive_emitted_as_verified",
-          "edge": {
-            "source": "file:include/public_aliases.hpp",
-            "target": "symbol:telemetry",
-            "relationship": "exposes_package",
-            "confidence": 0.95,
-            "tier": "confirmed_direct",
-            "severity": "medium",
-            "evidence": "Public header alias in api re-exports telemetry::FileSink as ExportedSink",
-            "classification": "package_export_exposure",
-            "hop_distance": 1,
-            "resolution_evidence": "STATIC_RESOLVED",
-            "is_conditional": false,
-            "attributes": {
-              "alias": "ExportedSink",
-              "target": "telemetry::FileSink",
-              "exposed_symbol": "telemetry",
-              "container_class": "telemetry"
-            }
-          }
-        }
-      ]
+      "false_negatives": [],
+      "false_positives": [],
+      "incorrect_confidence": []
     },
     {
       "case_id": "header_decl_vs_out_of_line_def_cross_tu",
@@ -577,7 +420,7 @@
       "status": "RECONSTRUCTED",
       "legacy_selective_exact_parity": true,
       "tp": 3,
-      "fp": 1,
+      "fp": 0,
       "fn": 0,
       "matched_ids": [
         "codec_internal_caller",
@@ -585,16 +428,7 @@
         "cross_tu_test_codec"
       ],
       "false_negatives": [],
-      "false_positives": [
-        {
-          "forbidden_match": false,
-          "source": "file:src/dynamic_callbacks.cpp",
-          "target": "symbol:FrameCodec@include/codec.hpp",
-          "classification": "dynamic_dispatch_candidate",
-          "confidence": 0.2,
-          "line": null
-        }
-      ],
+      "false_positives": [],
       "incorrect_confidence": []
     },
     {
@@ -618,11 +452,11 @@
       "false_positives": [
         {
           "forbidden_match": false,
-          "source": "file:src/dynamic_callbacks.cpp",
-          "target": "symbol:FileSink@include/telemetry_core.hpp",
-          "classification": "dynamic_dispatch_candidate",
-          "confidence": 0.2,
-          "line": null
+          "source": "symbol:dispatch_unresolved_template_receiver@src/callbacks_and_unresolved.cpp",
+          "target": "symbol:FileSink::write_record@include/telemetry_core.hpp",
+          "classification": "unresolved",
+          "confidence": 0.25,
+          "line": 12
         }
       ],
       "incorrect_confidence": []
@@ -634,55 +468,16 @@
       "target": "include/telemetry_core.hpp::transform_item",
       "status": "RECONSTRUCTED",
       "legacy_selective_exact_parity": true,
-      "tp": 1,
-      "fp": 1,
-      "fn": 1,
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
       "matched_ids": [
+        "non_dynamic_tu_fn_ptr",
         "dynamic_tu_fn_ptr"
       ],
-      "false_negatives": [
-        {
-          "id": "non_dynamic_tu_fn_ptr",
-          "category": "function_pointers_and_callbacks",
-          "reason": "missing_conditional_or_heuristic_edge",
-          "expected": "src/callbacks_and_unresolved.cpp",
-          "note": "TransformFn cb = &telemetry::transform_item; cb(v);"
-        }
-      ],
-      "false_positives": [
-        {
-          "forbidden_match": false,
-          "source": "file:include/public_aliases.hpp",
-          "target": "symbol:telemetry",
-          "classification": "package_export_exposure",
-          "confidence": 0.95,
-          "line": null
-        }
-      ],
-      "incorrect_confidence": [
-        {
-          "reason": "false_positive_emitted_as_verified",
-          "edge": {
-            "source": "file:include/public_aliases.hpp",
-            "target": "symbol:telemetry",
-            "relationship": "exposes_package",
-            "confidence": 0.95,
-            "tier": "confirmed_direct",
-            "severity": "medium",
-            "evidence": "Public header alias in api re-exports telemetry::FileSink as ExportedSink",
-            "classification": "package_export_exposure",
-            "hop_distance": 1,
-            "resolution_evidence": "STATIC_RESOLVED",
-            "is_conditional": false,
-            "attributes": {
-              "alias": "ExportedSink",
-              "target": "telemetry::FileSink",
-              "exposed_symbol": "telemetry",
-              "container_class": "telemetry"
-            }
-          }
-        }
-      ]
+      "false_negatives": [],
+      "false_positives": [],
+      "incorrect_confidence": []
     },
     {
       "case_id": "macros_conditional_using_decl_and_negatives",
@@ -691,14 +486,16 @@
       "target": "include/telemetry_core.hpp::emit_event",
       "status": "RECONSTRUCTED",
       "legacy_selective_exact_parity": true,
-      "tp": 5,
-      "fp": 2,
-      "fn": 4,
+      "tp": 7,
+      "fp": 0,
+      "fn": 2,
       "matched_ids": [
         "using_decl_unqualified_emit",
         "out_of_line_codec_emit",
         "filesink_impl_emit",
         "widget_dtor_emit",
+        "cross_tu_app_emit",
+        "cross_tu_test_emit",
         "ifdef_conditional_emit"
       ],
       "false_negatives": [
@@ -710,20 +507,6 @@
           "expected_line": 6
         },
         {
-          "id": "cross_tu_app_emit",
-          "reason": "missing_expected_positive",
-          "expected": "src/cross_tu_app.cpp::run_cross_tu_pipeline",
-          "kind": "direct_caller",
-          "expected_line": 9
-        },
-        {
-          "id": "cross_tu_test_emit",
-          "reason": "missing_expected_positive",
-          "expected": "tests/test_corpus_suite.cpp::test_pipeline_integration",
-          "kind": "test_caller",
-          "expected_line": 9
-        },
-        {
           "id": "macro_audit_emit",
           "category": "macros_and_conditional_compilation",
           "reason": "missing_conditional_or_heuristic_edge",
@@ -731,48 +514,8 @@
           "note": "Macro expansion AUDIT_EMIT(u) -> telemetry::emit_event(u)"
         }
       ],
-      "false_positives": [
-        {
-          "forbidden_match": false,
-          "source": "file:include/public_aliases.hpp",
-          "target": "symbol:telemetry",
-          "classification": "package_export_exposure",
-          "confidence": 0.95,
-          "line": null
-        },
-        {
-          "forbidden_match": false,
-          "source": "file:src/dynamic_callbacks.cpp",
-          "target": "symbol:telemetry@include/telemetry_core.hpp",
-          "classification": "dynamic_dispatch_candidate",
-          "confidence": 0.2,
-          "line": null
-        }
-      ],
-      "incorrect_confidence": [
-        {
-          "reason": "false_positive_emitted_as_verified",
-          "edge": {
-            "source": "file:include/public_aliases.hpp",
-            "target": "symbol:telemetry",
-            "relationship": "exposes_package",
-            "confidence": 0.95,
-            "tier": "confirmed_direct",
-            "severity": "medium",
-            "evidence": "Public header alias in api re-exports telemetry::FileSink as ExportedSink",
-            "classification": "package_export_exposure",
-            "hop_distance": 1,
-            "resolution_evidence": "STATIC_RESOLVED",
-            "is_conditional": false,
-            "attributes": {
-              "alias": "ExportedSink",
-              "target": "telemetry::FileSink",
-              "exposed_symbol": "telemetry",
-              "container_class": "telemetry"
-            }
-          }
-        }
-      ]
+      "false_positives": [],
+      "incorrect_confidence": []
     }
   ]
 }

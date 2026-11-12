@@ -14,6 +14,7 @@ if str(PI_LITE_ROOT) not in sys.path:
     sys.path.insert(0, str(PI_LITE_ROOT))
 
 from benchmarks.phase_r2b2a.run_phase_r2b2a_benchmark import compare_reports
+from benchmarks.phase_r2b2b2.clang_ast_oracle import extract_clang_ast_calls
 from mcp_server.semantic_index import ReconstructionStatus
 from mcp_server.semantic_index.whole_graph import (
     WholeGraphIndexBuilder,
@@ -26,7 +27,11 @@ MANIFEST_PATH = CORPUS_DIR / "ground_truth_manifest.json"
 DEFAULT_OUT_PATH = PI_LITE_ROOT / "benchmarks" / "phase_r2b2b2" / "cpp_accuracy_report.json"
 
 
-def run_compiler_ground_truth_checks(corpus_dir: Path = CORPUS_DIR) -> dict[str, Any]:
+def run_compiler_ground_truth_checks(
+    corpus_dir: Path = CORPUS_DIR,
+    extra_define: str | None = "ENABLE_EXPERIMENTAL_AUDIT",
+    macro_probe: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Use clang++ (dev/audit check only; zero production dependency) to validate C++17 ground truth."""
     clang = shutil.which("clang++")
     if not clang:
@@ -43,41 +48,53 @@ def run_compiler_ground_truth_checks(corpus_dir: Path = CORPUS_DIR) -> dict[str,
         text=True,
         check=False,
     )
-    res_exp = subprocess.run(
-        [
-            clang,
-            "-std=c++17",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-DENABLE_EXPERIMENTAL_AUDIT",
-            "-fsyntax-only",
-            "-Iinclude",
-            *tu_files,
-        ],
-        cwd=str(corpus_dir),
-        capture_output=True,
-        text=True,
-        check=False,
+    res_exp_ok = True
+    exp_stderr = ""
+    if extra_define:
+        res_exp = subprocess.run(
+            [
+                clang,
+                "-std=c++17",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                f"-D{extra_define}",
+                "-fsyntax-only",
+                "-Iinclude",
+                *tu_files,
+            ],
+            cwd=str(corpus_dir),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        res_exp_ok = res_exp.returncode == 0
+        exp_stderr = res_exp.stderr.strip()
+
+    probe_file = (macro_probe or {}).get("file", "src/templates_and_macros.cpp")
+    probe_tokens = (macro_probe or {}).get(
+        "expected_tokens",
+        ["telemetry::emit_event(u)", "telemetry::emit_event(777)"],
     )
-    # Preprocessor check proving AUDIT_EMIT(u) expands to telemetry::emit_event(u)
-    prep = subprocess.run(
-        [clang, "-std=c++17", "-E", "-P", "-DENABLE_EXPERIMENTAL_AUDIT", "-Iinclude", "src/templates_and_macros.cpp"],
-        cwd=str(corpus_dir),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    macro_expanded = "telemetry::emit_event(u)" in prep.stdout and "telemetry::emit_event(777)" in prep.stdout
+    macro_expanded = False
+    if (corpus_dir / probe_file).exists() and extra_define:
+        prep = subprocess.run(
+            [clang, "-std=c++17", "-E", "-P", f"-D{extra_define}", "-Iinclude", probe_file],
+            cwd=str(corpus_dir),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        macro_expanded = prep.returncode == 0 and all(tok in prep.stdout for tok in probe_tokens)
     return {
         "available": True,
         "compiler": clang,
         "tu_count": len(tu_files),
         "default_syntax_zero_warnings": res_default.returncode == 0,
-        "experimental_macro_syntax_zero_warnings": res_exp.returncode == 0,
-        "macro_and_ifdef_preprocessor_verified": bool(prep.returncode == 0 and macro_expanded),
+        "experimental_macro_syntax_zero_warnings": res_exp_ok,
+        "macro_and_ifdef_preprocessor_verified": macro_expanded,
         "default_stderr": res_default.stderr.strip(),
-        "experimental_stderr": res_exp.stderr.strip(),
+        "experimental_stderr": exp_stderr,
     }
 
 
@@ -88,6 +105,7 @@ _KIND_TO_EDGE_CLASSES: dict[str, set[str]] = {
     "package_export_exposure": {"package_export_exposure"},
     "conditional_compilation_candidate": {"conditional_compilation_candidate"},
     "dynamic_dispatch_candidate": {"dynamic_dispatch_candidate"},
+    "unresolved": {"unresolved"},
 }
 
 
@@ -121,12 +139,55 @@ def _entity_matches_sub(ent: dict[str, Any], substr: str) -> bool:
     return substr in hay
 
 
+def _conf_bucket_for_kind(kind: str) -> str:
+    if kind in ("direct_caller", "direct_call", "test_caller", "test_coverage"):
+        return "verified_direct"
+    if kind == "indirect_dispatch":
+        return "indirect_dispatch"
+    if kind == "conditional_compilation_candidate":
+        return "conditional"
+    if kind == "dynamic_dispatch_candidate":
+        return "heuristic_candidate"
+    if kind == "unresolved":
+        return "unresolved"
+    if kind == "package_export_exposure":
+        return "package_export_exposure"
+    return "other"
+
+
+def _conf_bucket_for_edge(edge: dict[str, Any]) -> str:
+    cls = str(edge.get("classification") or "")
+    rel = str(edge.get("relationship") or "")
+    if cls == "package_export_exposure" or rel == "exposes_package":
+        return "package_export_exposure"
+    return _conf_bucket_for_kind(cls)
+
+
 def evaluate_accuracy_corpus(
     corpus_dir: Path = CORPUS_DIR,
     manifest_path: Path = MANIFEST_PATH,
+    *,
+    cross_check_clang_ast: bool = True,
 ) -> dict[str, Any]:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    compiler_ref = run_compiler_ground_truth_checks(corpus_dir)
+    compiler_ref = run_compiler_ground_truth_checks(
+        corpus_dir,
+        extra_define=manifest.get("compiler_extra_define", "ENABLE_EXPERIMENTAL_AUDIT"),
+        macro_probe=manifest.get("macro_probe"),
+    )
+    clang_ast_summary: dict[str, Any] = {"available": False, "skipped": not cross_check_clang_ast}
+    if cross_check_clang_ast:
+        ast_res = extract_clang_ast_calls(
+            corpus_dir,
+            extra_defines=((manifest["compiler_extra_define"],) if manifest.get("compiler_extra_define") else ()),
+        )
+        clang_ast_summary = {
+            "available": bool(ast_res.get("available")),
+            "tu_count": ast_res.get("tu_count", 0),
+            "error_count": len(ast_res.get("errors", [])),
+            "errors": ast_res.get("errors", []),
+            "extracted_call_count": len(ast_res.get("calls", [])),
+        }
 
     with tempfile.TemporaryDirectory(prefix="r2b2b2_acc_") as td:
         db_path = Path(td) / "cpp_accuracy.db"
@@ -136,6 +197,18 @@ def evaluate_accuracy_corpus(
 
         case_results: list[dict[str, Any]] = []
         by_category: dict[str, dict[str, int]] = {}
+        conf_class_totals: dict[str, dict[str, int]] = {
+            b: {"tp": 0, "fp": 0, "fn": 0}
+            for b in (
+                "verified_direct",
+                "indirect_dispatch",
+                "conditional",
+                "heuristic_candidate",
+                "unresolved",
+                "package_export_exposure",
+            )
+        }
+        high_confidence_fp_count = 0
         group_totals: dict[str, dict[str, int]] = {
             "static_determinable": {
                 "tp": 0,
@@ -236,6 +309,7 @@ def evaluate_accuracy_corpus(
                     fn_items.append({"id": exp["id"], "reason": "missing_expected_positive", "expected": sub, "kind": kind, "expected_line": exp_line})
                     _bump_cat(cat, "fn", 1)
                     group_totals[grp]["fn"] += 1
+                    conf_class_totals.setdefault(_conf_bucket_for_kind(kind), {"tp": 0, "fp": 0, "fn": 0})["fn"] += 1
                     continue
 
                 for idx, _ in hits:
@@ -253,6 +327,7 @@ def evaluate_accuracy_corpus(
                 tp_items.append(exp["id"])
                 _bump_cat(cat, "tp", 1)
                 group_totals[grp]["tp"] += 1
+                conf_class_totals.setdefault(_conf_bucket_for_kind(kind), {"tp": 0, "fp": 0, "fn": 0})["tp"] += 1
 
             # Check expected_conditional_or_unresolved
             for exp_cu in case.get("expected_conditional_or_unresolved", []):
@@ -260,6 +335,7 @@ def evaluate_accuracy_corpus(
                 sub = exp_cu["caller_substr"]
                 exp_kind = exp_cu.get("kind")
                 exp_line = exp_cu.get("expected_line")
+                cu_bucket = _conf_bucket_for_kind(str(exp_kind or "conditional_compilation_candidate"))
                 file_part, *sym_parts = sub.split("::")
                 sym_tail = sym_parts[-1] if sym_parts else ""
                 hits = [
@@ -280,6 +356,7 @@ def evaluate_accuracy_corpus(
                     })
                     _bump_cat(cu_cat, "fn", 1)
                     group_totals[grp]["fn"] += 1
+                    conf_class_totals.setdefault(cu_bucket, {"tp": 0, "fp": 0, "fn": 0})["fn"] += 1
                     continue
                 for idx, e in hits:
                     matched_edge_ids.add(idx)
@@ -309,6 +386,7 @@ def evaluate_accuracy_corpus(
                 tp_items.append(exp_cu["id"])
                 _bump_cat(cu_cat, "tp", 1)
                 group_totals[grp]["tp"] += 1
+                conf_class_totals.setdefault(cu_bucket, {"tp": 0, "fp": 0, "fn": 0})["tp"] += 1
 
             # Check expected_negative rules individually + unexpected unmatched edges -> False Positives
             neg_list = case.get("expected_negative", [])
@@ -339,7 +417,10 @@ def evaluate_accuracy_corpus(
                 })
                 _bump_cat(cat, "fp", 1)
                 group_totals[grp]["fp"] += 1
+                ebucket = _conf_bucket_for_edge(e)
+                conf_class_totals.setdefault(ebucket, {"tp": 0, "fp": 0, "fn": 0})["fp"] += 1
                 if float(e.get("confidence", 0.0)) >= 0.75:
+                    high_confidence_fp_count += 1
                     conf_errors.append({"reason": "false_positive_emitted_as_verified", "edge": e})
                     _bump_cat(cat, "incorrect_confidence_count", 1)
                     group_totals[grp]["incorrect_confidence_count"] += 1
@@ -375,11 +456,35 @@ def evaluate_accuracy_corpus(
             rec = round(tp / (tp + fn), 4) if (tp + fn) > 0 else 1.0
             return {**b, "precision": prec, "recall": rec}
 
+        verified_combined = {
+            "tp": (
+                conf_class_totals["verified_direct"]["tp"]
+                + conf_class_totals["indirect_dispatch"]["tp"]
+                + conf_class_totals["package_export_exposure"]["tp"]
+            ),
+            "fp": (
+                conf_class_totals["verified_direct"]["fp"]
+                + conf_class_totals["indirect_dispatch"]["fp"]
+                + conf_class_totals["package_export_exposure"]["fp"]
+            ),
+            "fn": (
+                conf_class_totals["verified_direct"]["fn"]
+                + conf_class_totals["indirect_dispatch"]["fn"]
+                + conf_class_totals["package_export_exposure"]["fn"]
+            ),
+        }
+
         return {
             "corpus": manifest["corpus_name"],
             "source_files_count": build_metrics.source_files_count,
             "compiler_reference": compiler_ref,
+            "clang_ast_cross_check": clang_ast_summary,
             "legacy_vs_selective_all_cases_exact_parity": parity_all_ok,
+            "high_confidence_fp_count": high_confidence_fp_count,
+            "verified_relationships_summary": _finalize_bucket(verified_combined),
+            "confidence_class_summary": {
+                cname: _finalize_bucket(cvals) for cname, cvals in conf_class_totals.items()
+            },
             "groups_separated": {
                 grp_name: _finalize_bucket(grp_vals) for grp_name, grp_vals in group_totals.items()
             },
@@ -402,12 +507,30 @@ def evaluate_accuracy_corpus(
 
 
 def main() -> None:
-    report = evaluate_accuracy_corpus()
-    DEFAULT_OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    DEFAULT_OUT_PATH.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Evaluate C++ X-Ray accuracy corpus.")
+    parser.add_argument("--corpus", type=Path, default=CORPUS_DIR)
+    parser.add_argument("--manifest", type=Path, default=None)
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUT_PATH)
+    parser.add_argument("--no-clang-ast", action="store_true")
+    args = parser.parse_args()
+
+    manifest_path = args.manifest or (args.corpus / "ground_truth_manifest.json")
+    report = evaluate_accuracy_corpus(
+        corpus_dir=args.corpus,
+        manifest_path=manifest_path,
+        cross_check_clang_ast=not args.no_clang_ast,
+    )
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({
         "compiler_ok": report["compiler_reference"].get("default_syntax_zero_warnings"),
+        "clang_ast_cross_check": report["clang_ast_cross_check"],
         "parity_ok": report["legacy_vs_selective_all_cases_exact_parity"],
+        "high_confidence_fp_count": report["high_confidence_fp_count"],
+        "verified_relationships_summary": report["verified_relationships_summary"],
+        "confidence_class_summary": report["confidence_class_summary"],
         "groups_separated": report["groups_separated"],
         "by_category": report["by_category"],
     }, indent=2))

@@ -406,12 +406,25 @@ def test_real_repo_unqueried_smoke_and_production_flag_isolation(tmp_path: Path)
         ("symbol:FMT_ENABLE_IF@include/fmt/color.h", "symbol:fmt::print@include/fmt/core.h", "calls"),
         ("symbol:FMT_ENABLE_IF@include/fmt/compile.h", "symbol:fmt::print@include/fmt/core.h", "calls"),
     }
-    assert set(w_print_edges) - set(c_print_edges) == set()
+    assert set(w_print_edges) - set(c_print_edges) == {
+        ("symbol:TEST@test/compile-fp-test.cc", "symbol:fmt::print@include/fmt/core.h", "covers_test"),
+        ("symbol:get_locale@test/util.cc", "symbol:fmt::print@include/fmt/core.h", "calls"),
+        ("symbol:main@test/add-subdirectory-test/main.cc", "symbol:fmt::print@include/fmt/core.h", "covers_test"),
+        ("symbol:main@test/find-package-test/main.cc", "symbol:fmt::print@include/fmt/core.h", "covers_test"),
+    }
     assert cold_print.impacted_code["direct_callers"] == []
     assert sorted(wg_print.report.impacted_code["direct_callers"]) == [
         "include/fmt/core.h::println",
         "include/fmt/ostream.h::println",
         "include/fmt/xchar.h::println",
+        "test/util.cc::get_locale",
     ]
-    assert sorted(wg_print.report.impacted_code["tests_affected"]) == sorted(cold_print.impacted_code["tests_affected"])
+    assert sorted(wg_print.report.impacted_code["tests_affected"]) == sorted(
+        set(cold_print.impacted_code["tests_affected"])
+        | {
+            "test/add-subdirectory-test/main.cc::main",
+            "test/compile-fp-test.cc::TEST",
+            "test/find-package-test/main.cc::main",
+        }
+    )
 
