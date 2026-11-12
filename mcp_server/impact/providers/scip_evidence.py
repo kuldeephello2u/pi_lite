@@ -30,8 +30,17 @@ from ..models import (
 
 CLANG18_BRIDGE_PROVIDER = "pi-lite-clang18-ast-bridge"
 SCIP_CLANG_PROVIDER = "scip-clang"
+SCIP_TS_PROVIDER = "scip-typescript"
 DEFAULT_SCIP_DB_REL = ".pi_lite/scip_bridge.db"
+DEFAULT_SCIP_TS_DB_REL = ".pi_lite/scip_ts_bridge.db"
 _SCIP_DISAMBIG_RE = re.compile(r"\([0-9a-fA-F]+\)\.?$")
+
+# File-extension sets for per-language dispatch
+_CPP_EXTENSIONS = frozenset({".cpp", ".cc", ".cxx", ".c", ".hpp", ".hh", ".h", ".hxx"})
+_TS_EXTENSIONS = frozenset({".ts", ".tsx", ".mts", ".cts"})
+
+# Default isolated npm prefix for scip-typescript (never touches system/global npm)
+_SCIP_TS_NPM_PREFIX = Path.home() / ".local" / "npm-scip-ts"
 
 
 def is_scip_evidence_enabled() -> bool:
@@ -579,6 +588,202 @@ def build_scip_clang_db(
     }
 
 
+def compute_ts_build_config_fingerprint(
+    workspace_root: Path | str,
+    *,
+    tsconfig_path: Path | str | None = None,
+    ts_version: str = "",
+) -> dict[str, Any]:
+    """Compute a deterministic fingerprint of TypeScript build configuration inputs.
+
+    Hashes ``tsconfig.json`` (and any referenced ``extends`` chain, up to depth 8),
+    the resolved ``ts_version``, and ``package.json`` (if present) so that changes
+    to compiler options, path aliases, or the TypeScript package version invalidate
+    previously built SCIP indexes.
+    """
+    root = Path(workspace_root).resolve()
+    tc_path = Path(tsconfig_path).resolve() if tsconfig_path else (root / "tsconfig.json")
+    try:
+        tsconfig_rel = tc_path.relative_to(root).as_posix()
+    except ValueError:
+        tsconfig_rel = str(tc_path)
+
+    tsconfig_present = tc_path.is_file()
+    tsconfig_sha256 = ""
+    extends_chain: list[str] = []
+
+    if tsconfig_present:
+        tsconfig_sha256 = hashlib.sha256(tc_path.read_bytes()).hexdigest()
+        # Walk extends chain (up to depth 8) to include inherited config hashes
+        seen_tsc: set[str] = {str(tc_path)}
+        queue = [tc_path]
+        depth = 0
+        while queue and depth < 8:
+            cur = queue.pop(0)
+            depth += 1
+            try:
+                raw = json.loads(cur.read_bytes().decode("utf-8", errors="replace"))
+                extends_val = raw.get("extends")
+                if isinstance(extends_val, str):
+                    ext_path = (cur.parent / extends_val).resolve()
+                    if str(ext_path) not in seen_tsc and ext_path.is_file():
+                        seen_tsc.add(str(ext_path))
+                        extends_chain.append(hashlib.sha256(ext_path.read_bytes()).hexdigest())
+                        queue.append(ext_path)
+            except Exception:
+                pass
+
+    # Include package.json and package-lock.json (module resolution can affect indexing)
+    pkg_sha256 = ""
+    pkg_lock_sha256 = ""
+    pkg_path = root / "package.json"
+    pkg_lock_path = root / "package-lock.json"
+    if pkg_path.is_file():
+        pkg_sha256 = hashlib.sha256(pkg_path.read_bytes()).hexdigest()
+    if pkg_lock_path.is_file():
+        pkg_lock_sha256 = hashlib.sha256(pkg_lock_path.read_bytes()).hexdigest()
+
+    eff_ts_version = os.environ.get("PI_LITE_TS_VERSION_OVERRIDE") or str(ts_version or "")
+    payload = {
+        "tsconfig_rel_path": tsconfig_rel,
+        "tsconfig_present": tsconfig_present,
+        "tsconfig_sha256": tsconfig_sha256,
+        "extends_chain_sha256s": extends_chain,
+        "pkg_sha256": pkg_sha256,
+        "pkg_lock_sha256": pkg_lock_sha256,
+        "ts_version": eff_ts_version,
+    }
+    cfg_sha256 = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+    return {
+        "build_config_sha256": cfg_sha256,
+        "tsconfig_rel_path": tsconfig_rel,
+        "tsconfig_present": tsconfig_present,
+        "tsconfig_sha256": tsconfig_sha256,
+        "extends_chain_sha256s": extends_chain,
+        "pkg_sha256": pkg_sha256,
+        "pkg_lock_sha256": pkg_lock_sha256,
+        "ts_version": eff_ts_version,
+        "config_type": "typescript",
+    }
+
+
+def _find_scip_typescript() -> str | None:
+    """Locate the ``scip-typescript`` binary.
+
+    Search order:
+    1. ``PI_LITE_SCIP_TS_BIN`` env-var override (for CI / hermetic test envs).
+    2. Isolated npm prefix ``~/.local/npm-scip-ts/node_modules/.bin/scip-typescript``.
+    3. ``PATH`` (system/user global install, last resort).
+    """
+    override = os.environ.get("PI_LITE_SCIP_TS_BIN", "").strip()
+    if override and Path(override).is_file() and os.access(override, os.X_OK):
+        return override
+    isolated = _SCIP_TS_NPM_PREFIX / "node_modules" / ".bin" / "scip-typescript"
+    if isolated.is_file() and os.access(isolated, os.X_OK):
+        return str(isolated)
+    found = shutil.which("scip-typescript")
+    return found if found else None
+
+
+def build_scip_typescript_db(
+    workspace_root: Path | str,
+    *,
+    tsconfig_path: Path | str | None = None,
+    db_path: Path | str | None = None,
+    ts_version: str = "0.6.2",
+) -> dict[str, Any]:
+    """Run ``scip-typescript index`` and import the result into a ``ScipBridgeStore``.
+
+    Uses the isolated ``~/.local/npm-scip-ts`` prefix by default; never touches the
+    shared global npm environment.  Reuses ``ScipBundleImporter`` and ``ScipBridgeStore``
+    without creating a second SCIP stack.
+
+    CLI syntax (verified against scip-typescript 0.6.2)::
+
+        scip-typescript index --cwd <workspace_root> --output <out.scip> --no-progress-bar
+
+    Returns status metadata; never raises on missing binary or indexer failure.
+    """
+    import resource as _resource
+    from ...semantic_index.fingerprint import capture_source_snapshot
+    from ...semantic_index.scip_importer import ScipBridgeStore, ScipBundleImporter
+
+    t0 = time.perf_counter()
+    root = Path(workspace_root).resolve()
+    scip_ts_bin = _find_scip_typescript()
+    if not scip_ts_bin:
+        return {
+            "status": "MISSING_TOOLCHAIN",
+            "reason": "scip-typescript not found. Install via: npm install --prefix ~/.local/npm-scip-ts @sourcegraph/scip-typescript@0.6.2",
+        }
+
+    tc_file = Path(tsconfig_path).resolve() if tsconfig_path else (root / "tsconfig.json")
+    if not tc_file.is_file():
+        return {"status": "MISSING_TSCONFIG", "reason": f"tsconfig.json not found at {tc_file}"}
+
+    snap = capture_source_snapshot(root, allow_non_git_walk=True)
+    target_db = Path(db_path) if db_path else (root / DEFAULT_SCIP_TS_DB_REL)
+    target_db.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory() as td:
+        out_scip = Path(td) / "index.scip"
+        cmd = [
+            scip_ts_bin,
+            "index",
+            "--cwd", str(root),
+            "--output", str(out_scip),
+            "--no-progress-bar",
+        ]
+        t_c0 = time.perf_counter()
+        proc = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, timeout=300)
+        scip_ts_ms = (time.perf_counter() - t_c0) * 1000.0
+        peak_rss_mb = round(_resource.getrusage(_resource.RUSAGE_CHILDREN).ru_maxrss / 1024.0, 2)
+        if proc.returncode != 0 or not out_scip.is_file():
+            return {
+                "status": "SCIP_TS_FAILED",
+                "reason": (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:400],
+                "scip_ts_ms": round(scip_ts_ms, 2),
+            }
+        scip_bytes = out_scip.read_bytes()
+
+    build_cfg = compute_ts_build_config_fingerprint(
+        root,
+        tsconfig_path=tc_file,
+        ts_version=ts_version,
+    )
+    t_imp0 = time.perf_counter()
+    store = ScipBridgeStore(target_db)
+    importer = ScipBundleImporter(store)
+    imp = importer.import_scip_bytes(
+        root,
+        scip_bytes,
+        expected_snapshot=snap,
+        require_complete_provenance=False,
+        require_project_root=True,
+        require_authoritative_source=True,
+        build_config_metadata=build_cfg,
+    )
+    scip_import_ms = (time.perf_counter() - t_imp0) * 1000.0
+    return {
+        "status": "OK",
+        "provider": SCIP_TS_PROVIDER,
+        "provider_version": ts_version,
+        "provenance_completeness": getattr(imp, "provenance_completeness", ""),
+        "db_path": str(target_db),
+        "build_config_sha256": build_cfg["build_config_sha256"],
+        "tsconfig_sha256": build_cfg["tsconfig_sha256"],
+        "scip_bytes": len(scip_bytes),
+        "indexed_docs_count": getattr(imp, "indexed_docs_count", 0),
+        "symbols_count": getattr(imp, "symbols_count", 0),
+        "occurrences_imported": getattr(imp, "occurrences_count", 0),
+        "edges_imported": getattr(imp, "edges_count", 0),
+        "scip_ts_ms": round(scip_ts_ms, 2),
+        "scip_import_ms": round(scip_import_ms, 2),
+        "peak_rss_mb": peak_rss_mb,
+        "build_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
+
+
 def _symbol_leaf(sym: str) -> str:
     if sym.startswith("file:"):
         return ""
@@ -597,12 +802,40 @@ def _symbol_leaf(sym: str) -> str:
     return clean.split(".")[-1]
 
 
+def _query_language(query: UnifiedImpactQuery) -> str:
+    """Infer primary language from query files: 'typescript', 'cpp', or 'unknown'."""
+    ts_count = sum(1 for f in (query.files or []) if Path(f).suffix in _TS_EXTENSIONS)
+    cpp_count = sum(1 for f in (query.files or []) if Path(f).suffix in _CPP_EXTENSIONS)
+    if ts_count > 0 and ts_count >= cpp_count:
+        return "typescript"
+    if cpp_count > 0:
+        return "cpp"
+    return "unknown"
+
+
 def apply_scip_evidence(report: UnifiedImpactReport, query: UnifiedImpactQuery) -> None:
-    """Reconcile ``UnifiedImpactReport`` against ``.pi_lite/scip_bridge.db`` in-place (fail-closed)."""
+    """Reconcile ``UnifiedImpactReport`` against the SCIP bridge DB in-place (fail-closed).
+
+    Language dispatch:
+    - TypeScript/TSX queries → ``DEFAULT_SCIP_TS_DB_REL`` (``.pi_lite/scip_ts_bridge.db``),
+      freshness via ``compute_ts_build_config_fingerprint``.
+    - C/C++ queries → ``DEFAULT_SCIP_DB_REL`` (``.pi_lite/scip_bridge.db``),
+      freshness via ``compute_build_config_fingerprint`` (unchanged).
+    - ``PI_LITE_SCIP_DB_PATH`` overrides both paths when explicitly set.
+    """
     from ...semantic_index.scip_importer import IndexCorruptionError, ScipBridgeStore
 
     root = Path(query.workspace_root).resolve()
-    db_path = Path(os.environ.get("PI_LITE_SCIP_DB_PATH") or (root / DEFAULT_SCIP_DB_REL))
+    lang = _query_language(query)
+
+    # Explicit override wins for both languages; otherwise language-dispatch the default DB
+    env_override = os.environ.get("PI_LITE_SCIP_DB_PATH", "").strip()
+    if env_override:
+        db_path = Path(env_override)
+    elif lang == "typescript":
+        db_path = root / DEFAULT_SCIP_TS_DB_REL
+    else:
+        db_path = root / DEFAULT_SCIP_DB_REL
 
     if not db_path.is_file():
         report.warnings.append(
@@ -650,16 +883,28 @@ def apply_scip_evidence(report: UnifiedImpactReport, query: UnifiedImpactQuery) 
 
         if stored_build_cfg is not None:
             stored_sha = str(stored_build_cfg.get("build_config_sha256") or "")
-            compdb_rel = str(stored_build_cfg.get("compdb_rel_path") or "compile_commands.json")
-            cc_cand = Path(compdb_rel)
-            if not cc_cand.is_absolute():
-                cc_cand = root / cc_cand
-            live_cfg = compute_build_config_fingerprint(
-                root,
-                compdb_path=cc_cand,
-                compiler_version=str(stored_build_cfg.get("compiler_version") or ""),
-                extra_defines=tuple(stored_build_cfg.get("extra_defines") or ()),
-            )
+            # Language-dispatch: TypeScript uses tsconfig fingerprint; C++ uses compdb fingerprint
+            if stored_build_cfg.get("config_type") == "typescript":
+                tsconfig_rel = str(stored_build_cfg.get("tsconfig_rel_path") or "tsconfig.json")
+                tc_cand = Path(tsconfig_rel)
+                if not tc_cand.is_absolute():
+                    tc_cand = root / tc_cand
+                live_cfg = compute_ts_build_config_fingerprint(
+                    root,
+                    tsconfig_path=tc_cand,
+                    ts_version=str(stored_build_cfg.get("ts_version") or ""),
+                )
+            else:
+                compdb_rel = str(stored_build_cfg.get("compdb_rel_path") or "compile_commands.json")
+                cc_cand = Path(compdb_rel)
+                if not cc_cand.is_absolute():
+                    cc_cand = root / cc_cand
+                live_cfg = compute_build_config_fingerprint(
+                    root,
+                    compdb_path=cc_cand,
+                    compiler_version=str(stored_build_cfg.get("compiler_version") or ""),
+                    extra_defines=tuple(stored_build_cfg.get("extra_defines") or ()),
+                )
             live_sha = str(live_cfg.get("build_config_sha256") or "")
             if not stored_sha or live_sha != stored_sha:
                 reason = f"BUILD_CONFIG_MISMATCH:expected={stored_sha[:12]}:actual={live_sha[:12]}"
@@ -688,7 +933,7 @@ def apply_scip_evidence(report: UnifiedImpactReport, query: UnifiedImpactQuery) 
             query.files,
             query.symbols,
             verify_freshness=True,
-            require_complete_provenance=(active_provider != SCIP_CLANG_PROVIDER),
+            require_complete_provenance=(active_provider not in (SCIP_CLANG_PROVIDER, SCIP_TS_PROVIDER)),
         )
     except IndexCorruptionError as err:
         report.warnings.append(
@@ -888,7 +1133,7 @@ def apply_scip_evidence(report: UnifiedImpactReport, query: UnifiedImpactQuery) 
                 "target": edge.get("target"),
                 "reason": "Demoted by compiler-derived evidence: namespace/symbol identity mismatch.",
             })
-        elif src_rel.endswith((".cpp", ".cc", ".cxx", ".hpp", ".h")):
+        elif Path(src_rel).suffix in _CPP_EXTENSIONS:
             # Possible virtual / smart-pointer / template dispatch not statically bound to derived class
             edge["relationship"] = EdgeRelationship.DISPATCHES_INDIRECT.value
             edge["tier"] = ConfidenceTier.CONFIRMED_TRANSITIVE.value

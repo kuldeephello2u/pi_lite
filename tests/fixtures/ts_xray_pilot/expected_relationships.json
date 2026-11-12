@@ -1,0 +1,55 @@
+{
+  "_comment": "Ground-truth relationships for ts_xray_pilot fixture, derived by code inspection. Used to score native vs SCIP-hybrid accuracy.",
+  "target": {
+    "file": "src/calculator.ts",
+    "symbol": "Calculator",
+    "methods": ["add", "multiply"]
+  },
+  "expected_callers": [
+    {
+      "caller_file": "src/reporter.ts",
+      "caller_symbol": "Reporter.summarize",
+      "calls": ["Calculator.add", "Calculator.multiply"],
+      "relationship": "DIRECT_CALL",
+      "confidence": "CONFIRMED_DIRECT"
+    },
+    {
+      "caller_file": "test/calculator.test.ts",
+      "caller_symbol": "anonymous_test_add",
+      "calls": ["Calculator.add"],
+      "relationship": "TEST_COVERAGE",
+      "confidence": "CONFIRMED_DIRECT"
+    },
+    {
+      "caller_file": "test/calculator.test.ts",
+      "caller_symbol": "anonymous_test_multiply",
+      "calls": ["Calculator.multiply"],
+      "relationship": "TEST_COVERAGE",
+      "confidence": "CONFIRMED_DIRECT"
+    }
+  ],
+  "expected_interface_implementations": [
+    {
+      "file": "src/logger.ts",
+      "class": "ConsoleLogger",
+      "implements": "ILogger",
+      "relationship": "IMPLEMENTS"
+    }
+  ],
+  "expected_cross_file_imports": [
+    {"from": "src/reporter.ts", "imports": "Calculator", "source": "src/calculator.ts"},
+    {"from": "src/reporter.ts", "imports": "ConsoleLogger", "source": "src/logger.ts"},
+    {"from": "src/calculator.ts", "imports": "ILogger", "source": "src/logger.ts"},
+    {"from": "test/calculator.test.ts", "imports": "Calculator", "source": "src/calculator.ts"},
+    {"from": "test/calculator.test.ts", "imports": "ConsoleLogger", "source": "src/logger.ts"}
+  ],
+  "dynamic_unresolvable": [
+    {
+      "caller_file": "src/calculator.ts",
+      "pattern": "this.logger.log(...)",
+      "reason": "Interface method dispatch — receiver type ILogger, concrete type unknown statically",
+      "expected_classification": "DISPATCHES_INDIRECT"
+    }
+  ]
+}
+
