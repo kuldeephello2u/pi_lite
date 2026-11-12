@@ -1,0 +1,210 @@
+{
+  "corpus_name": "sealed_audit_cpp17_corpus",
+  "version": "1.0.0",
+  "compiler_extra_define": "ENABLE_EXPERIMENTAL_AUDIT",
+  "macro_probe": {
+    "file": "src/templates_and_macros.cpp",
+    "expected_tokens": [
+      "audio::dsp::route_packet(99)"
+    ]
+  },
+  "cases": [
+    {
+      "case_id": "sa_apply_gain_overloads_and_callback",
+      "category": "function_overloads",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/dsp_pipeline.hpp",
+      "target_symbol": "apply_gain",
+      "expected_positive": [
+        {
+          "id": "sa_gain_1arg",
+          "caller_substr": "src/overloads_and_static.cpp::run_overload_and_static_checks",
+          "kind": "direct_caller",
+          "expected_line": 12,
+          "min_confidence": 0.75
+        },
+        {
+          "id": "sa_gain_3arg_default",
+          "caller_substr": "src/overloads_and_static.cpp::run_overload_and_static_checks",
+          "kind": "direct_caller",
+          "expected_line": 13,
+          "min_confidence": 0.75
+        },
+        {
+          "id": "sa_gain_using_reexport",
+          "caller_substr": "src/aliases_and_raii.cpp::run_aliased_pipeline",
+          "kind": "direct_caller",
+          "expected_line": 10,
+          "min_confidence": 0.75
+        },
+        {
+          "id": "sa_gain_test_caller",
+          "caller_substr": "tests/test_dsp_suite.cpp::test_biquad_smoke",
+          "kind": "test_caller",
+          "expected_line": 7,
+          "min_confidence": 0.75
+        }
+      ],
+      "expected_conditional_or_unresolved": [
+        {
+          "id": "sa_gain_callback_ref",
+          "category_override": "function_pointers_and_callbacks",
+          "caller_substr": "src/polymorphism_and_callbacks.cpp::exercise_callback",
+          "kind": "dynamic_dispatch_candidate",
+          "expected_line": 23,
+          "must_not_be_verified_direct": true,
+          "max_confidence": 0.65
+        }
+      ],
+      "expected_negative": [
+        {
+          "forbidden_substr": "unreachable_helper"
+        }
+      ]
+    },
+    {
+      "case_id": "sa_static_default_q_factor",
+      "category": "member_functions_and_static_methods",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/dsp_pipeline.hpp",
+      "target_symbol": "default_q_factor",
+      "expected_positive": [
+        {
+          "id": "sa_static_q_dsp",
+          "caller_substr": "src/overloads_and_static.cpp::run_overload_and_static_checks",
+          "kind": "direct_caller",
+          "expected_line": 14,
+          "min_confidence": 0.75
+        }
+      ],
+      "expected_conditional_or_unresolved": [],
+      "expected_negative": [
+        {
+          "forbidden_substr": "sandbox_audio::BiquadFilter::default_q_factor"
+        }
+      ]
+    },
+    {
+      "case_id": "sa_biquad_process_frame_inheritance_and_template",
+      "category": "inheritance_and_virtual_calls",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/dsp_pipeline.hpp",
+      "target_symbol": "process_frame",
+      "expected_positive": [
+        {
+          "id": "sa_pf_virtual",
+          "caller_substr": "src/polymorphism_and_callbacks.cpp::dispatch_virtual_filter",
+          "kind": "indirect_dispatch",
+          "expected_line": 5,
+          "min_confidence": 0.75
+        },
+        {
+          "id": "sa_pf_concrete",
+          "caller_substr": "src/polymorphism_and_callbacks.cpp::dispatch_concrete_filter",
+          "kind": "direct_caller",
+          "expected_line": 10,
+          "min_confidence": 0.75
+        },
+        {
+          "id": "sa_pf_raii_unique_ptr",
+          "caller_substr": "src/aliases_and_raii.cpp::run_aliased_pipeline",
+          "kind": "direct_caller",
+          "expected_line": 9,
+          "min_confidence": 0.75
+        },
+        {
+          "id": "sa_pf_template_helper",
+          "caller_substr": "include/dsp_pipeline.hpp::run_filter_once",
+          "kind": "direct_caller",
+          "expected_line": 32,
+          "min_confidence": 0.75
+        },
+        {
+          "id": "sa_pf_test_smoke",
+          "caller_substr": "tests/test_dsp_suite.cpp::test_biquad_smoke",
+          "kind": "test_caller",
+          "expected_line": 6,
+          "min_confidence": 0.75
+        }
+      ],
+      "expected_conditional_or_unresolved": [
+        {
+          "id": "sa_pf_unknown_tpl",
+          "category_override": "unknown_or_unresolved_receivers",
+          "caller_substr": "src/templates_and_macros.cpp::probe_unknown_filter",
+          "kind": "unresolved",
+          "expected_line": 7,
+          "must_not_be_verified_direct": true,
+          "max_confidence": 0.5
+        }
+      ],
+      "expected_negative": [
+        {
+          "forbidden_substr": "dispatch_decoy_filter"
+        }
+      ]
+    },
+    {
+      "case_id": "sa_route_packet_alias_and_macro",
+      "category": "macros_and_conditional_compilation",
+      "evaluation_group": "conditional_macro_or_heuristic",
+      "target_file": "include/dsp_pipeline.hpp",
+      "target_symbol": "route_packet",
+      "expected_positive": [
+        {
+          "id": "sa_route_ns_alias",
+          "caller_substr": "src/aliases_and_raii.cpp::run_aliased_pipeline",
+          "kind": "direct_caller",
+          "expected_line": 6,
+          "min_confidence": 0.75
+        }
+      ],
+      "expected_conditional_or_unresolved": [
+        {
+          "id": "sa_route_macro_ifdef",
+          "caller_substr": "src/templates_and_macros.cpp::run_templates_and_macros",
+          "kind": "conditional_compilation_candidate",
+          "max_confidence": 0.7,
+          "note": "Macro expansion DSP_AUDIT_ROUTE(99) under #ifdef ENABLE_EXPERIMENTAL_AUDIT"
+        }
+      ],
+      "expected_negative": []
+    },
+    {
+      "case_id": "sa_biquad_ctor_and_public_api_alias",
+      "category": "using_declarations_and_aliases",
+      "evaluation_group": "static_determinable",
+      "target_file": "include/dsp_pipeline.hpp",
+      "target_symbol": "BiquadFilter",
+      "expected_positive": [
+        {
+          "id": "sa_biquad_public_export",
+          "caller_substr": "include/audio_public_api.hpp",
+          "kind": "package_export_exposure",
+          "min_confidence": 0.9
+        },
+        {
+          "id": "sa_biquad_concrete_ctor",
+          "caller_substr": "src/polymorphism_and_callbacks.cpp::dispatch_concrete_filter",
+          "kind": "direct_caller",
+          "expected_line": 9,
+          "min_confidence": 0.75
+        },
+        {
+          "id": "sa_biquad_test_ctor",
+          "caller_substr": "tests/test_dsp_suite.cpp::test_biquad_smoke",
+          "kind": "test_caller",
+          "expected_line": 4,
+          "min_confidence": 0.75
+        }
+      ],
+      "expected_conditional_or_unresolved": [],
+      "expected_negative": [
+        {
+          "forbidden_substr": "dispatch_decoy_filter"
+        }
+      ]
+    }
+  ]
+}
+

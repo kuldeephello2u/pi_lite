@@ -16,16 +16,102 @@
     "tu_count": 12,
     "error_count": 0,
     "errors": [],
-    "extracted_call_count": 45
+    "extracted_call_count": 45,
+    "cases_ast_matched_calls": 27,
+    "cases_ast_missed_count": 0,
+    "cases_ast_missed_by_pi_lite": [],
+    "pi_lite_verified_outside_ast_count": 1,
+    "pi_lite_verified_outside_ast": [
+      {
+        "case_id": "using_alias_and_reexport",
+        "source": "symbol:dispatch_virtual_sink@src/inheritance_dispatch.cpp",
+        "target": "symbol:ISink::write_record@include/telemetry_core.hpp",
+        "classification": "indirect_dispatch",
+        "line": 5
+      }
+    ]
   },
   "legacy_vs_selective_all_cases_exact_parity": true,
   "high_confidence_fp_count": 1,
+  "high_confidence_fp_breakdown": {
+    "total": 1,
+    "verified_function_call_fp": 0,
+    "package_export_exposure_unlisted_fp": 1,
+    "package_export_exposure_valid_header_alias_count": 1,
+    "other_high_confidence_fp": 0,
+    "by_classification": {
+      "package_export_exposure": 1
+    },
+    "items": [
+      {
+        "case_id": "inheritance_virtual_and_concrete_write_record",
+        "bucket": "package_export_exposure",
+        "classification": "package_export_exposure",
+        "relationship": "exposes_package",
+        "source": "file:include/public_aliases.hpp",
+        "target": "symbol:FileSink",
+        "confidence": 0.95,
+        "valid_header_alias": true
+      }
+    ]
+  },
   "verified_relationships_summary": {
     "tp": 27,
     "fp": 1,
     "fn": 3,
     "precision": 0.9643,
     "recall": 0.9
+  },
+  "function_call_verified_summary": {
+    "tp": 26,
+    "fp": 0,
+    "fn": 3,
+    "precision": 1.0,
+    "recall": 0.8966
+  },
+  "relationship_type_breakdown": {
+    "verified_direct_calls": {
+      "tp": 24,
+      "fp": 0,
+      "fn": 3,
+      "precision": 1.0,
+      "recall": 0.8889
+    },
+    "indirect_dispatch": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "package_export_exposure": {
+      "tp": 1,
+      "fp": 1,
+      "fn": 0,
+      "precision": 0.5,
+      "recall": 1.0
+    },
+    "conditional_candidates": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "heuristic_relationships": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "unresolved_calls": {
+      "tp": 0,
+      "fp": 1,
+      "fn": 0,
+      "precision": 0.0,
+      "recall": 1.0
+    }
   },
   "confidence_class_summary": {
     "verified_direct": {

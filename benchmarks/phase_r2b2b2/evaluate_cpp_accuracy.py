@@ -176,17 +176,19 @@ def evaluate_accuracy_corpus(
         macro_probe=manifest.get("macro_probe"),
     )
     clang_ast_summary: dict[str, Any] = {"available": False, "skipped": not cross_check_clang_ast}
+    ast_calls: list[dict[str, Any]] = []
     if cross_check_clang_ast:
         ast_res = extract_clang_ast_calls(
             corpus_dir,
             extra_defines=((manifest["compiler_extra_define"],) if manifest.get("compiler_extra_define") else ()),
         )
+        ast_calls = list(ast_res.get("calls", []))
         clang_ast_summary = {
             "available": bool(ast_res.get("available")),
             "tu_count": ast_res.get("tu_count", 0),
             "error_count": len(ast_res.get("errors", [])),
             "errors": ast_res.get("errors", []),
-            "extracted_call_count": len(ast_res.get("calls", [])),
+            "extracted_call_count": len(ast_calls),
         }
 
     with tempfile.TemporaryDirectory(prefix="r2b2b2_acc_") as td:
@@ -209,6 +211,10 @@ def evaluate_accuracy_corpus(
             )
         }
         high_confidence_fp_count = 0
+        high_confidence_fp_items: list[dict[str, Any]] = []
+        ast_matched_calls = 0
+        ast_missed_by_pi_lite: list[dict[str, Any]] = []
+        pi_lite_verified_outside_ast: list[dict[str, Any]] = []
         group_totals: dict[str, dict[str, int]] = {
             "static_determinable": {
                 "tp": 0,
@@ -424,6 +430,74 @@ def evaluate_accuracy_corpus(
                     conf_errors.append({"reason": "false_positive_emitted_as_verified", "edge": e})
                     _bump_cat(cat, "incorrect_confidence_count", 1)
                     group_totals[grp]["incorrect_confidence_count"] += 1
+                    src_str = str(e.get("source") or "")
+                    tgt_str = str(e.get("target") or "")
+                    valid_alias: bool | None = None
+                    if ebucket == "package_export_exposure" and src_str.startswith("file:"):
+                        hdr_rel = src_str[len("file:"):].split("@", 1)[0]
+                        hdr_p = corpus_dir / hdr_rel
+                        tgt_short = tgt_str.replace("symbol:", "").split("@", 1)[0].split("::")[-1]
+                        if hdr_p.exists() and tgt_short:
+                            hdr_txt = hdr_p.read_text(encoding="utf-8", errors="ignore")
+                            valid_alias = f"using " in hdr_txt and tgt_short in hdr_txt
+                    high_confidence_fp_items.append({
+                        "case_id": case["case_id"],
+                        "bucket": ebucket,
+                        "classification": e.get("classification"),
+                        "relationship": e.get("relationship"),
+                        "source": src_str,
+                        "target": tgt_str,
+                        "confidence": e.get("confidence"),
+                        "valid_header_alias": valid_alias,
+                    })
+
+            if cross_check_clang_ast and ast_calls:
+                case_ast_calls = [
+                    ac for ac in ast_calls
+                    if ac.get("callee_name") == tsym
+                    and ac.get("callee_file") == tfile
+                    and not str(ac.get("callee_fqn") or "").startswith("<var:")
+                ]
+                for ac in case_ast_calls:
+                    caller_short = str(ac.get("caller_fqn") or "").split("::")[-1]
+                    tu_f = str(ac.get("tu_file") or "")
+                    matched = any(
+                        tu_f in str(e.get("source") or "")
+                        and (not caller_short or caller_short in str(e.get("source") or ""))
+                        for e in non_target_edges
+                    )
+                    if matched:
+                        ast_matched_calls += 1
+                    else:
+                        ast_missed_by_pi_lite.append({
+                            "case_id": case["case_id"],
+                            "tu_file": tu_f,
+                            "caller_fqn": ac.get("caller_fqn"),
+                            "callee_fqn": ac.get("callee_fqn"),
+                            "line": ac.get("line"),
+                            "ast_kind": ac.get("ast_kind"),
+                        })
+                for e in non_target_edges:
+                    if str(e.get("classification") or "") not in ("direct_caller", "test_caller", "indirect_dispatch"):
+                        continue
+                    src = str(e.get("source") or "")
+                    src_file = src.split("@", 1)[1] if "@" in src else ""
+                    src_sym = src.replace("symbol:", "").split("@", 1)[0].split("::")[-1]
+                    if not src_file:
+                        continue
+                    in_ast = any(
+                        str(ac.get("tu_file") or "") == src_file
+                        and str(ac.get("caller_fqn") or "").split("::")[-1] == src_sym
+                        for ac in case_ast_calls
+                    )
+                    if not in_ast:
+                        pi_lite_verified_outside_ast.append({
+                            "case_id": case["case_id"],
+                            "source": src,
+                            "target": e.get("target"),
+                            "classification": e.get("classification"),
+                            "line": (e.get("attributes") or {}).get("line_number"),
+                        })
 
             # Cross-TU subset tally across explicit cross_tu_* / filesink_*_caller items
             for eid in tp_items:
@@ -473,6 +547,50 @@ def evaluate_accuracy_corpus(
                 + conf_class_totals["package_export_exposure"]["fn"]
             ),
         }
+        function_call_verified = {
+            "tp": (
+                conf_class_totals["verified_direct"]["tp"]
+                + conf_class_totals["indirect_dispatch"]["tp"]
+            ),
+            "fp": (
+                conf_class_totals["verified_direct"]["fp"]
+                + conf_class_totals["indirect_dispatch"]["fp"]
+            ),
+            "fn": (
+                conf_class_totals["verified_direct"]["fn"]
+                + conf_class_totals["indirect_dispatch"]["fn"]
+            ),
+        }
+        high_conf_fp_by_cls: dict[str, int] = {}
+        for item in high_confidence_fp_items:
+            bname = str(item.get("bucket") or "other")
+            high_conf_fp_by_cls[bname] = high_conf_fp_by_cls.get(bname, 0) + 1
+        pkg_unlisted_items = [i for i in high_confidence_fp_items if i.get("bucket") == "package_export_exposure"]
+        high_confidence_fp_breakdown = {
+            "total": high_confidence_fp_count,
+            "verified_function_call_fp": sum(
+                1 for i in high_confidence_fp_items if i.get("bucket") in ("verified_direct", "indirect_dispatch")
+            ),
+            "package_export_exposure_unlisted_fp": len(pkg_unlisted_items),
+            "package_export_exposure_valid_header_alias_count": sum(
+                1 for i in pkg_unlisted_items if i.get("valid_header_alias") is True
+            ),
+            "other_high_confidence_fp": sum(
+                1
+                for i in high_confidence_fp_items
+                if i.get("bucket") not in ("verified_direct", "indirect_dispatch", "package_export_exposure")
+            ),
+            "by_classification": high_conf_fp_by_cls,
+            "items": high_confidence_fp_items,
+        }
+        if cross_check_clang_ast and clang_ast_summary.get("available"):
+            clang_ast_summary.update({
+                "cases_ast_matched_calls": ast_matched_calls,
+                "cases_ast_missed_count": len(ast_missed_by_pi_lite),
+                "cases_ast_missed_by_pi_lite": ast_missed_by_pi_lite,
+                "pi_lite_verified_outside_ast_count": len(pi_lite_verified_outside_ast),
+                "pi_lite_verified_outside_ast": pi_lite_verified_outside_ast,
+            })
 
         return {
             "corpus": manifest["corpus_name"],
@@ -481,7 +599,17 @@ def evaluate_accuracy_corpus(
             "clang_ast_cross_check": clang_ast_summary,
             "legacy_vs_selective_all_cases_exact_parity": parity_all_ok,
             "high_confidence_fp_count": high_confidence_fp_count,
+            "high_confidence_fp_breakdown": high_confidence_fp_breakdown,
             "verified_relationships_summary": _finalize_bucket(verified_combined),
+            "function_call_verified_summary": _finalize_bucket(function_call_verified),
+            "relationship_type_breakdown": {
+                "verified_direct_calls": _finalize_bucket(conf_class_totals["verified_direct"]),
+                "indirect_dispatch": _finalize_bucket(conf_class_totals["indirect_dispatch"]),
+                "package_export_exposure": _finalize_bucket(conf_class_totals["package_export_exposure"]),
+                "conditional_candidates": _finalize_bucket(conf_class_totals["conditional"]),
+                "heuristic_relationships": _finalize_bucket(conf_class_totals["heuristic_candidate"]),
+                "unresolved_calls": _finalize_bucket(conf_class_totals["unresolved"]),
+            },
             "confidence_class_summary": {
                 cname: _finalize_bucket(cvals) for cname, cvals in conf_class_totals.items()
             },
@@ -529,7 +657,12 @@ def main() -> None:
         "clang_ast_cross_check": report["clang_ast_cross_check"],
         "parity_ok": report["legacy_vs_selective_all_cases_exact_parity"],
         "high_confidence_fp_count": report["high_confidence_fp_count"],
+        "high_confidence_fp_breakdown": {
+            k: v for k, v in report["high_confidence_fp_breakdown"].items() if k != "items"
+        },
         "verified_relationships_summary": report["verified_relationships_summary"],
+        "function_call_verified_summary": report["function_call_verified_summary"],
+        "relationship_type_breakdown": report["relationship_type_breakdown"],
         "confidence_class_summary": report["confidence_class_summary"],
         "groups_separated": report["groups_separated"],
         "by_category": report["by_category"],

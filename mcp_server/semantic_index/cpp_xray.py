@@ -748,6 +748,7 @@ def extract_cpp_function_callsites(
     eff_ns_aliases = dict(fctx.get("effective_ns_aliases", {}))
     eff_using_decls = dict(fctx.get("effective_using_decls", {}))
     eff_using_namespaces = list(fctx.get("effective_using_namespaces", ()))
+    eff_using_ns_set = set(eff_using_namespaces)
     eff_type_aliases = dict(fctx.get("effective_type_aliases", {}))
 
     local_types, local_fn_ptrs, ctor_paren_idxs, ctor_sites, fn_ptr_params = _scan_locals_and_ctors(
@@ -763,61 +764,112 @@ def extract_cpp_function_callsites(
         or caller_sym_name == "main"
     )
 
-    # Function-body using directives & aliases refine scope progressively by line number
+    # Function-body using directives & aliases refine scope progressively by line number;
+    # store only per-callsite deltas (file-inherited effective scope lives once per file).
     body_ns_aliases = [(a["line"], a["alias"], a["target"]) for a in pre_res.ns_aliases if a["brace_depth"] > 0]
     body_using_decls = [(u["line"], u["short_name"], u["target_fqn"]) for u in pre_res.using_decls if u["brace_depth"] > 0]
     body_using_ns = [(u["line"], u["target_ns"]) for u in pre_res.using_namespaces if u["brace_depth"] > 0]
 
     callsites: list[dict[str, Any]] = []
 
-    def _scope_for_line(ln: int) -> tuple[dict[str, str], dict[str, str], list[str]]:
-        na = dict(eff_ns_aliases)
+    def _scope_delta_for_line(ln: int) -> tuple[dict[str, str], dict[str, str], list[str]]:
+        dna: dict[str, str] = {}
         for lno, al, tgt in body_ns_aliases:
-            if lno <= ln:
-                na[al] = tgt
-        ud = dict(eff_using_decls)
+            if lno <= ln and eff_ns_aliases.get(al) != tgt:
+                dna[al] = tgt
+        dud: dict[str, str] = {}
         for lno, sn, tf in body_using_decls:
-            if lno <= ln:
-                ud[sn] = tf
-        uns = list(eff_using_namespaces)
+            if lno <= ln and eff_using_decls.get(sn) != tf:
+                dud[sn] = tf
+        duns: list[str] = []
         for lno, tns in body_using_ns:
-            if lno <= ln and tns not in uns:
-                uns.append(tns)
-        return na, ud, uns
+            if lno <= ln and tns not in eff_using_ns_set and tns not in duns:
+                duns.append(tns)
+        return dna, dud, duns
 
-    for cs in ctor_sites:
-        na, ud, uns = _scope_for_line(cs["line"])
-        if cs["callee"]:
-            extra_prefilter.add(cs["callee"])
-        callsites.append({
+    def _make_callsite(
+        *,
+        callee_name: str,
+        receiver_expr: str,
+        receiver_bound_type: str | None,
+        arg_count: int | None,
+        arg_types: list[str],
+        line_number: int,
+        is_conditional: bool,
+        conditional_reason: str | None,
+        call_kind: str,
+        dna: dict[str, str],
+        dud: dict[str, str],
+        duns: list[str],
+        is_pointer_call: bool = False,
+        is_dynamic: bool = False,
+        dynamic_kind: str | None = None,
+        scope_qualifier: str = "",
+        is_macro_expanded: bool = False,
+        is_dependent_unresolved: bool = False,
+        bound_fn_target: str | None = None,
+    ) -> dict[str, Any]:
+        meta: dict[str, Any] = {"call_kind": call_kind}
+        if is_pointer_call:
+            meta["is_pointer_call"] = True
+        if fn_ns and fn_ns != file_ns:
+            meta["fn_namespace"] = fn_ns
+        if out_of_line_cls:
+            meta["out_of_line_class"] = out_of_line_cls
+        if scope_qualifier and scope_qualifier != receiver_expr:
+            meta["scope_qualifier"] = scope_qualifier
+        if is_macro_expanded:
+            meta["is_macro_expanded"] = True
+        if is_dependent_unresolved:
+            meta["is_dependent_unresolved"] = True
+        if bound_fn_target:
+            meta["bound_fn_target"] = bound_fn_target
+        if dynamic_kind:
+            meta["dynamic_kind"] = dynamic_kind
+        if dna:
+            meta["local_ns_aliases"] = dna
+        if dud:
+            meta["local_using_decls"] = dud
+        if duns:
+            meta["local_using_namespaces"] = duns
+        return {
             "caller_symbol": caller_sym_name,
             "caller_container": caller_cls_name or None,
-            "callee_name": cs["callee"],
-            "receiver_expr": cs["receiver_expr"],
-            "receiver_bound_type": cs["receiver_bound_type"],
-            "arg_count": cs["arg_count"],
-            "arg_types": cs["arg_types"],
-            "line_number": cs["line"],
+            "callee_name": callee_name,
+            "receiver_expr": receiver_expr,
+            "receiver_bound_type": receiver_bound_type,
+            "arg_count": arg_count,
+            "arg_types": arg_types,
+            "line_number": line_number,
             "is_test": is_test_fn,
-            "is_conditional": cs["is_conditional"],
-            "conditional_reason": "preprocessor" if cs["is_conditional"] else None,
-            "is_dynamic": False,
-            "dynamic_kind": None,
-            "metadata": {
-                "is_pointer_call": False,
-                "receiver_type_raw": cs["receiver_bound_type"],
-                "call_kind": "constructor",
-                "scope_qualifier": cs["scope_qualifier"],
-                "fn_namespace": fn_ns,
-                "out_of_line_class": out_of_line_cls,
-                "is_dependent_unresolved": False,
-                "bound_fn_target": None,
-                "dynamic_kind": None,
-                "local_using_decls": ud,
-                "local_using_namespaces": uns,
-                "local_ns_aliases": na,
-            },
-        })
+            "is_conditional": is_conditional,
+            "conditional_reason": conditional_reason,
+            "is_dynamic": is_dynamic,
+            "dynamic_kind": dynamic_kind,
+            "metadata": meta,
+        }
+
+    for cs in ctor_sites:
+        dna, dud, duns = _scope_delta_for_line(cs["line"])
+        if cs["callee"]:
+            extra_prefilter.add(cs["callee"])
+        callsites.append(
+            _make_callsite(
+                callee_name=cs["callee"],
+                receiver_expr=cs["receiver_expr"],
+                receiver_bound_type=cs["receiver_bound_type"],
+                arg_count=cs["arg_count"],
+                arg_types=cs["arg_types"],
+                line_number=cs["line"],
+                is_conditional=cs["is_conditional"],
+                conditional_reason="preprocessor" if cs["is_conditional"] else None,
+                call_kind="constructor",
+                scope_qualifier=cs["scope_qualifier"],
+                dna=dna,
+                dud=dud,
+                duns=duns,
+            )
+        )
 
     n = len(tokens)
     i = 0
@@ -846,7 +898,7 @@ def extract_cpp_function_callsites(
         is_cond = bool(tok.is_conditional or (ln in pre_res.cond_lines) or is_macro_exp)
         cond_reason = "macro_expansion" if is_macro_exp else ("preprocessor" if is_cond else None)
         close_idx, arg_count, arg_types = _parse_args_slice(tokens, call_open_idx, local_types)
-        na, ud, uns = _scope_for_line(ln)
+        dna, dud, duns = _scope_delta_for_line(ln)
 
         # Look backward for `.`, `->`, `::`, or `new`
         prev = tokens[i - 1].val if i > 0 else ""
@@ -860,7 +912,6 @@ def extract_cpp_function_callsites(
         if member_op_idx != -1:
             # Extract receiver chain backward, stopping on all C++ binary/statement operators
             r_idx = member_op_idx - 1
-            is_new_tmp = False
             if r_idx >= 0 and tokens[r_idx].val == ")":
                 # Chained temporary like `FrameCodec().encode(...)`
                 open_tmp = _find_matching_delim_back(tokens, r_idx, ")", "(")
@@ -890,36 +941,25 @@ def extract_cpp_function_callsites(
                 for p in norm_raw.split("::"):
                     if p:
                         extra_prefilter.add(p)
-            callsites.append({
-                "caller_symbol": caller_sym_name,
-                "caller_container": caller_cls_name or None,
-                "callee_name": callee_name,
-                "receiver_expr": rec_expr,
-                "receiver_bound_type": norm_raw or raw_bound or None,
-                "arg_count": arg_count,
-                "arg_types": arg_types,
-                "line_number": ln,
-                "is_test": is_test_fn,
-                "is_conditional": is_cond,
-                "conditional_reason": cond_reason,
-                "is_dynamic": False,
-                "dynamic_kind": None,
-                "metadata": {
-                    "is_pointer_call": prev == "->",
-                    "receiver_type_raw": raw_bound,
-                    "call_kind": "member",
-                    "scope_qualifier": "",
-                    "fn_namespace": fn_ns,
-                    "out_of_line_class": out_of_line_cls,
-                    "is_macro_expanded": is_macro_exp,
-                    "is_dependent_unresolved": is_dep_unres,
-                    "bound_fn_target": None,
-                    "dynamic_kind": None,
-                    "local_using_decls": ud,
-                    "local_using_namespaces": uns,
-                    "local_ns_aliases": na,
-                },
-            })
+            callsites.append(
+                _make_callsite(
+                    callee_name=callee_name,
+                    receiver_expr=rec_expr,
+                    receiver_bound_type=norm_raw or raw_bound or None,
+                    arg_count=arg_count,
+                    arg_types=arg_types,
+                    line_number=ln,
+                    is_conditional=is_cond,
+                    conditional_reason=cond_reason,
+                    call_kind="member",
+                    is_pointer_call=prev == "->",
+                    is_macro_expanded=is_macro_exp,
+                    is_dependent_unresolved=is_dep_unres,
+                    dna=dna,
+                    dud=dud,
+                    duns=duns,
+                )
+            )
         elif prev == "::":
             # Walk backward to collect full qualification chain `a::b::c::callee`
             q_parts: list[str] = []
@@ -938,133 +978,91 @@ def extract_cpp_function_callsites(
             for qp in scope_qual.split("::"):
                 if qp:
                     extra_prefilter.add(qp)
-            callsites.append({
-                "caller_symbol": caller_sym_name,
-                "caller_container": caller_cls_name or None,
-                "callee_name": callee_name,
-                "receiver_expr": scope_qual,
-                "receiver_bound_type": scope_qual or None,
-                "arg_count": arg_count,
-                "arg_types": arg_types,
-                "line_number": ln,
-                "is_test": is_test_fn,
-                "is_conditional": is_cond,
-                "conditional_reason": cond_reason,
-                "is_dynamic": False,
-                "dynamic_kind": None,
-                "metadata": {
-                    "is_pointer_call": False,
-                    "receiver_type_raw": scope_qual,
-                    "call_kind": "constructor" if is_ctor else "qualified_scope",
-                    "scope_qualifier": scope_qual,
-                    "fn_namespace": fn_ns,
-                    "out_of_line_class": out_of_line_cls,
-                    "is_macro_expanded": is_macro_exp,
-                    "is_dependent_unresolved": False,
-                    "bound_fn_target": None,
-                    "dynamic_kind": None,
-                    "local_using_decls": ud,
-                    "local_using_namespaces": uns,
-                    "local_ns_aliases": na,
-                },
-            })
+            callsites.append(
+                _make_callsite(
+                    callee_name=callee_name,
+                    receiver_expr=scope_qual,
+                    receiver_bound_type=scope_qual or None,
+                    arg_count=arg_count,
+                    arg_types=arg_types,
+                    line_number=ln,
+                    is_conditional=is_cond,
+                    conditional_reason=cond_reason,
+                    call_kind="constructor" if is_ctor else "qualified_scope",
+                    scope_qualifier=scope_qual,
+                    is_macro_expanded=is_macro_exp,
+                    dna=dna,
+                    dud=dud,
+                    duns=duns,
+                )
+            )
         else:
             # Unqualified call: bound function pointer, unbound fn pointer param, `new T()`, or free/method call
             if callee_name in local_fn_ptrs:
                 target_fq = local_fn_ptrs[callee_name]
                 short_target = target_fq.split("::")[-1]
                 extra_prefilter.add(short_target)
-                callsites.append({
-                    "caller_symbol": caller_sym_name,
-                    "caller_container": caller_cls_name or None,
-                    "callee_name": short_target,
-                    "receiver_expr": callee_name,
-                    "receiver_bound_type": target_fq,
-                    "arg_count": arg_count,
-                    "arg_types": arg_types,
-                    "line_number": ln,
-                    "is_test": is_test_fn,
-                    "is_conditional": is_cond,
-                    "conditional_reason": cond_reason,
-                    "is_dynamic": True,
-                    "dynamic_kind": "bound_fn_ptr",
-                    "metadata": {
-                        "is_pointer_call": True,
-                        "receiver_type_raw": target_fq,
-                        "call_kind": "fn_ptr",
-                        "scope_qualifier": "",
-                        "fn_namespace": fn_ns,
-                        "is_macro_expanded": is_macro_exp,
-                        "is_dependent_unresolved": False,
-                        "bound_fn_target": target_fq,
-                        "dynamic_kind": "bound_fn_ptr",
-                        "local_using_decls": ud,
-                        "local_using_namespaces": uns,
-                        "local_ns_aliases": na,
-                    },
-                })
+                callsites.append(
+                    _make_callsite(
+                        callee_name=short_target,
+                        receiver_expr=callee_name,
+                        receiver_bound_type=target_fq,
+                        arg_count=arg_count,
+                        arg_types=arg_types,
+                        line_number=ln,
+                        is_conditional=is_cond,
+                        conditional_reason=cond_reason,
+                        call_kind="fn_ptr",
+                        is_pointer_call=True,
+                        is_dynamic=True,
+                        dynamic_kind="bound_fn_ptr",
+                        is_macro_expanded=is_macro_exp,
+                        bound_fn_target=target_fq,
+                        dna=dna,
+                        dud=dud,
+                        duns=duns,
+                    )
+                )
             elif callee_name in fn_ptr_params:
-                callsites.append({
-                    "caller_symbol": caller_sym_name,
-                    "caller_container": caller_cls_name or None,
-                    "callee_name": callee_name,
-                    "receiver_expr": callee_name,
-                    "receiver_bound_type": None,
-                    "arg_count": arg_count,
-                    "arg_types": arg_types,
-                    "line_number": ln,
-                    "is_test": is_test_fn,
-                    "is_conditional": is_cond,
-                    "conditional_reason": cond_reason,
-                    "is_dynamic": True,
-                    "dynamic_kind": "unbound_fn_ptr",
-                    "metadata": {
-                        "is_pointer_call": True,
-                        "receiver_type_raw": "",
-                        "call_kind": "fn_ptr",
-                        "scope_qualifier": "",
-                        "fn_namespace": fn_ns,
-                        "is_macro_expanded": is_macro_exp,
-                        "is_dependent_unresolved": False,
-                        "bound_fn_target": None,
-                        "dynamic_kind": "unbound_fn_ptr",
-                        "local_using_decls": ud,
-                        "local_using_namespaces": uns,
-                        "local_ns_aliases": na,
-                    },
-                })
+                callsites.append(
+                    _make_callsite(
+                        callee_name=callee_name,
+                        receiver_expr=callee_name,
+                        receiver_bound_type=None,
+                        arg_count=arg_count,
+                        arg_types=arg_types,
+                        line_number=ln,
+                        is_conditional=is_cond,
+                        conditional_reason=cond_reason,
+                        call_kind="fn_ptr",
+                        is_pointer_call=True,
+                        is_dynamic=True,
+                        dynamic_kind="unbound_fn_ptr",
+                        is_macro_expanded=is_macro_exp,
+                        dna=dna,
+                        dud=dud,
+                        duns=duns,
+                    )
+                )
             else:
                 extra_prefilter.add(callee_name)
-                callsites.append({
-                    "caller_symbol": caller_sym_name,
-                    "caller_container": caller_cls_name or None,
-                    "callee_name": callee_name,
-                    "receiver_expr": "",
-                    "receiver_bound_type": None,
-                    "arg_count": arg_count,
-                    "arg_types": arg_types,
-                    "line_number": ln,
-                    "is_test": is_test_fn,
-                    "is_conditional": is_cond,
-                    "conditional_reason": cond_reason,
-                    "is_dynamic": False,
-                    "dynamic_kind": None,
-                    "metadata": {
-                        "is_pointer_call": False,
-                        "receiver_type_raw": "",
-                        "call_kind": "unqualified",
-                        "scope_qualifier": "",
-                        "fn_namespace": fn_ns,
-                        "out_of_line_class": out_of_line_cls,
-                        "is_macro_expanded": is_macro_exp,
-                        "is_dependent_unresolved": False,
-                        "bound_fn_target": None,
-                        "dynamic_kind": None,
-                        "local_using_decls": ud,
-                        "local_using_namespaces": uns,
-                        "local_ns_aliases": na,
-                    },
-                })
+                callsites.append(
+                    _make_callsite(
+                        callee_name=callee_name,
+                        receiver_expr="",
+                        receiver_bound_type=None,
+                        arg_count=arg_count,
+                        arg_types=arg_types,
+                        line_number=ln,
+                        is_conditional=is_cond,
+                        conditional_reason=cond_reason,
+                        call_kind="unqualified",
+                        is_macro_expanded=is_macro_exp,
+                        dna=dna,
+                        dud=dud,
+                        duns=duns,
+                    )
+                )
         i = call_open_idx + 1
 
     return callsites, extra_prefilter
@@ -1257,6 +1255,7 @@ def classify_cpp_callsite_target(
     is_subtype_fn: Any,
     primary_target_type: str,
     file_namespace: str,
+    file_scope: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Decide whether a callsite targets the queried C++ symbol and with what confidence.
 
@@ -1270,9 +1269,19 @@ def classify_cpp_callsite_target(
     rec_clean = _norm_base_type_with_qual(rec_type) or (CppSemanticAdapter._normalize_type(rec_type) or "")
     rec_short = rec_clean.split("::")[-1] if rec_clean else ""
     fn_ns = str(cs_meta.get("fn_namespace") or file_namespace or "")
-    local_aliases = cs_meta.get("local_ns_aliases") or {}
-    local_using_decls = cs_meta.get("local_using_decls") or {}
-    local_using_ns = list(cs_meta.get("local_using_namespaces") or ())
+    fs = file_scope or {}
+    base_aliases = fs.get("ns_aliases") or {}
+    delta_aliases = cs_meta.get("local_ns_aliases") or {}
+    local_aliases = {**base_aliases, **delta_aliases} if delta_aliases else base_aliases
+    base_using_decls = fs.get("using_decls") or {}
+    delta_using_decls = cs_meta.get("local_using_decls") or {}
+    local_using_decls = {**base_using_decls, **delta_using_decls} if delta_using_decls else base_using_decls
+    base_using_ns = fs.get("using_namespaces") or ()
+    delta_using_ns = cs_meta.get("local_using_namespaces") or ()
+    local_using_ns = list(base_using_ns)
+    for uns_item in delta_using_ns:
+        if uns_item not in local_using_ns:
+            local_using_ns.append(uns_item)
 
     # 1. Bound function pointer call (`op(seed)` / `cb(v)`)
     if cs.get("is_dynamic") and cs_meta.get("dynamic_kind") == "bound_fn_ptr":
@@ -1387,7 +1396,7 @@ def classify_cpp_callsite_target(
 
     # 5. Qualified scope call (`ns::sym(...)`, `alias::sym(...)`, `Class::static_m(...)`)
     if call_kind == "qualified_scope":
-        sq = str(cs_meta.get("scope_qualifier") or "")
+        sq = str(cs_meta.get("scope_qualifier") or rec_expr or "")
         resolved_sq = resolve_cpp_scope_qualifier(sq, fn_ns, local_aliases)
         # First check `using api::emit_event;` re-export aliases (`resolved_sq::callee` -> `target_fqn`)
         reexport_key = f"{resolved_sq}::{callee}" if resolved_sq else callee

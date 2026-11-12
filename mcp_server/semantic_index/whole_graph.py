@@ -1893,12 +1893,20 @@ def _extract_cpp_workspace(
                 if part and len(part) <= 80:
                     extra_prefilter.add(part)
 
+        eff_scope: dict[str, Any] = {}
+        if fscope.get("effective_ns_aliases"):
+            eff_scope["ns_aliases"] = dict(fscope["effective_ns_aliases"])
+        if fscope.get("effective_using_decls"):
+            eff_scope["using_decls"] = dict(fscope["effective_using_decls"])
+        if fscope.get("effective_using_namespaces"):
+            eff_scope["using_namespaces"] = list(fscope["effective_using_namespaces"])
+
         toks = file_tokens_cache.get(rel_path, [])
         prefilter_tokens = sorted(
             {t.val for t in toks if t.kind == "IDENT" and len(t.val) <= 80}
             | {t for t in extra_prefilter if len(t) <= 80}
         )
-        data.file_metadata[rel_path] = {
+        file_meta_entry: dict[str, Any] = {
             "language": "cpp",
             "namespace": tree.namespace,
             "stem": abs_path.stem,
@@ -1920,6 +1928,9 @@ def _extract_cpp_workspace(
                 for c_name, c_obj in tree.classes.items()
             },
         }
+        if eff_scope:
+            file_meta_entry["effective_scope"] = eff_scope
+        data.file_metadata[rel_path] = file_meta_entry
 
     data.parse_ms = round((time.perf_counter() - t0) * 1000.0, 3)
     return data
@@ -4510,6 +4521,8 @@ def _prepare_cpp_projection_rows(
         compact_ctx: dict[str, Any] = {"language": "cpp"}
         if meta.get("namespace"):
             compact_ctx["namespace"] = meta["namespace"]
+        if meta.get("effective_scope"):
+            compact_ctx["effective_scope"] = meta["effective_scope"]
         if audit_classes:
             compact_ctx["audit_classes"] = audit_classes
             if meta.get("includes"):
@@ -8409,6 +8422,7 @@ class WholeGraphQueryEngine:
                     is_subtype_fn=_cpp_is_subtype,
                     primary_target_type=primary_target_type,
                     file_namespace=str(ctx.get("namespace") or ""),
+                    file_scope=ctx.get("effective_scope"),
                 )
                 action = decision["action"]
                 if action == "skip":
@@ -9120,7 +9134,10 @@ class WholeGraphQueryEngine:
             """,
             (gen_id,),
         ).fetchall():
-            calls_by_file.setdefault(str(cs_r[0]), []).append({
+            cf = str(cs_r[0])
+            if cf not in scan_files or cs_r[3] not in norm_target_set:
+                continue
+            calls_by_file.setdefault(cf, []).append({
                 "caller_symbol": cs_r[1],
                 "caller_container": cs_r[2],
                 "callee": cs_r[3],
@@ -9138,6 +9155,7 @@ class WholeGraphQueryEngine:
         file_audit_ctx = {
             cf_rel: {
                 "namespace": (m := file_metas.get(cf_rel, {})).get("namespace", ""),
+                "effective_scope": m.get("effective_scope") or {},
                 "includes": m.get("includes", ()),
                 "audit_classes": {
                     cn: cs

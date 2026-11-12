@@ -362,3 +362,44 @@ def test_heldout_cpp17_corpus_semantic_precision_and_parity() -> None:
     assert summary["verified_relationships_summary"]["precision"] >= 0.90
     assert summary["verified_relationships_summary"]["recall"] >= 0.90
     assert summary["confidence_class_summary"]["verified_direct"]["precision"] == 1.0
+    assert summary["function_call_verified_summary"]["precision"] == 1.0
+    assert summary["high_confidence_fp_breakdown"]["verified_function_call_fp"] == 0
+    assert (
+        summary["high_confidence_fp_breakdown"]["package_export_exposure_valid_header_alias_count"]
+        == summary["high_confidence_fp_breakdown"]["package_export_exposure_unlisted_fp"]
+    )
+
+
+def test_cpp_corpus_sha256_manifests_and_callsite_scope_compaction(tmp_path: Path) -> None:
+    import hashlib
+    import json
+    import sqlite3
+    from mcp_server.semantic_index.whole_graph import WholeGraphIndexBuilder, WholeGraphIndexStore
+
+    fix_root = PI_LITE_ROOT / "tests" / "fixtures" / "fix_cpp_xray"
+    for manifest_name in ("heldout_cpp17_corpus.sha256", "sealed_audit_cpp17_corpus.sha256"):
+        mpath = fix_root / manifest_name
+        assert mpath.exists(), f"Missing {manifest_name}"
+        lines = [ln.strip() for ln in mpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        assert len(lines) >= 10
+        for ln in lines:
+            digest, rel = ln.split(None, 1)
+            target = PI_LITE_ROOT / rel.strip()
+            assert target.exists(), f"Missing hashed file {rel}"
+            assert hashlib.sha256(target.read_bytes()).hexdigest() == digest
+
+    db_path = tmp_path / "compact.db"
+    store = WholeGraphIndexStore(db_path, enable_cpp_projections=True)
+    WholeGraphIndexBuilder(store).build_full(HELDOUT_CORPUS_DIR, "cpp")
+    with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
+        rows = conn.execute("SELECT metadata_json FROM graph_callsites").fetchall()
+        assert len(rows) > 0
+        for (raw_meta,) in rows:
+            meta = json.loads(raw_meta)
+            assert "effective_ns_aliases" not in meta
+            assert "effective_using_decls" not in meta
+            assert "effective_using_namespaces" not in meta
+        file_meta_rows = conn.execute("SELECT metadata_json FROM graph_file_metadata").fetchall()
+        assert any("effective_scope" in json.loads(r[0]) for r in file_meta_rows)
+        ctx_rows = conn.execute("SELECT ctx_json FROM wg_cpp_file_ctx").fetchall()
+        assert any("effective_scope" in json.loads(r[0]) for r in ctx_rows)

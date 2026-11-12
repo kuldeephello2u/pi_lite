@@ -109,16 +109,21 @@ def extract_clang_ast_calls(
             if isinstance(child, dict):
                 _index_decls(child, next_ns, node_file)
 
-    def _find_callee_ref(call_node: dict[str, Any]) -> tuple[str | None, str | None]:
+    def _find_callee_ref(call_node: dict[str, Any]) -> tuple[str | None, str | None, str]:
         ckind = str(call_node.get("kind") or "")
         if ckind == "CXXConstructExpr":
             qt = str((call_node.get("type") or {}).get("qualType") or "")
             base = qt.split("<")[0].strip()
             short = base.split("::")[-1]
-            return base, short
+            cfile = ""
+            for dm in decl_fqn.values():
+                if dm.get("name") == short and dm.get("kind") == "CXXConstructorDecl" and dm.get("file"):
+                    cfile = dm["file"]
+                    break
+            return base, short, cfile
         inner = call_node.get("inner") or []
         if not inner:
-            return None, None
+            return None, None, ""
         first = inner[0]
         q: list[dict[str, Any]] = [first] if isinstance(first, dict) else []
         while q:
@@ -129,27 +134,27 @@ def extract_clang_ast_calls(
                 rd_id = rd if isinstance(rd, str) else (str(rd.get("id") or "") if isinstance(rd, dict) else "")
                 if rd_id and rd_id in decl_fqn:
                     meta = decl_fqn[rd_id]
-                    return meta["fqn"], meta["name"]
+                    return meta["fqn"], meta["name"], meta.get("file", "")
                 nm = str(cur.get("name") or "").lstrip("->.")
                 if isinstance(rd, dict) and rd.get("name"):
-                    return str(rd["name"]), str(rd["name"])
-                return nm or None, nm or None
+                    return str(rd["name"]), str(rd["name"]), ""
+                return nm or None, nm or None, ""
             if k == "DeclRefExpr":
                 rd = cur.get("referencedDecl") or {}
                 if isinstance(rd, dict):
                     did = str(rd.get("id") or "")
                     if did in decl_fqn:
                         meta = decl_fqn[did]
-                        return meta["fqn"], meta["name"]
+                        return meta["fqn"], meta["name"], meta.get("file", "")
                     if rd.get("kind") in ("ParmVarDecl", "VarDecl"):
-                        return f"<var:{rd.get('name')}>", str(rd.get("name") or "")
+                        return f"<var:{rd.get('name')}>", str(rd.get("name") or ""), ""
                     if rd.get("name"):
-                        return str(rd["name"]), str(rd["name"])
+                        return str(rd["name"]), str(rd["name"]), ""
             if k in ("ImplicitCastExpr", "ParenExpr", "MaterializeTemporaryExpr", "CXXBindTemporaryExpr"):
                 for c in cur.get("inner", ()):
                     if isinstance(c, dict):
                         q.append(c)
-        return None, None
+        return None, None, ""
 
     def _walk_calls(
         node: dict[str, Any],
@@ -177,13 +182,14 @@ def extract_clang_ast_calls(
         rel_here = _rel_if_in_corpus(node_file, corpus_resolved)
         if next_fn and next_fn_in_corpus and rel_here == tu_rel:
             if kind in ("CallExpr", "CXXMemberCallExpr", "CXXConstructExpr"):
-                callee_fqn, callee_name = _find_callee_ref(node)
+                callee_fqn, callee_name, callee_file = _find_callee_ref(node)
                 if callee_fqn and callee_name and not callee_name.startswith("_") and not callee_fqn.startswith(("std::", "const std::")):
                     calls.append({
                         "tu_file": tu_rel,
                         "caller_fqn": next_fn,
                         "callee_fqn": callee_fqn,
                         "callee_name": callee_name,
+                        "callee_file": callee_file,
                         "ast_kind": kind,
                         "line": line_now,
                         "in_template": next_in_tpl,
@@ -199,6 +205,7 @@ def extract_clang_ast_calls(
                             "caller_fqn": next_fn,
                             "callee_fqn": meta["fqn"],
                             "callee_name": meta["name"],
+                            "callee_file": meta.get("file", ""),
                             "ast_kind": "FunctionDeclRef",
                             "line": line_now,
                             "in_template": next_in_tpl,
