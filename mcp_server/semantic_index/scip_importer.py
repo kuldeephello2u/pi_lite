@@ -1087,6 +1087,7 @@ class ScipBundleImporter:
         require_complete_provenance: bool = False,
         require_project_root: bool = False,
         require_authoritative_source: bool = False,
+        build_config_metadata: Optional[Mapping[str, Any]] = None,
         fault_inject_stage: Optional[str] = None,
     ) -> ScipImportMetrics:
         scip_p = Path(scip_path)
@@ -1100,6 +1101,7 @@ class ScipBundleImporter:
             require_complete_provenance=require_complete_provenance,
             require_project_root=require_project_root,
             require_authoritative_source=require_authoritative_source,
+            build_config_metadata=build_config_metadata,
             fault_inject_stage=fault_inject_stage,
         )
 
@@ -1113,6 +1115,7 @@ class ScipBundleImporter:
         require_complete_provenance: bool = False,
         require_project_root: bool = False,
         require_authoritative_source: bool = False,
+        build_config_metadata: Optional[Mapping[str, Any]] = None,
         fault_inject_stage: Optional[str] = None,
     ) -> ScipImportMetrics:
         t_start = time.perf_counter()
@@ -1570,17 +1573,27 @@ class ScipBundleImporter:
 
         extract_ms = round((time.perf_counter() - t_ext0) * 1000.0, 3)
 
-        # Deterministic generation ID bound to workspace + source snapshot + bundle digest + schema
-        gen_id = _sha256_bytes(
-            "|".join([
-                ws_id,
-                live_snap.digest(),
-                bundle_sha,
-                SCIP_BRIDGE_SCHEMA_VERSION,
-                provider_name,
-                provider_version,
-            ]).encode("utf-8")
-        )
+        build_cfg_dict = dict(build_config_metadata) if build_config_metadata else None
+        gen_meta = {
+            "tool_arguments": list(meta.tool_arguments) if meta else [],
+            "external_symbols_count": len(scip_index.external_symbols),
+            "duplicate_symbols_count": duplicate_symbols_count,
+        }
+        if build_cfg_dict is not None:
+            gen_meta["build_config"] = build_cfg_dict
+
+        # Deterministic generation ID bound to workspace + source snapshot + bundle digest + schema (+ build config)
+        gen_id_parts = [
+            ws_id,
+            live_snap.digest(),
+            bundle_sha,
+            SCIP_BRIDGE_SCHEMA_VERSION,
+            provider_name,
+            provider_version,
+        ]
+        if build_cfg_dict and build_cfg_dict.get("build_config_sha256"):
+            gen_id_parts.append(str(build_cfg_dict["build_config_sha256"]))
+        gen_id = _sha256_bytes("|".join(gen_id_parts).encode("utf-8"))
 
         # 4. Atomic SQLite publication (BUILDING -> VALIDATED -> ACTIVE)
         t_per0 = time.perf_counter()
@@ -1618,14 +1631,7 @@ class ScipBundleImporter:
                     raw_project_root,
                     len(doc_rows),
                     len(skipped_external),
-                    json.dumps(
-                        {
-                            "tool_arguments": list(meta.tool_arguments) if meta else [],
-                            "external_symbols_count": len(scip_index.external_symbols),
-                            "duplicate_symbols_count": duplicate_symbols_count,
-                        },
-                        sort_keys=True,
-                    ),
+                    json.dumps(gen_meta, sort_keys=True),
                     _utc_now_iso(),
                 ),
             )

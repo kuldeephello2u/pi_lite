@@ -6,9 +6,11 @@ without creating a duplicate SCIP decoder or graph store.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -35,6 +37,71 @@ _SCIP_DISAMBIG_RE = re.compile(r"\([0-9a-fA-F]+\)\.?$")
 def is_scip_evidence_enabled() -> bool:
     """Return True only when explicit opt-in ``PI_LITE_SCIP_ENABLED`` is enabled."""
     return os.environ.get("PI_LITE_SCIP_ENABLED", "0").strip().lower() in ("1", "true", "yes")
+
+
+def compute_build_config_fingerprint(
+    workspace_root: Path | str,
+    *,
+    compdb_path: Path | str | None = None,
+    compiler_version: str = "",
+    extra_defines: tuple[str, ...] | list[str] = (),
+) -> dict[str, Any]:
+    """Compute a deterministic fingerprint of semantic C/C++ build configuration inputs."""
+    root = Path(workspace_root).resolve()
+    cc_path = Path(compdb_path).resolve() if compdb_path else (root / "compile_commands.json")
+    try:
+        compdb_rel = cc_path.relative_to(root).as_posix()
+    except ValueError:
+        compdb_rel = str(cc_path)
+
+    compdb_present = cc_path.is_file()
+    compdb_sha256 = ""
+    norm_entries: list[dict[str, Any]] = []
+    if compdb_present:
+        raw_bytes = cc_path.read_bytes()
+        compdb_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+        try:
+            parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+            if isinstance(parsed, list):
+                for ent in parsed:
+                    if not isinstance(ent, dict):
+                        continue
+                    raw_args = ent.get("arguments")
+                    if isinstance(raw_args, list):
+                        tokens = [str(a) for a in raw_args]
+                    elif isinstance(ent.get("command"), str):
+                        tokens = shlex.split(ent["command"])
+                    else:
+                        tokens = []
+                    norm_entries.append({
+                        "file": _normalize_rel(str(ent.get("file", "")), root),
+                        "directory": _normalize_rel(str(ent.get("directory", "")), root),
+                        "arguments": tokens,
+                    })
+                norm_entries.sort(key=lambda e: (e["file"], e["directory"], tuple(e["arguments"])))
+        except Exception:
+            norm_entries = []
+
+    eff_compiler_ver = os.environ.get("PI_LITE_COMPILER_VERSION_OVERRIDE") or str(compiler_version or "")
+    norm_defines = sorted({str(d) for d in extra_defines if d})
+    payload = {
+        "compdb_present": compdb_present,
+        "compdb_rel_path": compdb_rel,
+        "compdb_sha256": compdb_sha256,
+        "compiler_version": eff_compiler_ver,
+        "extra_defines": norm_defines,
+        "entries": norm_entries,
+    }
+    cfg_sha256 = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+    return {
+        "build_config_sha256": cfg_sha256,
+        "compdb_present": compdb_present,
+        "compdb_rel_path": compdb_rel,
+        "compdb_sha256": compdb_sha256,
+        "compiler_version": eff_compiler_ver,
+        "extra_defines": norm_defines,
+        "tu_count": len(norm_entries),
+    }
 
 
 def _normalize_rel(path: str, workspace_root: Path) -> str:
@@ -381,6 +448,12 @@ def build_clang18_scip_db(
         ),
         documents=tuple(docs),
     )
+    build_cfg = compute_build_config_fingerprint(
+        root,
+        compdb_path=cc_file if cc_file.is_file() else None,
+        compiler_version="18.1.3",
+        extra_defines=extra_defines,
+    )
     scip_bytes = encode_scip_index(idx)
     target_db = Path(db_path) if db_path else (root / DEFAULT_SCIP_DB_REL)
     store = ScipBridgeStore(target_db)
@@ -392,11 +465,13 @@ def build_clang18_scip_db(
         require_complete_provenance=True,
         require_project_root=True,
         require_authoritative_source=True,
+        build_config_metadata=build_cfg,
     )
     return {
         "status": "OK",
         "provider": CLANG18_BRIDGE_PROVIDER,
         "db_path": str(target_db),
+        "build_config_sha256": build_cfg["build_config_sha256"],
         "tu_count": len(tu_commands),
         "definitions": len(defs),
         "occurrences_imported": getattr(imp, "occurrences_count", 0),
@@ -467,6 +542,11 @@ def build_scip_clang_db(
             }
         scip_bytes = out_scip.read_bytes()
 
+    build_cfg = compute_build_config_fingerprint(
+        root,
+        compdb_path=cc_file,
+        compiler_version="0.4.1",
+    )
     t_imp0 = time.perf_counter()
     store = ScipBridgeStore(target_db)
     importer = ScipBundleImporter(store)
@@ -477,6 +557,7 @@ def build_scip_clang_db(
         require_complete_provenance=False,
         require_project_root=True,
         require_authoritative_source=True,
+        build_config_metadata=build_cfg,
     )
     scip_import_ms = (time.perf_counter() - t_imp0) * 1000.0
     return {
@@ -485,6 +566,7 @@ def build_scip_clang_db(
         "provider_version": getattr(imp, "provider_version", ""),
         "provenance_completeness": getattr(imp, "provenance_completeness", ""),
         "db_path": str(target_db),
+        "build_config_sha256": build_cfg["build_config_sha256"],
         "scip_bytes": len(scip_bytes),
         "indexed_docs_count": getattr(imp, "indexed_docs_count", 0),
         "symbols_count": getattr(imp, "symbols_count", 0),
@@ -543,21 +625,63 @@ def apply_scip_evidence(report: UnifiedImpactReport, query: UnifiedImpactQuery) 
 
     try:
         active_provider = ""
+        stored_build_cfg: dict[str, Any] | None = None
         try:
             import sqlite3
             with sqlite3.connect(db_path) as conn:
                 row = conn.execute(
                     """
-                    SELECT g.provider_name
+                    SELECT g.provider_name, g.metadata_json
                     FROM scip_generations g
                     JOIN active_scip_generation a ON a.generation_id = g.generation_id
                     LIMIT 1
                     """
                 ).fetchone()
-                if row and row[0]:
-                    active_provider = str(row[0])
+                if row:
+                    if row[0]:
+                        active_provider = str(row[0])
+                    if row[1]:
+                        meta_obj = json.loads(str(row[1]))
+                        if isinstance(meta_obj, dict) and isinstance(meta_obj.get("build_config"), dict):
+                            stored_build_cfg = meta_obj["build_config"]
         except Exception:
             active_provider = ""
+            stored_build_cfg = None
+
+        if stored_build_cfg is not None:
+            stored_sha = str(stored_build_cfg.get("build_config_sha256") or "")
+            compdb_rel = str(stored_build_cfg.get("compdb_rel_path") or "compile_commands.json")
+            cc_cand = Path(compdb_rel)
+            if not cc_cand.is_absolute():
+                cc_cand = root / cc_cand
+            live_cfg = compute_build_config_fingerprint(
+                root,
+                compdb_path=cc_cand,
+                compiler_version=str(stored_build_cfg.get("compiler_version") or ""),
+                extra_defines=tuple(stored_build_cfg.get("extra_defines") or ()),
+            )
+            live_sha = str(live_cfg.get("build_config_sha256") or "")
+            if not stored_sha or live_sha != stored_sha:
+                reason = f"BUILD_CONFIG_MISMATCH:expected={stored_sha[:12]}:actual={live_sha[:12]}"
+                report.warnings.append(
+                    ImpactWarning(
+                        code="SCIP_EVIDENCE_BUILD_CONFIG_STALE",
+                        message=f"SCIP bridge rejected ({reason}); serving unverified native baseline.",
+                        severity="warning",
+                    ).to_dict()
+                )
+                report.metrics["scip_reconciliation"] = {
+                    "status": "REJECTED_BUILD_CONFIG_STALE",
+                    "reason": reason,
+                    "fallback": "NATIVE_ONLY_BUILD_CONFIG_STALE",
+                    "fallback_honesty": {
+                        "scip_verified": False,
+                        "native_heuristics_unverified": True,
+                        "coverage_limitation": "Compilation configuration changed since SCIP index build; serving unverified native baseline.",
+                    },
+                }
+                return
+
         store = ScipBridgeStore(db_path)
         scip_res = store.query_target(
             root,
