@@ -138,6 +138,8 @@ test_v6_upgrades.py
 **/.cursor/
 .system_generated/
 **/.system_generated/
+.tools/
+**/.tools/
 
 # Compiled Binaries & Build Artifacts
 **/*.exe
