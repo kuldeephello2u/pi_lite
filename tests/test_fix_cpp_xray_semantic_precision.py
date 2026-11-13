@@ -403,3 +403,81 @@ def test_cpp_corpus_sha256_manifests_and_callsite_scope_compaction(tmp_path: Pat
         assert any("effective_scope" in json.loads(r[0]) for r in file_meta_rows)
         ctx_rows = conn.execute("SELECT ctx_json FROM wg_cpp_file_ctx").fetchall()
         assert any("effective_scope" in json.loads(r[0]) for r in ctx_rows)
+
+
+def test_cpp_namespace_collision_and_qualified_inheritance_isolation(tmp_path: Path) -> None:
+    files = {
+        "include/dsp_a.hpp": """#pragma once
+namespace alpha {
+class IFilter {
+public:
+  virtual ~IFilter() = default;
+  virtual int process_frame(int x) = 0;
+};
+class BiquadFilter final : public IFilter {
+public:
+  int process_frame(int x) override;
+  static int default_q_factor();
+};
+}
+""",
+        "include/dsp_b.hpp": """#pragma once
+namespace beta {
+class IFilter {
+public:
+  virtual ~IFilter() = default;
+  virtual int process_frame(int x) = 0;
+};
+class BiquadFilter : public IFilter {
+public:
+  int process_frame(int x) override;
+  static int default_q_factor();
+};
+}
+""",
+        "src/dispatch.cpp": """#include "dsp_a.hpp"
+#include "dsp_b.hpp"
+int call_alpha_concrete() {
+  alpha::BiquadFilter f;
+  return f.process_frame(4);
+}
+int call_alpha_virtual(alpha::IFilter* ptr) {
+  return ptr->process_frame(4);
+}
+int call_beta_decoy_concrete() {
+  beta::BiquadFilter f;
+  return f.process_frame(9);
+}
+int call_beta_decoy_virtual(beta::IFilter* ptr) {
+  return ptr->process_frame(9);
+}
+int call_alpha_alias() {
+  namespace a_ns = alpha;
+  a_ns::BiquadFilter f;
+  return f.process_frame(2);
+}
+""",
+    }
+    rep, _ = _build_and_query_both_modes(
+        tmp_path, "ns_collision", files, "include/dsp_a.hpp", "process_frame"
+    )
+    all_sources = {e["source"] for e in rep.graph_edges}
+    assert "symbol:call_alpha_concrete@src/dispatch.cpp" in all_sources
+    assert "symbol:call_alpha_virtual@src/dispatch.cpp" in all_sources
+    assert "symbol:call_alpha_alias@src/dispatch.cpp" in all_sources
+    assert "symbol:call_beta_decoy_concrete@src/dispatch.cpp" not in all_sources
+    assert "symbol:call_beta_decoy_virtual@src/dispatch.cpp" not in all_sources
+
+
+def test_sealed_audit_cpp17_corpus_no_namespace_collision() -> None:
+    sealed_dir = PI_LITE_ROOT / "tests" / "fixtures" / "fix_cpp_xray" / "sealed_audit_cpp17_corpus"
+    summary = evaluate_accuracy_corpus(
+        corpus_dir=sealed_dir,
+        manifest_path=sealed_dir / "ground_truth_manifest.json",
+        cross_check_clang_ast=True,
+    )
+    assert summary["compiler_reference"]["default_syntax_zero_warnings"] is True
+    assert summary["clang_ast_cross_check"]["error_count"] == 0
+    assert summary["legacy_vs_selective_all_cases_exact_parity"] is True
+    assert summary["negative_cases_summary"]["violated_rules"] == 0
+    assert summary["high_confidence_fp_breakdown"]["genuine_incorrect_high_conf_fp"] == 0

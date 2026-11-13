@@ -440,9 +440,26 @@ def evaluate_accuracy_corpus(
                         if hdr_p.exists() and tgt_short:
                             hdr_txt = hdr_p.read_text(encoding="utf-8", errors="ignore")
                             valid_alias = f"using " in hdr_txt and tgt_short in hdr_txt
+                    tgt_sym_part = tgt_str.replace("symbol:", "").split("@", 1)[0]
+                    is_class_member_on_class_query = (
+                        not is_forbidden
+                        and ebucket in ("verified_direct", "indirect_dispatch")
+                        and "::" in tgt_sym_part
+                        and (
+                            tgt_sym_part.startswith(f"{tsym}::")
+                            or ebucket == "indirect_dispatch"
+                        )
+                    )
+                    if ebucket == "package_export_exposure" and valid_alias is True:
+                        audit_cat = "B_valid_package_export_outside_method_case"
+                    elif is_class_member_on_class_query:
+                        audit_cat = "B_valid_out_of_case_member_caller"
+                    else:
+                        audit_cat = "A_genuine_incorrect_relationship"
                     high_confidence_fp_items.append({
                         "case_id": case["case_id"],
                         "bucket": ebucket,
+                        "audit_category": audit_cat,
                         "classification": e.get("classification"),
                         "relationship": e.get("relationship"),
                         "source": src_str,
@@ -562,12 +579,16 @@ def evaluate_accuracy_corpus(
             ),
         }
         high_conf_fp_by_cls: dict[str, int] = {}
+        audit_cat_counts: dict[str, int] = {}
         for item in high_confidence_fp_items:
             bname = str(item.get("bucket") or "other")
             high_conf_fp_by_cls[bname] = high_conf_fp_by_cls.get(bname, 0) + 1
+            acat = str(item.get("audit_category") or "A_genuine_incorrect_relationship")
+            audit_cat_counts[acat] = audit_cat_counts.get(acat, 0) + 1
         pkg_unlisted_items = [i for i in high_confidence_fp_items if i.get("bucket") == "package_export_exposure"]
         high_confidence_fp_breakdown = {
             "total": high_confidence_fp_count,
+            "genuine_incorrect_high_conf_fp": audit_cat_counts.get("A_genuine_incorrect_relationship", 0),
             "verified_function_call_fp": sum(
                 1 for i in high_confidence_fp_items if i.get("bucket") in ("verified_direct", "indirect_dispatch")
             ),
@@ -580,6 +601,7 @@ def evaluate_accuracy_corpus(
                 for i in high_confidence_fp_items
                 if i.get("bucket") not in ("verified_direct", "indirect_dispatch", "package_export_exposure")
             ),
+            "audit_category_counts": audit_cat_counts,
             "by_classification": high_conf_fp_by_cls,
             "items": high_confidence_fp_items,
         }

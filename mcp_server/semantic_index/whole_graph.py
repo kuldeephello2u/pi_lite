@@ -8307,6 +8307,21 @@ class WholeGraphQueryEngine:
                 )
 
     @staticmethod
+    def _register_cpp_class_meta(meta_map: dict[str, dict[str, Any]], raw_key: str, c_dict: dict[str, Any]) -> None:
+        fq = str(c_dict.get("fqcn") or raw_key)
+        meta_map[fq] = dict(c_dict)
+        short = fq.split("::")[-1]
+        if short not in meta_map:
+            entry = dict(c_dict)
+            entry["_fqcns"] = [fq]
+            meta_map[short] = entry
+        else:
+            fqcns = list(meta_map[short].get("_fqcns") or [str(meta_map[short].get("fqcn") or short)])
+            if fq not in fqcns:
+                fqcns.append(fq)
+            meta_map[short]["_fqcns"] = fqcns
+
+    @staticmethod
     def _cpp_evaluate_callsites_and_finalize(
         *,
         scan_files: set[str],
@@ -8334,15 +8349,32 @@ class WholeGraphQueryEngine:
         def _cpp_is_subtype(cls_n: str, base_n: str) -> bool:
             if not cls_n or not base_n:
                 return False
-            base_short = base_n.split("::")[-1]
+            base_has_qual = "::" in base_n
+            base_ns, base_short = base_n.rsplit("::", 1) if base_has_qual else ("", base_n)
             visited: set[str] = set()
-            queue: list[str] = [cls_n, cls_n.split("::")[-1]]
+            if "::" in cls_n:
+                queue: list[str] = [cls_n]
+                if cls_n not in class_meta_all:
+                    short_c = cls_n.split("::")[-1]
+                    short_meta = class_meta_all.get(short_c) or {}
+                    fqcns = short_meta.get("_fqcns") or []
+                    if len(fqcns) <= 1 and (
+                        not short_meta.get("namespace") or short_meta.get("namespace") == cls_n.rsplit("::", 1)[0]
+                    ):
+                        queue.append(short_c)
+            else:
+                short_meta = class_meta_all.get(cls_n) or {}
+                fqcns = short_meta.get("_fqcns") or []
+                if len(fqcns) > 1:
+                    return False
+                queue = [cls_n]
             while queue and len(visited) < 32:
                 cur_c = queue.pop(0)
                 if cur_c in visited:
                     continue
                 visited.add(cur_c)
                 meta_c = class_meta_all.get(cur_c, {})
+                cur_ns = str(meta_c.get("namespace") or (cur_c.rsplit("::", 1)[0] if "::" in cur_c else ""))
                 parents: list[str] = []
                 ext_c = meta_c.get("extends_class")
                 if ext_c:
@@ -8351,13 +8383,29 @@ class WholeGraphQueryEngine:
                     if imp_i:
                         parents.append(str(imp_i))
                 for p in parents:
-                    p_short = p.split("::")[-1]
-                    if p == base_n or p_short == base_short:
-                        return True
-                    if p not in visited:
-                        queue.append(p)
-                    if p_short not in visited:
-                        queue.append(p_short)
+                    if "::" not in p and cur_ns:
+                        cand_qual = f"{cur_ns}::{p}"
+                        if cand_qual in class_meta_all or (base_has_qual and cur_ns != base_ns):
+                            resolved_p = cand_qual
+                        else:
+                            resolved_p = p
+                    else:
+                        resolved_p = p
+                    p_short = resolved_p.split("::")[-1]
+                    if base_has_qual:
+                        if resolved_p == base_n or (
+                            "::" not in resolved_p and p_short == base_short and cur_ns == base_ns
+                        ):
+                            return True
+                    else:
+                        if resolved_p == base_n or p_short == base_short:
+                            return True
+                    if resolved_p not in visited:
+                        queue.append(resolved_p)
+                    if "::" not in resolved_p and p_short not in visited:
+                        sm = class_meta_all.get(p_short) or {}
+                        if len(sm.get("_fqcns") or []) <= 1:
+                            queue.append(p_short)
             return False
 
         seen_callsites: set[tuple[str, int, str, str]] = set()
@@ -8962,8 +9010,7 @@ class WholeGraphQueryEngine:
                     "extends_class": ext_s,
                     "implements_interfaces": json.loads(imp_j_s),
                 }
-                class_meta_all[ck_s] = dict(c_dict)
-                class_meta_all[fq_s] = dict(c_dict)
+                self._register_cpp_class_meta(class_meta_all, ck_s, c_dict)
 
             if norm_target_set:
                 for nm, cont, kind_v, mjson in _query_in_chunks(
@@ -8981,7 +9028,8 @@ class WholeGraphQueryEngine:
                         fqcn = str(s_meta.get("fqcn") or cont_s)
                         for p_sig in ov_sigs:
                             class_methods.setdefault(cont_s, []).append((nm_s, fqcn, p_sig))
-                        class_methods.setdefault(fqcn, class_methods[cont_s])
+                            if fqcn != cont_s:
+                                class_methods.setdefault(fqcn, []).append((nm_s, fqcn, p_sig))
                         class_meta_all.setdefault(cont_s, s_meta)
                         class_meta_all.setdefault(fqcn, s_meta)
                     elif kind_v == "function":
@@ -9041,9 +9089,7 @@ class WholeGraphQueryEngine:
         class_meta_all: dict[str, dict[str, Any]] = {}
         for fmeta in file_metas.values():
             for c_n, c_s in fmeta.get("classes_summary", {}).items():
-                class_meta_all[c_n] = dict(c_s)
-                fq_c = str(c_s.get("fqcn") or c_n)
-                class_meta_all[fq_c] = dict(c_s)
+                self._register_cpp_class_meta(class_meta_all, c_n, dict(c_s))
         for _, rp, nm, cont, kind, line_st, mjson in all_sym_rows:
             s_meta = json.loads(mjson or "{}")
             ov_sigs = s_meta.get("overload_sigs") or [s_meta.get("params", [])]
@@ -9051,7 +9097,8 @@ class WholeGraphQueryEngine:
                 fqcn = str(s_meta.get("fqcn") or cont)
                 for p_sig in ov_sigs:
                     class_methods.setdefault(cont, []).append((nm, fqcn, p_sig))
-                class_methods.setdefault(fqcn, class_methods[cont])
+                    if fqcn != cont:
+                        class_methods.setdefault(fqcn, []).append((nm, fqcn, p_sig))
                 class_meta_all.setdefault(cont, s_meta)
                 class_meta_all.setdefault(fqcn, s_meta)
             elif kind == "function":

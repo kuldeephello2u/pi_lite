@@ -35,10 +35,14 @@
   "high_confidence_fp_count": 1,
   "high_confidence_fp_breakdown": {
     "total": 1,
+    "genuine_incorrect_high_conf_fp": 0,
     "verified_function_call_fp": 0,
     "package_export_exposure_unlisted_fp": 1,
     "package_export_exposure_valid_header_alias_count": 1,
     "other_high_confidence_fp": 0,
+    "audit_category_counts": {
+      "B_valid_package_export_outside_method_case": 1
+    },
     "by_classification": {
       "package_export_exposure": 1
     },
@@ -46,6 +50,7 @@
       {
         "case_id": "inheritance_virtual_and_concrete_write_record",
         "bucket": "package_export_exposure",
+        "audit_category": "B_valid_package_export_outside_method_case",
         "classification": "package_export_exposure",
         "relationship": "exposes_package",
         "source": "file:include/public_aliases.hpp",

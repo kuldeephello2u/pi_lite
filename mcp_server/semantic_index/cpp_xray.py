@@ -1306,20 +1306,45 @@ def classify_cpp_callsite_target(
     arg_count = cs.get("arg_count")
     arg_types = list(cs.get("arg_types") or ())
 
+    def _resolve_unqualified_class(cand_name: str) -> tuple[str, bool]:
+        """Resolve an unqualified class name using caller scope; returns (resolved_name, is_ambiguous)."""
+        if not cand_name or "::" in cand_name:
+            return cand_name, False
+        if cand_name in local_using_decls:
+            return local_using_decls[cand_name], False
+        resolved_alias = resolve_cpp_scope_qualifier(cand_name, fn_ns, local_aliases)
+        if "::" in resolved_alias:
+            return resolved_alias, False
+        if fn_ns and f"{fn_ns}::{cand_name}" in class_meta_all:
+            return f"{fn_ns}::{cand_name}", False
+        for uns in local_using_ns:
+            cand_uns = f"{uns}::{cand_name}"
+            if cand_uns in class_meta_all:
+                return cand_uns, False
+        fqcns = list((class_meta_all.get(cand_name) or {}).get("_fqcns") or [])
+        if len(fqcns) > 1:
+            return cand_name, True
+        return cand_name, False
+
+    qual_target_types = sorted(tt for tt in target_types if "::" in tt)
+    subtype_targets = qual_target_types if qual_target_types else sorted(target_types)
+
     # Helper to check target class ownership & subtype relation
     def _matches_target_class(cand: str) -> str | None:
         if not cand:
             return None
         c_short = cand.split("::")[-1]
-        if cand in target_types:
-            return c_short
-        # Require namespace compatibility when candidate has explicit namespace qualifier
         if "::" in cand:
+            if cand in target_types:
+                return c_short
             for tt in target_types:
                 if tt == cand or ("::" in tt and (tt.endswith(f"::{cand}") or cand.endswith(f"::{tt}"))):
                     return tt.split("::")[-1]
             return None
-        if c_short in target_types:
+        fqcns = list((class_meta_all.get(cand) or {}).get("_fqcns") or [])
+        if len(fqcns) > 1:
+            return None
+        if cand in target_types:
             return c_short
         return None
 
@@ -1342,14 +1367,28 @@ def classify_cpp_callsite_target(
             if not target_method_sigs and target_free_sigs:
                 return {"action": "skip"}
             return {"action": "skip"}
-        matched_t = _matches_target_class(rec_clean)
-        rec_is_iface = bool(
-            (class_meta_all.get(rec_clean) or {}).get("is_interface")
-            or (class_meta_all.get(rec_short) or {}).get("is_interface")
-        )
+        rec_resolved, rec_ambiguous = _resolve_unqualified_class(rec_clean)
+        if rec_ambiguous:
+            fqcns = list((class_meta_all.get(rec_short) or {}).get("_fqcns") or [])
+            if rec_short in target_types or any(
+                fq in target_types or any(is_subtype_fn(fq, tt) or is_subtype_fn(tt, fq) for tt in subtype_targets)
+                for fq in fqcns
+            ):
+                return {
+                    "action": "unresolved",
+                    "cont_use": primary_target_type,
+                    "confidence": 0.25,
+                    "reason": f"Ambiguous short class receiver `{rec_short}` across multiple namespaces",
+                }
+            return {"action": "skip"}
+        matched_t = _matches_target_class(rec_resolved)
+        rec_meta = class_meta_all.get(rec_resolved) or (
+            class_meta_all.get(rec_short) if "::" not in rec_resolved else {}
+        ) or {}
+        rec_is_iface = bool(rec_meta.get("is_interface"))
         if matched_t:
             is_iface = rec_is_iface or bool((class_meta_all.get(matched_t) or {}).get("is_interface"))
-            sigs = _sigs_for_callee((matched_t, rec_short))
+            sigs = _sigs_for_callee((rec_resolved, matched_t, rec_short))
             ok_sig, ov_conf = _match_overload_signatures(sigs, arg_count, arg_types)
             if not ok_sig:
                 return {"action": "skip"}
@@ -1358,19 +1397,19 @@ def classify_cpp_callsite_target(
             return {"action": "concrete", "cont_use": matched_t, "confidence": ov_conf}
         # Interface/base receiver (`ISink*`) when querying concrete implementation (`FileSink` / `DiskEngine`)
         if rec_is_iface:
-            for tt in sorted(target_types):
-                if is_subtype_fn(tt, rec_clean):
+            for tt in subtype_targets:
+                if is_subtype_fn(tt, rec_resolved):
                     sigs = _sigs_for_callee((tt, rec_short))
                     ok_sig, ov_conf = _match_overload_signatures(sigs, arg_count, arg_types)
                     if ok_sig:
-                        return {"action": "interface", "cont_use": tt, "iface": rec_short, "confidence": min(0.85, ov_conf)}
+                        return {"action": "interface", "cont_use": tt.split("::")[-1], "iface": rec_short, "confidence": min(0.85, ov_conf)}
         # Concrete subtype receiver (`FileSink*`) when querying target interface (`ISink`)
-        for tt in sorted(target_types):
-            if "::" not in tt and is_subtype_fn(rec_clean, tt):
-                sigs = _sigs_for_callee((rec_short, tt))
+        for tt in subtype_targets:
+            if is_subtype_fn(rec_resolved, tt):
+                sigs = _sigs_for_callee((rec_resolved, rec_short, tt))
                 ok_sig, ov_conf = _match_overload_signatures(sigs, arg_count, arg_types)
                 if ok_sig:
-                    return {"action": "concrete", "cont_use": tt, "confidence": ov_conf}
+                    return {"action": "concrete", "cont_use": tt.split("::")[-1], "confidence": ov_conf}
         # Member call on an unrelated known class (e.g. `shadow.transform_item()` or `fake->write_block()`)
         return {"action": "skip"}
 
@@ -1379,6 +1418,18 @@ def classify_cpp_callsite_target(
         sq = str(cs_meta.get("scope_qualifier") or rec_expr or "")
         resolved_sq = resolve_cpp_scope_qualifier(sq, fn_ns, local_aliases)
         cand_cls = f"{resolved_sq}" if resolved_sq else callee
+        cand_ambig = False
+        if not resolved_sq:
+            cand_cls, cand_ambig = _resolve_unqualified_class(cand_cls)
+        if cand_ambig:
+            if callee in target_types:
+                return {
+                    "action": "unresolved",
+                    "cont_use": primary_target_type,
+                    "confidence": 0.25,
+                    "reason": f"Ambiguous constructor `{callee}` across multiple namespaces",
+                }
+            return {"action": "skip"}
         matched_t = _matches_target_class(cand_cls) or _matches_target_class(callee if not resolved_sq else "")
         if not matched_t:
             return {"action": "skip"}
@@ -1436,14 +1487,19 @@ def classify_cpp_callsite_target(
     out_of_line_cls = str(cs_meta.get("out_of_line_class") or "")
     effective_caller_cls = caller_cls or out_of_line_cls
     if effective_caller_cls:
-        matched_caller_cls = _matches_target_class(effective_caller_cls) or (
-            next((tt for tt in target_types if is_subtype_fn(effective_caller_cls, tt)), None)
-        )
-        if matched_caller_cls and target_method_sigs:
-            sigs = _sigs_for_callee((matched_caller_cls,))
-            ok_sig, ov_conf = _match_overload_signatures(sigs, arg_count, arg_types)
-            if ok_sig:
-                return {"action": "concrete", "cont_use": matched_caller_cls, "confidence": ov_conf}
+        eff_cls_resolved, eff_cls_ambig = _resolve_unqualified_class(effective_caller_cls)
+        if not eff_cls_ambig:
+            matched_caller_cls = _matches_target_class(eff_cls_resolved) or (
+                next(
+                    (tt.split("::")[-1] for tt in subtype_targets if is_subtype_fn(eff_cls_resolved, tt)),
+                    None,
+                )
+            )
+            if matched_caller_cls and target_method_sigs:
+                sigs = _sigs_for_callee((eff_cls_resolved, matched_caller_cls))
+                ok_sig, ov_conf = _match_overload_signatures(sigs, arg_count, arg_types)
+                if ok_sig:
+                    return {"action": "concrete", "cont_use": matched_caller_cls, "confidence": ov_conf}
 
     # Check if unqualified call hits an unqualified class method on an unrelated caller's own class
     if effective_caller_cls and effective_caller_cls not in target_types:
